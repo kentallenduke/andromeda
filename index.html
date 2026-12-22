@@ -113,7 +113,9 @@ h1 { max-width: 920px; font-family: Sora, sans-serif; font-size: clamp(44px, 7vw
 .bar { display: flex; flex-direction: column; gap: 28px; }
 .bar .txt { flex: 1 1 420px; max-width: 640px; min-width: 0; display: flex; flex-direction: column; gap: 14px; }
 .bar .txt p { font-size: 17px; line-height: 1.6; color: var(--body); }
-.bar .seg { background: #FFF; }
+.bar .seg, #day .seg { background: #FFF; }
+#day .seg { align-self: flex-start; margin-top: 6px; }
+#day .small { min-height: 4.8em; font-size: 15px; }
 #search > .txt { flex: none; }
 #search > .seg { align-self: center; }
 .note { text-align: center; }
@@ -329,10 +331,18 @@ footer nav a { padding: 10px 0; }
 </div>
 
 <div class="feature rev">
-<img class="shot" src="media/calendar.webp" width="1600" height="1000" loading="lazy" style="flex: 1.4 1 520px; height: auto" alt="The calendar open from the top bar over the bare wallpaper: the month on the left, today's weather and events on the right">
-<div class="txt">
+<div class="view" style="flex: 1.4 1 520px"><img class="shot wide" id="glance" src="media/glance-event.webp" width="1600" height="1000" loading="lazy" alt=""></div>
+<div class="txt" id="day">
 <h3 class="big">Your day, one click on the clock</h3>
 <p>The month, today's weather and your events side by side, from the calendars you already use.</p>
+<p>When something is coming up, At a Glance puts it right on the clock and at the top of your day. Events and flights show on the lock screen too.</p>
+<div class="seg" id="glances" role="group" aria-label="Choose what At a Glance shows">
+<button type="button" data-id="event" aria-pressed="true">Event</button>
+<button type="button" data-id="departs" aria-pressed="false">Departure</button>
+<button type="button" data-id="lands" aria-pressed="false">Landing</button>
+<button type="button" data-id="focus" aria-pressed="false">Focus</button>
+</div>
+<p class="small" id="glancenote"></p>
 </div>
 </div>
 
@@ -342,7 +352,7 @@ footer nav a { padding: 10px 0; }
 </div>
 
 <ul class="facts">
-<li><h4>Widgets</h4><p class="small">Your next event, weather, photos from this day in earlier years, favorite contacts, notes and timers.</p></li>
+<li><h4>Widgets</h4><p class="small">At a Glance, your next event, weather, photos from this day in earlier years, favorite contacts, notes and timers.</p></li>
 <li><h4>Quarter tiling</h4><p class="small">Drag a window to a corner to fill a quarter of the screen, or to a side for half.</p></li>
 <li><h4>Gestures</h4><p class="small">Swipe between desks and open the overview with the touchpad or the touchscreen.</p></li>
 <li><h4>Round corners everywhere</h4><p class="small">Every app gets the same round corners, whichever toolkit it was built with.</p></li>
@@ -640,6 +650,19 @@ function showAnswer(id) {
 }
 showAnswer('apps');
 choose('answers', showAnswer, {view: 'answer', src: id => `media/search-${id}.webp`});
+
+const glances = {
+  event: ['Design review in 15 minutes, with a Join button', 'Events count down from 30 minutes before they start. Online meetings get a Join button.'],
+  departs: ['a flight to Denver that departs at 3:00 PM', 'Flights in your calendar show from 3 hours before departure.'],
+  lands: ['a flight to Denver that lands in 1 hour 20 minutes', 'In the air, it counts down to landing.'],
+  focus: ['a focus session with 18 minutes left', 'The time left in your focus session or break, at the top of your day.'],
+};
+function showGlance(id) {
+  showImage($('glance'), `media/glance-${id}.webp`, `The calendar open from the clock, with the month, the weather and today\u2019s events. At a Glance shows ${glances[id][0]}.`);
+  $('glancenote').textContent = glances[id][1];
+}
+showGlance('event');
+choose('glances', showGlance, {view: 'glance', src: id => `media/glance-${id}.webp`});
 
 const labels = {
   glint: 'Glint demo: pressing Super and G, dragging across the Up next widget, then typing a question about it',
