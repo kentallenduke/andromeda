@@ -563,7 +563,7 @@
         "lib/drawerPlaces.js", "lib/drawerTime.js", "lib/drawerQuestions.js",
         "features/drawerCalculator.js", "lib/drawerCalculator.js",
         "features/drawerScopes.js", "lib/drawerScopes.js", "lib/drawerCommands.js", "tools/drawer-commands-test.js",
-        "tools/carousel-motion-test.js", "tools/drawer-calculator-test.js", "tools/drawer-scopes-test.js",
+        "tools/carousel-motion-test.js", "tools/drawer-calculator-test.js", "tools/drawer-questions-test.js", "tools/drawer-scopes-test.js",
         "tools/probe/probe-ext/steps/drawer-scopes.js"],
       "css": ["andromeda-drawer-calculator", "andromeda-drawer-dictionary", "andromeda-drawer-keycap",
         "andromeda-drawer-result", "andromeda-drawer-fill-in", "andromeda-drawer-answer"],
@@ -572,7 +572,7 @@
       "needs": [],
       "scaled": true,
       "lanes": ["s1", "s1667", "s2", "lt"],
-      "secs": {"drawerAnswers": 17, "drawerAnswerCarousel": 26, "drawerCalculator": 8, "drawerClipboardNotes": 10, "drawerShortcuts": 7, "drawerDownloadsDesks": 15, "drawerCommands": 8, "drawerSearchSwitches": 8}
+      "secs": {"drawerAnswers": 24, "drawerAnswerCarousel": 34, "drawerCalculator": 8, "drawerClipboardNotes": 10, "drawerShortcuts": 7, "drawerDownloadsDesks": 15, "drawerCommands": 8, "drawerSearchSwitches": 8}
     },
     "settings-drawer": {
       "globs": ["lib/settingsIndex.js", "features/appDrawer.js", "features/dynamicColor.js", "lib/adwaitaTint.js",

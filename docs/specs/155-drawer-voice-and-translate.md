@@ -136,7 +136,7 @@ Web Search (same section spacing as the dictionary card):
   title `Translate “<text>” to <Target>` (text ellipsized at 40 characters), subtitle `Opens Google Translate in your browser`, an
   open-arrow icon at the end. Activating it opens `googleTranslateUrl(text, target)` and closes the drawer. When no local model is
   set up at all (not after a failure), a small centered note under the drawer's results:
-  `Set up a local model in Settings to see translations here`.
+  `Set up a local model in Settings to see translations here`. **Replaced by part F.**
 - Nothing is sent anywhere while typing: the model is loopback only and the Google row only opens on activation.
 - Keyboard: the translate item takes part in arrow-key and Enter navigation like the dictionary card and rows. Enter on a query
   whose first item is the card copies the translation (as the dictionary card's default action does).
@@ -249,6 +249,83 @@ Add to `tools/probe/coverage.json` with the files they cover:
 
 Every step at scale 1, 1.667 and 2 and with Large Text: the mic and ✕ never overlap the text, the intro card's text never clips
 (sizes from labels), translate headline wraps.
+
+## F. Finding the local model setup (user, 2026-12-22; polish under the freeze)
+
+**Why.** The user typed `translate van into chinese` with no local model, got only the Google row and asked why translate wasn't
+working on the device. Three causes, all fixed here:
+
+1. The hint about the local model is centered text under *all* results, usually below the fold, and it can't be clicked.
+2. In Settings the model rows show only while Glint's Assistant is `Local model`. With Gemini, ChatGPT or Claude chosen, nothing in
+   Settings shows that a model can be downloaded, although translate, desk names, Tidy desks and Rewrite use it with any assistant.
+3. A download that finishes after Settings is closed never reaches the drawer: only the Glint page, Glint setup, the local answer window and Drop-in set
+   `local-model-ready`, so translate keeps showing the Google row.
+
+Replaces: the "small centered note" in part B, and "All rows only when the local model is chosen" in spec 143. No new key, no
+migration, and no change to which model or server translate uses (loopback only).
+
+### F1. The hint in the drawer
+
+- Remove `translate-note` (`features/appDrawer.js` around line 4667, `DrawerTranslate.note()`, `.andromeda-drawer-translate-note`).
+- When `needsSetup` is true, the `Translate` section gets a second row directly under the Google row, key `translate-setup`:
+  - icon `andromeda-settings-symbolic` in the same icon circle; no open-arrow at the end, because it stays on this computer;
+  - title `Translate without the browser`;
+  - subtitle `Set up a local model in Settings. What you translate stays on this computer`.
+  Both labels wrap, as in the Google row; share that row's builder instead of copying it.
+- Activating it closes the drawer and opens Settings on `glint/glint-local-status`, through `_openSetting()`.
+- The Google row stays first and keeps Enter. The new row is next in arrow-key order.
+- `needsSetup` also requires `canRunLocalModel()`: below 13 GiB of reported memory there is nothing to download, so no row. Read the
+  memory once per enable, not on every keystroke.
+- As today, no setup row after a failed or timed-out translation, or when a model name or server address is saved.
+
+### F2. The rows in Settings
+
+- **Glint page.** Move Model, Server address, the status row and the graphics driver row out of the main group into their own group
+  under it, titled `Local model`, description
+  `Used by Translate in search, desk names, Tidy desks and Rewrite in Drop-in, whichever assistant you choose`.
+  The group shows with every assistant and with `Use Glint` off.
+- Row visibility follows only `canRunLocalModel()`. Below the memory limit Server address stays (a server on another computer still
+  works for Glint and desks) and Model and status hide, as today.
+- **The remote server sentence has to stay true.** `Your selections are sent to <host>` is right only while Assistant is
+  `Local model`. With another assistant the status row's title is `Connected to <host>` once connected, otherwise the normal status
+  title, and the subtitle keeps `Desk suggestions and Tidy desks send window titles to <host>`. Update it when Assistant changes, without a second
+  server check.
+- **Appearance › Search results.** Directly under `Translate in search`, a row `Local model for Translate`, subtitle
+  `Not set up. Translate opens Google Translate until then`, with a `Set up` button that goes to `glint/glint-local-status`
+  (set `prefs-initial-page`; the open window follows it). It shows only while `drawer-translate` is on, `loopbackModelReady()` is
+  false and `canRunLocalModel()` is true, and it updates live. If a server address is saved that isn't on this computer, the
+  subtitle is `Translate only uses a model on this computer`.
+- `Translate in search` gets the subtitle `Translates "translate … to …" on this computer with a local model, or opens Google Translate`
+  (`prefsPages.js` and `lib/settingsIndex.js`).
+- **Settings search** (window and drawer). The three `glint-local-*` entries lose `requiresLocalAssistant`; remove that field and
+  `usesLocalAssistant` if nothing else uses them. `glint-local-status` gets the keywords `translate`, `translation`, `on device`,
+  `local model`, `ai`, `rewrite` and `tidy desks`, so searching `translate` finds both the switch and the model.
+
+### F3. A finished download counts right away
+
+When a search parses as a translation and `needsSetup` is true, call `checkInstalledModelReady(settings, cancellable)` once per drawer
+opening (it reads `installed.json`; it starts no server and sends nothing). If it returns true and the current query still shows the
+setup row, run the search again so the card replaces both rows. That includes a query typed while the check ran: otherwise the rows
+would stay until the next keystroke. Cancel it on close and in `disable()`. Rows show meanwhile; no spinner.
+
+### F checks
+
+- Unit, real imports only: search finds `glint-local-status` for `translate` with Assistant `gemini`. Update the visibility
+  assertions in `tools/settings-index-test.js` (around lines 1363 and 1464) and the remote sentence for both kinds of assistant.
+- Probe, in the existing `drawerTranslate` step: setup row present, second, and mapped; Enter still opens Google; activating the setup row sets
+  `prefs-initial-page` to `glint/glint-local-status`; no setup row after a failure; a stubbed finished install turns the rows into
+  the card without retyping. Replace the `translate-note` checks.
+- Scale 1, 1.667 and 2, and Large Text: the setup row's subtitle wraps and never clips. Screenshots light and dark.
+- By hand: Settings with Assistant on Gemini shows the group; `Set up` in Appearance lands on the status row.
+
+### F known limits
+
+- Someone who never wants a local model sees the setup row on each translate search. Turning off `Translate in search` removes both
+  rows; there is no separate dismiss, because that would need a new key.
+- A model server the user starts alone (Ollama, LM Studio) is still found only after opening the Glint page or Glint setup, or after
+  Glint asks it something. The setup row leads to that page.
+- Saving a model name or server address while the drawer shows a translate search leaves the setup row until the query changes.
+  Opening Settings closes the drawer, so this takes a script or another program.
 
 ## Known limits
 

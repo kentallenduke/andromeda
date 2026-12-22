@@ -214,12 +214,16 @@ export async function drawerAnswers(ext, check) {
         const originalApp = state._weatherApp;
         const originalWeatherCache = state._weatherCache;
         const originalWeb = drawer._webSuggestionsClient;
-        const wikiRequests = [], weatherRequests = [], webRequests = [];
+        const originalLaunch = Gio.AppInfo.launch_default_for_uri;
+        const wikiRequests = [], weatherRequests = [], webRequests = [], launches = [];
         let resolveWiki, resolvePhoto;
         let wikiDestroyed = 0;
         const article = {title: 'Ada Lovelace', description: 'English mathematician',
             text: 'Ada Lovelace wrote the first published algorithm for the Analytical Engine.',
             thumbnail: null, url: 'https://en.wikipedia.org/wiki/Ada_Lovelace'};
+        const washington = {title: 'George Washington', description: 'First president of the United States',
+            text: 'George Washington was the first president of the United States.',
+            thumbnail: null, url: 'https://en.wikipedia.org/wiki/George_Washington'};
         const forecastInfo = (value, timestamp, icon) => ({
             is_valid: () => true, get_value_update: () => [true, timestamp],
             get_value_temp: () => [true, value], get_icon_name: () => icon,
@@ -254,8 +258,10 @@ export async function drawerAnswers(ext, check) {
                 wikiRequests.push({topic, token, started: GLib.get_monotonic_time()});
                 if (topic === 'Grace Hopper')
                     return new Promise(resolve => { resolveWiki = resolve; });
-                if (topic === 'Mercury')
+                if (topic === 'Mercury' || topic === 'Paris')
                     return Promise.resolve(null);
+                if (topic === 'george washington')
+                    return Promise.resolve(washington);
                 return Promise.resolve(topic === 'GNOME Shell' ? {
                     title: topic, description: 'Desktop shell', text: 'GNOME Shell is part of the GNOME desktop.',
                     thumbnail: 'https://upload.wikimedia.org/example.png', url: 'https://en.wikipedia.org/wiki/GNOME_Shell',
@@ -337,7 +343,7 @@ export async function drawerAnswers(ext, check) {
             await search('who is Ada Lovelace');
             oneCard('wikipedia-prompt');
             check('drawerAnswers: one consent prompt and no request', !card('web-prompt') && !wikiRequests.length &&
-                texts('wikipedia-prompt').includes('Questions like this are sent to Wikipedia'));
+                texts('wikipedia-prompt').includes('What you search for is sent to Wikipedia'));
             const accepted = GLib.get_monotonic_time();
             click('wikipedia-prompt', 0);
             await until('Turn on loads the Wikipedia card', () => !!card('wikipedia'));
@@ -379,15 +385,65 @@ export async function drawerAnswers(ext, check) {
             resolveWiki(article);
             resolveWiki = null;
             await search('Paris');
-            check('drawerAnswers: reopening drops late answers and a bare place has no answer',
-                answerKeys.every(key => !card(key)));
+            check('drawerAnswers: reopening drops the late article and a bare place has no time or weather card',
+                !card('time') && !card('weather') && !card('wikipedia'));
             await search('who is Ada Lovelace');
             await until('Wikipedia card returns', () => !!card('wikipedia'));
             settings.set_boolean('drawer-wikipedia', false);
             await until('Wikipedia switch clears the card without asking again',
                 () => !card('wikipedia') && !card('wikipedia-prompt'));
 
+            save(drawer._searchSettings, 'disable-external');
+            drawer._searchSettings.set_boolean('disable-external', true);
+            const query = 'george washington';
+            const requestsBeforeNames = wikiRequests.length;
+            settings.set_boolean('drawer-wikipedia-asked', false);
+            await search(query);
+            await wait(550);
+            check('drawerAnswers: plain name with Wikipedia off sends nothing and shows no prompt',
+                wikiRequests.length === requestsBeforeNames && !card('wikipedia-prompt') && !card('wikipedia'));
+
+            Gio.AppInfo.launch_default_for_uri = url => {
+                launches.push(url);
+                return true;
+            };
+            const nameStarted = GLib.get_monotonic_time();
             settings.set_boolean('drawer-wikipedia', true);
+            await until('plain name shows its article', () => texts('wikipedia').includes(washington.text));
+            const request = wikiRequests[requestsBeforeNames];
+            check('drawerAnswers: plain name is sent once after the pause', wikiRequests.length === requestsBeforeNames + 1 &&
+                request?.topic === query && request.started - nameStarted >= 500000);
+            const web = `${drawer._searchEngine().searchUrl}${encodeURIComponent(query)}`;
+            tapKey(bouncerKeyboardDevice(), Clutter.KEY_Return);
+            await until('Enter from the entry still searches the web with the article showing', () =>
+                !drawer.isOpen && launches.length === 1 && launches[0] === web);
+
+            settings.set_boolean('drawer-dictionary', false);
+            await search(query);
+            await until('plain name also works with the dictionary off', () => texts('wikipedia').includes(washington.text));
+            card('wikipedia').grab_key_focus();
+            tapKey(bouncerKeyboardDevice(), Clutter.KEY_Return);
+            await until('Enter on a focused plain-name card opens the exact article', () =>
+                !drawer.isOpen && launches.length === 2 && launches[1] === washington.url);
+
+            settings.set_boolean('drawer-dictionary', true);
+            const terminal = new Gio.Settings({schema_id: 'org.gnome.desktop.default-applications.terminal'});
+            const lockdown = new Gio.Settings({schema_id: 'org.gnome.desktop.lockdown'});
+            save(settings, 'drawer-commands');
+            save(terminal, 'exec');
+            save(lockdown, 'disable-command-line');
+            settings.set_boolean('drawer-commands', true);
+            terminal.set_string('exec', 'true');
+            lockdown.set_boolean('disable-command-line', false);
+            for (const [text, match] of [['chickens', () => !!card('dictionary')],
+                ['Files', () => drawer._appResults.length > 0], ['ls something', () => !!card('command')]]) {
+                const count = wikiRequests.length;
+                await search(text);
+                await until(`local result for ${text}`, match);
+                await wait(550);
+                check(`drawerAnswers: ${text} sends no Wikipedia request`, wikiRequests.length === count && !card('wikipedia'));
+            }
+
             await search('who is Grace Hopper');
             await until('request pending before disable', () => !!resolveWiki);
             const destroysBefore = wikiDestroyed;
@@ -397,6 +453,7 @@ export async function drawerAnswers(ext, check) {
             check('drawerAnswers: disable cancels and destroys answer state', !drawer._answers && !state._query &&
                 wikiDestroyed > destroysBefore && !state._weatherCache.size && wikiRequests.at(-1).token.is_cancelled());
         } finally {
+            Gio.AppInfo.launch_default_for_uri = originalLaunch;
             if (restoreDrawer) {
                 originalWiki.destroy();
                 originalWeb.destroy();
@@ -428,8 +485,9 @@ export async function drawerAnswerCarousel(ext, check) {
         const png = GLib.base64_decode('iVBORw0KGgoAAAANSUhEUgAAAKAAAABkAQMAAAA7eKnMAAAABlBMVEUwK1F3cazcRxERAAAAKklEQVR42mNgAALG/3DQwAADo4KjgiQKglijgqOCo4KDT3C0sBoVpJIgAN56xgklDjAQAAAAAElFTkSuQmCC');
         const photoBytes = new GLib.Bytes(png);
         const suggestions = Array.from({length: 12}, (_, i) => `Chicken search suggestion ${i + 1}`);
-        const pointer = global.stage.context.get_backend().get_default_seat()
-            .create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
+        const seat = global.stage.context.get_backend().get_default_seat();
+        const pointer = seat.create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
+        const touch = seat.create_virtual_device(Clutter.InputDeviceType.TOUCHSCREEN_DEVICE);
         const [pointerX, pointerY] = global.get_pointer();
         const keyboard = bouncerKeyboardDevice();
         const natural = new Gio.Settings({schema_id: 'org.gnome.desktop.peripherals.touchpad'})
@@ -455,6 +513,19 @@ export async function drawerAnswerCarousel(ext, check) {
             pointer.notify_button(now(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.PRESSED);
             await wait(35);
             pointer.notify_button(now(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.RELEASED);
+        };
+        let touchDown = false;
+        const touchAt = async target => {
+            await pointAt(target);
+            const [x, y] = global.get_pointer();
+            touch.notify_touch_down(now(), 0, x, y);
+            touchDown = true;
+            await wait(35);
+            return (dx, dy) => touch.notify_touch_motion(now(), 0, x + Math.round(dx), y + Math.round(dy));
+        };
+        const liftTouch = () => {
+            touch.notify_touch_up(now(), 0);
+            touchDown = false;
         };
         const row = () => drawer._resultRows.get('dictionary');
         const wiki = () => row()._items[1].card;
@@ -660,7 +731,77 @@ export async function drawerAnswerCarousel(ext, check) {
                 check(`drawerAnswerCarousel: ${source} launches the exact article once`,
                     launches.length === count + 1 && launches.at(-1) === article.url);
             }
+
+            await searchDefinition();
+            await until('web fixture pending for touch', () => !!drawer._webCancellable);
+            webRequests.at(-1)(suggestions);
+            await until('touch results can scroll vertically', () => adjustment.upper > adjustment.page_size);
+            carousel = row();
+            const travel = carousel._items[0].allocation.get_width() - carousel._items[1].allocation.get_width();
+            const towardArticle = carousel.rtl ? 1 : -1;
+            // TouchSwipe's threshold is in stage pixels and is the only distance the cards don't follow.
+            const threshold = 16, recognition = 24 * scale;
+            const drag = async (target, progress, jump = false) => {
+                const start = carousel.selectedIndex;
+                const dx = Math.sign(progress) * towardArticle;
+                const move = await touchAt(target);
+                if (!jump) {
+                    move(dx * recognition, 0);
+                    const moved = Math.sign(progress) * (recognition - threshold) / travel;
+                    await until('touch recognition starts the slide without a jump', () =>
+                        carousel._drag && Math.abs(carousel._position - start - moved) < 0.005);
+                }
+                move(dx * threshold + progress * towardArticle * travel, 0);
+                await until('carousel follows touch by the dragged distance', () =>
+                    Math.abs(carousel._position - start - progress) < 0.015);
+                await wait(130);
+            };
+            const count = requests.length;
+            await drag(edge(), 0.14);
+            liftTouch();
+            await settle(0, 'short touchscreen drag returns to definition');
+            check('drawerAnswerCarousel: a drag starting on the edge does not click it', requests.length === count);
+
+            let copyClicks = 0;
+            const copy = definition()._drawerButtons.at(-1);
+            copy.connect('clicked', () => copyClicks++);
+            await drag(copy, 0.33);
+            finger(direction * 100, 0);
+            finger(0, 0, Clutter.ScrollFinishFlags.HORIZONTAL);
+            await paintFrame();
+            check('drawerAnswerCarousel: the finger owns the slide and sends nothing while held',
+                Math.abs(carousel._position - 0.33) < 0.015 && carousel.selectedIndex === 0 && requests.length === count);
+            liftTouch();
+            await settle(1, 'touch release past a quarter selects Wikipedia');
+            check('drawerAnswerCarousel: touch release sends the headword once without clicking Copy',
+                requests.length === count + 1 && requests.at(-1).topic === 'chicken' && !copyClicks);
+
+            await drag(wiki(), -0.33, true);
+            liftTouch();
+            await settle(0, 'touch drag back selects the definition');
+            const vertical = await touchAt(edge());
+            const verticalStart = adjustment.value;
+            vertical(0, -30 * scale);
+            await wait(20);
+            vertical(0, -70 * scale);
+            await wait(130);
+            liftTouch();
+            check('drawerAnswerCarousel: vertical touch scrolls results without moving the carousel',
+                adjustment.value > verticalStart && carousel._position === 0 && requests.length === count + 1);
+
+            await touchAt(edge());
+            liftTouch();
+            await settle(1, 'touching the edge without dragging still selects Wikipedia');
+            check('drawerAnswerCarousel: the edge tap reuses the request', requests.length === count + 1);
+
+            await drag(wiki(), -0.33);
+            await searchDefinition('chicken');
+            liftTouch();
+            check('drawerAnswerCarousel: a new search cancels a held drag',
+                carousel._stopped && !carousel._drag && row().selectedIndex === 0 && requests.length === count + 1);
         } finally {
+            if (touchDown)
+                liftTouch();
             drawer.close(false);
             for (const request of requests)
                 request.resolve(null);

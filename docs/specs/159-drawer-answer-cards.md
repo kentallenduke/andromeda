@@ -6,6 +6,9 @@ first): https://claude.ai/artifact/5xQRxWQR7wn6PDxvr2VBhe. Match the look; the n
 
 **Rev 1 (user, 2026-12-22):** the freeze is lifted for exactly one addition, section H: swipe from a definition to its Wikipedia article.
 
+**Rev 2 (user, 2026-12-22):** a plain name such as `george washington` finds its article (section I), and a finger on a touchscreen swipes between the definition and
+Wikipedia (section H, Touch).
+
 One answer card at most (a definition can have its Wikipedia card beside it, section H), in this order: translate, calculator, time, weather, dictionary, Wikipedia. A bare place name never shows a time or weather card (the dictionary may still define a word such as `berlin`).
 
 ## A. Spoken math (`lib/drawerCalculator.js`)
@@ -89,9 +92,9 @@ Trailing `.`, `?`, `!` are dropped; case-insensitive.
 ## F. Wikipedia card
 
 - Key `drawer-wikipedia` (b, default **false**), `drawer-wikipedia-asked` (b, default false; state, no row). While off and not asked, a `wikipediaQuestion` shows the prompt in the card's place:
-  `Get answers from Wikipedia?` / `Questions like this are sent to Wikipedia`, `Turn on`, `No thanks`, built like the web suggestions prompt. Never both prompts: this one wins.
+  `Get answers from Wikipedia?` / `What you search for is sent to Wikipedia` (Rev 2), `Turn on`, `No thanks`, built like the web suggestions prompt. Never both prompts: this one wins.
 - `what` questions wait for the dictionary: a definition, and nothing is sent or asked. With `Dictionary in search` off they don't wait. `who` and `wiki` don't wait.
-- Sent only after 500 ms without typing, never per letter. Nothing else that is typed goes to Wikipedia.
+- Sent only after 500 ms without typing, never per letter. Besides these questions, only section H's headword and section I's plain names go to Wikipedia.
 - Client `lib/wikipedia.js`, Soup 3 like `lib/webSuggestions.js` (no cookies, no cache on disk, timeout 5 s, user agent `Andromeda-GNOME-Shell`), errors silent and never logged with the query.
   1. `https://en.wikipedia.org/w/api.php?action=query&format=json&formatversion=2&redirects=1&prop=pageprops&ppprop=disambiguation&titles=<variants joined by |>`.
      Follow `normalized` then `redirects` for each variant in order; the first one with an existing page wins. A disambiguation page or none → no card. No guessing.
@@ -125,6 +128,10 @@ Mockup A (Edge), picked by the user 2026-12-22: https://claude.ai/artifact/8TGba
 - Input: only horizontal scrolling moves the carousel (touchpad, a tilt wheel, Shift+wheel). A gesture keeps the axis it started on, and vertical scrolling does what it does
   over any other result (scrolls them, or pulls the drawer closed from the top). Fingers that rest for 1 s without a release return to the selected card.
   Clicking the edge selects that card.
+- Touch (Rev 2): one finger dragged sideways anywhere on the carousel moves it, through `lib/touchSwipe.js` (its 16 px threshold and 1.5 axis ratio). The cards follow the finger 1:1:
+  a full slide is the selected card's width minus the edge. Catches a slide in progress. On release it goes to the other card when the position plus 150 ms of velocity is at least 0.25
+  of the way there, else back; same release curve as the touchpad. Nothing is sent before the release; a cancelled touch goes back to the selected card and sends nothing.
+  Vertical drags still scroll the results or pull the drawer closed, and a tap still clicks. In a side drawer a sideways drag that starts on the carousel moves the carousel and doesn't close the drawer.
 - Keys: the edge is a button (`Show Wikipedia article`, `Show definition`) after the selected card's own buttons. Right past the last button of the definition goes to the Wikipedia card and focuses it;
   Left on the Wikipedia card goes back (swapped in RTL). Up and Down leave the carousel. Enter from the search field opens the article once the user has gone to it; an untouched definition keeps
   its usual rank after commands and apps. Contents at rest behind an edge are hidden, and never focusable.
@@ -132,13 +139,30 @@ Mockup A (Edge), picked by the user 2026-12-22: https://claude.ai/artifact/8TGba
 - `Open in Wikipedia`, and a click anywhere on the card except Copy, open the article's own page in the default browser and close the drawer.
 - A new search starts on the definition. Another render of the same search (late providers, web suggestions, the photo) keeps the selected card, focus and any slide in progress.
   A new search, closing, turning the key off and disable cancel the lookup, timeline and timeouts.
-- Settings subtitle: `Answers "who is" and "what is" questions and adds an article beside definitions. What it looks up is sent to Wikipedia.`
+- Settings subtitle: see section I.
+
+## I. Plain names (Rev 2)
+
+`bareTopic(query)` in `lib/drawerQuestions.js` → the topic or `null`. Spaces collapsed, trailing `.?!` dropped.
+- 3 to 60 characters, 1 to 6 words, only letters, marks, digits, spaces and `. , ' ’ & -`, at least one word with two letters. A single word is letters only (inner `'` or `-` allowed).
+  In several words, each word is letters, or at most 4 characters when it has a digit (`apollo 11`, `world war 2`, `f16 fighter`), so numbers and passwords stay here.
+- `null` for every `wikipediaQuestion` and explicit dictionary cue (`define …`, `… meaning`), for one that starts with a clock time (`3pm xyzzy`), and for a first word that is personal (as in section D) or a question or request word:
+  `how why when where which what who whose can could should would will do does did is are was were define translate search find open`.
+
+When `drawer-wikipedia` is on, a query with a `bareTopic` and no answer of another kind is looked up like a `who` question (500 ms without typing, same client, same card, exact titles only, silent without an article), but:
+- it is not sent when an app, a setting or the Commands row matches, nor before the dictionary has answered. A definition wins and keeps its carousel; that word is not sent.
+- it never shows the prompt while the key is off, and doesn't hide the Commands row (it isn't a question).
+- Enter from the search field does what it did without the card (usually the web search), because the card arrives late. Clicking the card, or focusing it and pressing Enter, opens the article.
+
+Prompt subtitle: `What you search for is sent to Wikipedia`.
+Settings subtitle: `Shows an article for people, places and things you search for, and beside definitions. Searches are sent to Wikipedia.`
 
 ## Known limits
 
 - Many short everyday words (`set`, `mercury`) are disambiguation pages on Wikipedia, so their second card has no article.
 - Installing or removing an app while a definition shows restarts the search, so the carousel goes back to the definition.
 
+- A name that starts with a program's name (`cat stevens` where `cat` is installed) counts as a command and isn't looked up; `who is cat stevens` is.
 - English questions and English Wikipedia only. Weather answers now and the next hours, not `tomorrow`.
 - A place GWeather doesn't list has no card. Names shared by several cities may need the state or country.
 
@@ -146,3 +170,4 @@ Mockup A (Edge), picked by the user 2026-12-22: https://claude.ai/artifact/8TGba
 
 Unit tests with real imports: `tools/drawer-calculator-test.js` (extended), `tools/drawer-places-test.js`, `tools/drawer-time-test.js`, `tools/drawer-questions-test.js`. Probe step `drawerAnswers` (coverage group `drawer-scopes`) with fake Wikipedia and weather clients, never the network.
 Section H: unit test for the layout and motion helpers; probe step `drawerAnswerCarousel` (same group, fake client).
+Rev 2: `bareTopic` and the touch release target in the unit tests; touch swipes in `drawerAnswerCarousel`, plain names in `drawerAnswers`.

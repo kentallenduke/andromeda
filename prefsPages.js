@@ -19,6 +19,8 @@ import {ICON_SHAPES, iconShapeOutline} from './lib/iconShapeGeometry.js';
 import {readDisplayEdids} from './lib/oledDetect.js';
 import {installedGreeterDirectory} from './lib/greeterTheme.js';
 import {carryAssistantIntoGlint, glintAssistant} from './lib/assistants.js';
+import {loopbackModelReady, remoteModelHost} from './lib/localModel.js';
+import {canRunLocalModel} from './lib/localModelHardware.js';
 import {assistantIconFactory, localModelRows} from './lib/localModelPreferences.js';
 import {visionCommand, visionRowSubtitle, visionStatusFile} from './lib/magicPointerVision.js';
 import {packageRemovalCommand, requestRestart, restoredExtensionsNote, run as uninstall, uninstallFinishBody} from './lib/uninstall.js';
@@ -377,7 +379,7 @@ export class PreferencesPages {
                 settings.set_boolean('drawer-web-suggestions-asked', true);
         });
         const wikipedia = this._switch(settings, 'drawer-wikipedia', 'Wikipedia in search',
-            'Answers "who is" and "what is" questions and adds an article beside definitions. What it looks up is sent to Wikipedia.');
+            'Shows an article for people, places and things you search for, and beside definitions. Searches are sent to Wikipedia.');
         wikipedia.connect('notify::active', () => {
             if (!this._uninstalling)
                 settings.set_boolean('drawer-wikipedia-asked', true);
@@ -387,7 +389,8 @@ export class PreferencesPages {
         // In the order the drawer shows them.
         for (const row of [
             this._switch(settings, 'drawer-translate', 'Translate in search',
-                'Translates "translate … to …" with your local model, or opens Google Translate'),
+                'Translates "translate … to …" on this computer with a local model, or opens Google Translate'),
+            this._createTranslateSetupRow(settings),
             this._createTranslationVoicesRow(page),
             this._switch(settings, 'drawer-calculator', 'Calculator in search',
                 'Answers math and unit conversions. Nothing is sent online.'),
@@ -426,6 +429,26 @@ export class PreferencesPages {
         ]));
         page.add(this._group('Display', [this._createPixelShiftRow(settings)]));
         return page;
+    }
+
+    _createTranslateSetupRow(settings) {
+        const row = new Adw.ActionRow({name: 'translate-setup', title: 'Local model for Translate'});
+        const setup = new Gtk.Button({label: 'Set up', valign: Gtk.Align.CENTER});
+        setup.connect('clicked', () => settings.set_string('prefs-initial-page', 'glint/glint-local-status'));
+        row.add_suffix(setup);
+        row.activatable_widget = setup;
+        const canRun = canRunLocalModel();
+        const sync = () => {
+            row.visible = canRun && settings.get_boolean('drawer-translate') && !loopbackModelReady(settings);
+            row.subtitle = remoteModelHost(settings.get_string('local-model-server'))
+                ? 'Translate only uses a model on this computer'
+                : 'Not set up. Translate opens Google Translate until then';
+        };
+        const ids = ['drawer-translate', 'local-model-ready', 'local-model-server']
+            .map(key => settings.connect(`changed::${key}`, sync));
+        row.connect('destroy', () => ids.forEach(id => settings.disconnect(id)));
+        sync();
+        return row;
     }
 
     _createTranslationVoicesRow(page) {
@@ -1112,7 +1135,10 @@ export class PreferencesPages {
             this._switch(settings, 'cursor-shake-enabled', 'Shake to find cursor',
                 'Shake the pointer to make it bigger for a moment. Turns off Wiggle to start in Glint'),
         ]));
-        page.add(this._createMagicPointerGroup(settings));
+        const [assistant, ...local] = this._assistantRows(settings);
+        page.add(this._createMagicPointerGroup(settings, assistant));
+        page.add(this._group('Local model', local,
+            'Used by Translate in search, desk names, Tidy desks and Rewrite in Drop-in, whichever assistant you choose'));
         return page;
     }
 
@@ -1394,7 +1420,7 @@ export class PreferencesPages {
         dialog.present(parent);
     }
 
-    _createMagicPointerGroup(settings) {
+    _createMagicPointerGroup(settings, assistant) {
         const available = () => this._checks.magicAvailable || glintAssistant(settings).id === 'local';
         const title = 'Use Glint';
         const subtitle = 'Select something on screen with Super+G or a cursor wiggle';
@@ -1452,7 +1478,6 @@ export class PreferencesPages {
         runSetup.connect('clicked', () => settings.set_boolean('magic-pointer-setup-done', false));
         setup.add_suffix(runSetup);
         setup.activatable_widget = runSetup;
-        const [assistant, ...local] = this._assistantRows(settings);
         const tesseract = GLib.find_program_in_path('tesseract');
         const actions = this._switch(settings, 'glint-actions', 'Suggest actions', tesseract
             ? 'Add to calendar, save to a note or copy a table. Text is read on this computer'
@@ -1475,7 +1500,7 @@ export class PreferencesPages {
             row.connect('destroy', () => ids.forEach(id => settings.disconnect(id)));
             sync();
         }
-        return this._group('', [enabled, wiggle, sensitivity, shortcut, assistant, actions, ...local, setup, vision]);
+        return this._group('', [enabled, wiggle, sensitivity, shortcut, assistant, actions, setup, vision]);
     }
 
     _assistantRows(settings) {

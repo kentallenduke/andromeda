@@ -1157,3 +1157,9 @@ entry: `tools/release-stable.sh --quiet --add-items --rename-from "Public Beta 1
 140 Rev 15 and 16 (Agents: open worktrees, grouped runs), 159 Rev 1 (definition to Wikipedia swipe), 152 Rev 3 and 4 (glow, higher bounce), 32 Rev 50 to 53
 (bigger widget handles, a CRITICAL when removing a widget), 58 Rev 26 to 28 (sign-in and sign-out sounds), 55 (overflow menu colors), 122 Rev 10.
 Dev's What's New drops nightly-12202026-4 (cap 10). Checked with unit tests, lint, the stock API check and targeted probes; no full sweep.
+
+## *Rev 83* nightly-12222026-4, still version 72 (2026-12-22)
+User, 2026-12-22: "Merge this to v72". Dev: `"version": 72` stays, `"version-name": "nightly-12222026-4"`. Public: a quiet update under the
+same name, with this entry's items at the top of the "Public Beta" entry: `tools/release-stable.sh --quiet --add-items --version-name "Public Beta"`.
+**In:** 155 F (local model setup under the translate row and in Settings), 159 Rev 2 (plain names, finger swipe), a FAQ answer on app streaming.
+Dev's What's New drops nightly-12212026 (cap 10). Checked with unit tests, lint and targeted probes; no full sweep.

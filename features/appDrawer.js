@@ -67,6 +67,8 @@ import {DrawerCalculatorCard} from './drawerCalculator.js';
 import {DrawerDictionary} from './drawerDictionary.js';
 import {ClipboardScope, CommandScope, DesksScope, DownloadsScope, NotesScope, ShortcutsScope} from './drawerScopes.js';
 import {DrawerTranslate, DrawerTranslateCard} from './drawerTranslate.js';
+import {canRunLocalModel} from '../lib/localModelHardware.js';
+import {checkInstalledModelReady} from '../lib/modelServer.js';
 import {TranslationVoice} from '../lib/translationVoice.js';
 import {clearDictationField, dictationAvailable, dictationHasGrab, resumeFieldDictation,
     setDictationField, startFieldDictation} from './rambler.js';
@@ -824,6 +826,9 @@ export class AppDrawerFeature {
         for (const {source} of this._scopes)
             source.enable();
         this._translate = null;
+        this._translateCanRunModel = canRunLocalModel();
+        this._translateSetupChecked = false;
+        this._translateSetupCancellable = null;
         this._translationVoice = new TranslationVoice(this._extension.path);
         this._heard = null;
         this._appSystem = Shell.AppSystem.get_default();
@@ -1044,7 +1049,8 @@ export class AppDrawerFeature {
         }, 'changed::drawer-search-windows', () => {
             this._windowSearch.matches = null;
             this._queueResultsRender();
-        }, 'changed::drawer-calculator', () => {
+        }, 'changed::local-model-server', () => this._queueResultsRender(),
+        'changed::drawer-calculator', () => {
             if (this.isOpen && this._terms.length && !this._translate)
                 this._queryChanged();
         }, 'changed::drawer-time', answersChanged,
@@ -1061,7 +1067,7 @@ export class AppDrawerFeature {
             if (!this._settings.get_boolean('drawer-dictionary')) {
                 this._dictionaryQueryEnabled = false;
                 this._dictionary.trim();
-                if (this._answers.dictionaryQuery)
+                if (this._answers.dictionaryQuery || this._answers.hasBareTopic)
                     this._queryChanged();
                 else
                     this._queueResultsRender();
@@ -1168,6 +1174,7 @@ export class AppDrawerFeature {
                 const handle = this._handleBand.contains(actor);
                 if (!this.isOpen || this.isAnimating || this._gesture || this._handleDrag || this._menuButton || this._folderView ||
                     this._fastScroller.contains(actor) || this._entry.contains(actor) ||
+                    this._side && this._answerCarousel()?.contains(actor) ||
                     !handle && this._scroll.vadjustment.value > this._scroll.vadjustment.lower)
                     return null;
                 for (let parent = actor; parent && parent !== this._panel; parent = parent.get_parent()) {
@@ -2993,6 +3000,9 @@ export class AppDrawerFeature {
         if (this._overviewHiddenId)
             Main.overview.disconnect(this._overviewHiddenId);
         this._overviewHiddenId = 0;
+        this._translateSetupCancellable?.cancel();
+        this._translateSetupCancellable = null;
+        this._translateSetupChecked = false;
         this._cancelSearch();
         this._clearWindowSearch();
         this._dictionary?.trim();
@@ -3597,8 +3607,11 @@ export class AppDrawerFeature {
                 this._translate = translate;
             } else if (enabled && (this._heard || command)) {
                 const search = new DrawerTranslate(this._settings, this._extension.path, this._translationVoice);
-                if (search.search(query, this._heard, () => this._queueResultsRender()))
+                if (search.search(query, this._heard, this._translateCanRunModel, () => this._queueResultsRender())) {
                     this._translate = search;
+                    if (search.needsSetup && !this._translateSetupChecked)
+                        this._checkTranslateSetup().catch(logError);
+                }
             }
             // Keep even incomplete translation commands and "> …" terminal commands out of online suggestions.
             this._skipWebSuggestions = enabled && (command || this._translate !== null) || query.trimStart().startsWith('>');
@@ -3617,6 +3630,24 @@ export class AppDrawerFeature {
             });
         }
         this._flushResults();
+    }
+
+    _checkInstalledModelReady(cancellable) {
+        return checkInstalledModelReady(this._settings, cancellable);
+    }
+
+    async _checkTranslateSetup() {
+        this._translateSetupChecked = true;
+        const cancellable = this._translateSetupCancellable = new Gio.Cancellable();
+        let ready;
+        try {
+            ready = await this._checkInstalledModelReady(cancellable);
+        } finally {
+            if (this._translateSetupCancellable === cancellable)
+                this._translateSetupCancellable = null;
+        }
+        if (ready && !cancellable.is_cancelled() && this.isOpen && this._translate?.needsSetup)
+            this._queryChanged();
     }
 
     _syncSearchState() {
@@ -3881,11 +3912,12 @@ export class AppDrawerFeature {
                     console.warn(`Andromeda app drawer: ${provider.id}: ${error.message}`);
             }
         });
+        const settingsSearch = searches[this._providers.findIndex(provider => provider.id === SETTINGS_ID)];
         const dictionaryQuery = this._answers.dictionaryQuery;
+        const text = this._queryText;
+        const hasMatches = () => this._matchApps().length || this._matchSettings().length;
         if (this._dictionaryQueryEnabled || dictionaryQuery) {
-            const settingsSearch = searches[this._providers.findIndex(provider => provider.id === SETTINGS_ID)];
-            this._dictionarySearch = this._dictionary.search(dictionaryQuery ?? this._queryText, settingsSearch,
-                () => this._matchApps().length || this._matchSettings().length,
+            this._dictionarySearch = this._dictionary.search(dictionaryQuery ?? text, settingsSearch, hasMatches,
                 () => {
                     if (generation === this._generation)
                         this._queueResultsRender();
@@ -3893,7 +3925,13 @@ export class AppDrawerFeature {
             searches.push(this._dictionarySearch);
         }
         if (dictionaryQuery)
-            this._answers.checkDictionary(this._dictionarySearch, () => this._dictionary.resultFor(dictionaryQuery, false));
+            this._answers.allowWikipedia(this._dictionarySearch, () => this._dictionary.resultFor(dictionaryQuery, false));
+        if (this._answers.hasBareTopic) {
+            const command = this._scopes.find(({key}) => key === 'command').source;
+            this._answers.allowWikipedia(Promise.all([settingsSearch, this._dictionarySearch]), () =>
+                this._dictionaryQueryEnabled && this._dictionary.resultFor(text, false) ||
+                hasMatches() || command.match(text.trim()).length);
+        }
         this._searchPromise = Promise.allSettled(searches);
     }
 
@@ -4068,7 +4106,7 @@ export class AppDrawerFeature {
             meta.name.toLowerCase() === tile.title.toLowerCase()));
         const rank = meta => meta.quickSetting ? 0 : meta.andromeda ? 1 : 2;
         const settings = this._settingsIndex.filter(({item: {andromeda}}) =>
-            !andromeda.available || andromeda.available());
+            !andromeda.available || andromeda.available(this._settings));
         return matchIndex([...this._tileIndex, ...settings, ...native], query, 3,
             (a, b) => rank(a) - rank(b) ||
             compareNames(a.name, b.name, a.id, b.id));
@@ -4530,7 +4568,12 @@ export class AppDrawerFeature {
                     card._drawerActivate();
                 }
             } else {
-                section('translate', 'Translate', [reuse('translate', 'web', () => translate.row(wire), translate)]);
+                const rows = [reuse('translate', 'web', () => translate.row(wire), translate)];
+                if (translate.needsSetup) {
+                    rows.push(reuse('translate-setup', '', () => translate.setupRow(wire,
+                        () => this._openSetting({page: 'glint', id: 'glint-local-status'})), translate));
+                }
+                section('translate', 'Translate', rows);
             }
         } else {
             const wire = (button, action, close = false) => this._wireButton(button, action, close);
@@ -4544,6 +4587,11 @@ export class AppDrawerFeature {
                 : this._answers.card(reuse, wire, definition, canCopy, action => this._activateResult(action, true),
                     (row, render, focus) => this._answerCarouselChanged(row, render, focus));
             if (card) {
+                if (card instanceof DrawerAnswerCarousel)
+                    card.enableTouch(this._scroll.get_action('StScrollView pan'), () =>
+                        this._enabled && this.isOpen && !this.isAnimating && !this._menuButton &&
+                        !this._gesture && !this._handleDrag && this._grab && !this._grab.is_revoked() &&
+                        this._answerCarousel() === card);
                 sections.push({row: card});
                 this._resultButtons.push(...card._drawerButtons);
                 wikipediaPrompt = card === this._resultRows.get('wikipedia-prompt');
@@ -4664,8 +4712,6 @@ export class AppDrawerFeature {
         for (const provider of providers.filter(candidate => candidate.id !== SETTINGS_ID))
             renderProvider(provider);
         section('launchers', 'Search in Apps', actions);
-        if (translate?.needsSetup)
-            sections.push({row: reuse('translate-note', '', () => translate.note())});
         for (const [key, row] of this._resultRows) {
             if (!used.has(key))
                 removeRow(key, row);
@@ -4712,6 +4758,11 @@ export class AppDrawerFeature {
         const {value, page_size: pageSize} = this._scroll.vadjustment;
         if (row.contains(button) || (top < bottom && top >= value && bottom <= value + pageSize))
             this._queueResultReveal(button);
+    }
+
+    _answerCarousel() {
+        const row = this._resultRows.get('dictionary');
+        return row instanceof DrawerAnswerCarousel && this._renderedGeneration === this._generation ? row : null;
     }
 
     _buildResultRow(signature, create, identity = null) {
@@ -5344,8 +5395,9 @@ export class AppDrawerFeature {
             return this._resultRows.get('calculator');
         if (this._resultRows.has('time'))
             return this._resultRows.get('time');
-        if (this._resultRows.has('wikipedia'))
-            return this._resultRows.get('wikipedia');
+        const wikipedia = this._resultRows.get('wikipedia');
+        if (wikipedia && !wikipedia._drawerBareTopic)
+            return wikipedia;
         const query = fold(this._terms.join(' '));
         const app = this._appResults.find(result => fold(result.get_name()).startsWith(query));
         if (app)
@@ -5357,10 +5409,10 @@ export class AppDrawerFeature {
             return command;
         const {header, group} = this._resultSections.get('web') ?? {};
         const launchers = this._resultSections.get('launchers')?.group;
-        const wikipediaPrompt = this._resultRows.get('wikipedia-prompt');
+        const ignoredWikipedia = wikipedia ?? this._resultRows.get('wikipedia-prompt');
         const first = this._resultButtons.find(button =>
             button !== command && button !== header && !group?.contains(button) &&
-            !launchers?.contains(button) && !wikipediaPrompt?.contains(button));
+            !launchers?.contains(button) && !ignoredWikipedia?.contains(button));
         return first && carousel?.contains(first) ? carousel : first;
     }
 
@@ -5401,10 +5453,13 @@ export class AppDrawerFeature {
         if (current()) {
             if (this._resultsRenderId)
                 this._flushResults();
-            if (this._renderedGeneration === generation)
+            if (this._renderedGeneration === generation) {
+                const useWeb = this._resultRows.has('wikipedia-prompt') ||
+                    this._resultRows.get('wikipedia')?._drawerBareTopic;
                 (this._firstSearchResult() ??
-                    (this._resultRows.has('wikipedia-prompt') ? this._resultRows.get('web-query') :
+                    (useWeb ? this._resultRows.get('web-query') :
                         this._resultButtons.find(button => button !== this._resultRows.get('command'))))?._drawerActivate();
+            }
         }
     }
 
@@ -5438,9 +5493,7 @@ export class AppDrawerFeature {
                 return Clutter.EVENT_STOP;
         }
         const folder = this._folderView;
-        const answerRow = this._resultRows.get('dictionary');
-        const carousel = answerRow instanceof DrawerAnswerCarousel &&
-            this._renderedGeneration === this._generation ? answerRow : null;
+        const carousel = this._answerCarousel();
         if (type === Clutter.EventType.SCROLL) {
             if (folder) {
                 const actor = global.stage.get_event_actor(event);
@@ -5606,6 +5659,7 @@ export class AppDrawerFeature {
         }
         if (key === Clutter.KEY_space && index >= 0 &&
             (focus === this._resultRows.get('launch:andromeda-settings') ||
+                focus === this._resultRows.get('translate-setup') ||
                 this._resultRows.get('translate')?._drawerButtons?.includes(focus) ||
                 this._resultRows.get('calculator')?._drawerButtons.includes(focus) ||
                 this._resultRows.get('dictionary')?._drawerButtons.includes(focus) ||

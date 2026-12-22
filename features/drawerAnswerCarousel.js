@@ -7,12 +7,13 @@ import St from 'gi://St';
 import {adjustAnimationTime} from 'resource:///org/gnome/shell/misc/animationUtils.js';
 
 import {stable} from '../lib/a11y.js';
-import {ITEM_TRAVEL, answerCardFade, answerCardWidth, answerCarouselGeometry, answerCarouselHeight, projectPosition,
-    rubberBandPosition, scrollVelocity} from '../lib/carouselMotion.js';
+import {ITEM_TRAVEL, answerCardFade, answerCardWidth, answerCarouselGeometry, answerCarouselHeight, answerCarouselTravel,
+    projectPosition, rubberBandPosition, scrollVelocity, touchReleaseTarget} from '../lib/carouselMotion.js';
 import {settleChildStyles} from '../lib/childStyles.js';
 import {setTimelineBezier} from '../lib/easing.js';
 import {motionTime, STANDARD, STANDARD_DECELERATE} from '../lib/motion.js';
 import {animationsEnabled} from '../lib/titlePan.js';
+import {DRAG_THRESHOLD, TouchSwipe} from '../lib/touchSwipe.js';
 
 function rect(x, width, height) {
     return new Clutter.ActorBox({x1: x, y1: 0, x2: x + width, y2: height});
@@ -91,6 +92,7 @@ class DrawerAnswerCarousel extends St.Widget {
         this._heightProgress = 1;
         this._loading = true;
         this._scroll = null;
+        this._drag = this._touchSwipe = null;
         this._scrollTimeout = 0;
         this._wheelDelta = this._wheelTime = 0;
         this._stopped = false;
@@ -149,7 +151,7 @@ class DrawerAnswerCarousel extends St.Widget {
     }
 
     select(index) {
-        if (this._stopped || index === this._selected)
+        if (this._stopped || this._drag || index === this._selected)
             return;
         this._cancelScroll();
         this._slideTo(index, motionTime(300), STANDARD);
@@ -292,9 +294,64 @@ class DrawerAnswerCarousel extends St.Widget {
             this._finishHeight();
     }
 
+    enableTouch(scrollPan, canTouch) {
+        if (this._stopped || this._touchSwipe)
+            return;
+        this._touchSwipe = new TouchSwipe(this, {
+            prepare: event => canTouch() ? {axis: 'x', direction: 1, pullDown: true,
+                startX: event.get_coords()[0], competitors: [scrollPan]} : null,
+            canBegin: canTouch,
+            // The first update can be far past the threshold: only the threshold itself is lost.
+            begin: ({startX}, event) => this.beginDrag(Math.clamp(event.get_coords()[0] - startX, -DRAG_THRESHOLD, DRAG_THRESHOLD)),
+            canContinue: canTouch,
+            update: (_context, distance) => this.updateDrag(distance),
+            end: (_context, velocity, cancelled) => this.endDrag(velocity, cancelled),
+        });
+        this._touchSwipe.enable();
+    }
+
+    _rawPosition() {
+        const end = Math.clamp(this._position, 0, 1);
+        return end + (this._position - end) / 0.3;
+    }
+
+    beginDrag(offset) {
+        if (this._stopped)
+            return false;
+        const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+        const travel = answerCarouselTravel(this._width, scale);
+        if (!travel)
+            return false;
+        this._cancelScroll();
+        this._stopTimeline('_timeline');
+        // Start from the current position, even when catching a moving card.
+        this._drag = {offset, start: this._rawPosition(), unitsPerPixel: (this.rtl ? 1 : -1) / travel};
+        return true;
+    }
+
+    updateDrag(distance) {
+        if (!this._drag)
+            return;
+        const {offset, start, unitsPerPixel} = this._drag;
+        this._position = rubberBandPosition(start + (distance - offset) * unitsPerPixel, 2);
+        this._syncPosition();
+    }
+
+    endDrag(velocity, cancelled) {
+        if (!this._drag)
+            return;
+        const {unitsPerPixel} = this._drag;
+        this._drag = null;
+        const target = cancelled ? this._selected
+            : touchReleaseTarget(this._position, velocity * unitsPerPixel, this._selected);
+        this._settleSlide(target);
+    }
+
     handleScroll(event) {
         if (this._stopped)
             return Clutter.EVENT_PROPAGATE;
+        if (this._drag)
+            return Clutter.EVENT_STOP;
         // Mutter also sends a discrete copy: keep the sideways ones from the results view.
         const scrollDirection = event.get_scroll_direction();
         if (scrollDirection !== Clutter.ScrollDirection.SMOOTH) {
@@ -329,8 +386,7 @@ class DrawerAnswerCarousel extends St.Widget {
             // The drawer's own handler takes a vertical gesture and keeps it until it ends.
             if (Math.abs(dx) <= Math.abs(dy))
                 return Clutter.EVENT_PROPAGATE;
-            const end = Math.clamp(this._position, 0, 1);
-            this._scroll = {start: Math.round(end), raw: end + (this._position - end) / 0.3,
+            this._scroll = {start: Math.round(Math.clamp(this._position, 0, 1)), raw: this._rawPosition(),
                 samples: [{time, position: this._position}]};
             this._stopTimeline('_timeline');
         }
@@ -364,6 +420,10 @@ class DrawerAnswerCarousel extends St.Widget {
         this._cancelScroll();
         const position = samples.at(-1).position;
         target ??= projectPosition(position, scrollVelocity(samples), start, 2);
+        this._settleSlide(target);
+    }
+
+    _settleSlide(target) {
         const duration = Math.min(300, motionTime(150 + 150 * Math.abs(target - this._position)));
         this._slideTo(target, duration, STANDARD_DECELERATE);
     }
@@ -379,6 +439,9 @@ class DrawerAnswerCarousel extends St.Widget {
         if (this._stopped)
             return;
         this._stopped = true;
+        this._drag = null;
+        this._touchSwipe?.disable();
+        this._touchSwipe = null;
         this._cancelScroll();
         this._stopTimeline('_timeline');
         this._stopTimeline('_heightTimeline');

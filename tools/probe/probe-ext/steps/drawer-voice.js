@@ -35,7 +35,8 @@ async function withDrawer(ext, check, name, run) {
     const settings = ext.stateObj._settings;
     const iface = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
     const keys = ['rambler-enabled', 'rambler-shortcut', 'rambler-ready-notified', 'rambler-language', 'rambler-detect-language',
-        'drawer-web-suggestions', 'drawer-translate', 'local-model-ready', 'local-model-server', 'local-model-name', 'tips-used'];
+        'drawer-web-suggestions', 'drawer-translate', 'local-model-ready', 'local-model-server', 'local-model-name', 'tips-used',
+        'prefs-initial-page', 'prefs-initial-search'];
     const saved = keys.map(key => [settings, key, settings.get_user_value(key)]);
     saved.push([iface, 'color-scheme', iface.get_user_value('color-scheme')]);
     const [x, y] = global.get_pointer();
@@ -55,8 +56,9 @@ async function withDrawer(ext, check, name, run) {
         const monitor = Main.layoutManager.primaryMonitor;
         const open = async (keepOverview = false) => {
             drawer.open(null, monitor.index, {keepOverview});
-            await until('drawer opened with focus', () => focused() && !drawer.isAnimating &&
-                drawer._micIcon.mapped && drawer._micIcon.has_allocation());
+            // The first opening in a fresh shell takes 1 s, and over 5 s while the host is busy.
+            check(`${name}: drawer opened with focus`, await poll(() => focused() && !drawer.isAnimating &&
+                drawer._micIcon.mapped && drawer._micIcon.has_allocation(), 15000));
         };
         const openIntro = async () => {
             await open();
@@ -317,21 +319,31 @@ async function withTranslation(ext, settings, translate, run) {
 }
 
 export async function drawerTranslate(ext, check) {
-    await withDrawer(ext, check, 'drawer translate', async ({drawer, keyboard, settings, until, open, suffix}) => {
+    await withDrawer(ext, check, 'drawer translate', async ({drawer, keyboard, settings, iface, until, open, suffix}) => {
         const clipboard = St.Clipboard.get_default();
         const read = () => new Promise(resolve =>
             clipboard.get_text(St.ClipboardType.CLIPBOARD, (_clipboard, text) => resolve(text)));
         const saved = await read();
         const current = () => drawer._resultRows.get('translate');
+        const setup = () => drawer._resultRows.get('translate-setup');
         const has = text => current()?.mapped && labels(current()).some(label => label.text === text);
         const query = 'translate good morning to spanish';
         const type = text => drawer._entry.set_text(text);
+        const canRun = drawer._translateCanRunModel;
+        const openPreferences = ext.stateObj.openPreferences;
+        let installCheck, finishInstallCheck, installChecks = 0;
         let request, finish;
         const model = cancellable => new Promise(resolve => {
             request = cancellable;
             finish = resolve;
         });
         try {
+            drawer._translateCanRunModel = true;
+            drawer._checkInstalledModelReady = cancellable => new Promise(resolve => {
+                installChecks++;
+                installCheck = cancellable;
+                finishInstallCheck = resolve;
+            });
             await withTranslation(ext, settings, model, async () => {
                 await open();
                 type(query);
@@ -428,21 +440,81 @@ export async function drawerTranslate(ext, check) {
                 type('translate fail');
                 await until('failure fixture requested', () => !!request);
                 finish(null);
-                await until('failure gives browser row without setup note', () => drawer._resultSections.has('translate') &&
-                    has('Opens Google Translate in your browser') && !drawer._resultRows.has('translate-note'));
+                await until('failure gives browser row without setup', () => drawer._resultSections.has('translate') &&
+                    has('Opens Google Translate in your browser') && !setup());
                 settings.set_boolean('local-model-ready', false);
                 type(query);
-                await until('browser row with setup note', () => has('Translate “good morning” to Spanish') &&
-                    drawer._resultButtons[0] === current() && drawer._resultRows.get('translate-note')?.mapped);
-                if (mode === 'shots')
-                    await shot(`drawer-translate-web-${suffix}`, drawer._panel);
+                await until('setup is mapped directly after Google in the Translate section', () =>
+                    has('Translate “good morning” to Spanish') && setup()?.mapped && setup().has_allocation() &&
+                    current().get_next_sibling() === setup() && drawer._resultButtons[0] === current() &&
+                    drawer._resultButtons[1] === setup());
+                const setupRow = setup();
+                const subtitle = labels(setupRow).find(label =>
+                    label.text === 'Set up a local model in Settings. What you translate stays on this computer');
+                check('drawer translate: setup has a title and no open arrow', setupRow.child.get_n_children() === 2 &&
+                    labels(setupRow).some(label => label.text === 'Translate without the browser'));
+                const setupBounds = allocatedBounds(setupRow);
+                const subtitleBounds = subtitle?.has_allocation() ? allocatedBounds(subtitle) : null;
+                check('drawer translate: setup subtitle wraps and fits', subtitle?.clutter_text.line_wrap &&
+                    subtitleBounds && subtitleBounds.bottom <= setupBounds.bottom &&
+                    !subtitle.clutter_text.get_layout().is_ellipsized() &&
+                    subtitle.height >= Math.floor(subtitle.get_preferred_height(subtitle.width)[1]));
+                if (mode === 'shots') {
+                    const {isLightShell, wantsLightClass} = await import(`file://${ext.path}/lib/shellStyle.js`);
+                    for (const scheme of ['light', 'dark']) {
+                        iface.set_string('color-scheme', `prefer-${scheme}`);
+                        await until(`${scheme} theme ready`, () => isLightShell() === (scheme === 'light') &&
+                            drawer._panel.has_style_class_name('andromeda-drawer-light') === wantsLightClass());
+                        await ext.stateObj._features.get('dynamic-color')?.whenIdle();
+                        await motionPreferenceSettled(ext);
+                        await paintFrame();
+                        await until('setup row allocated after theme change', () => setup()?.has_allocation());
+                        await shot(`drawer-translate-setup-${scheme}-${suffix}`, drawer._panel);
+                    }
+                }
+                type('translate x to mars');
+                await until('invalid target removes the setup row', () => !current() && !setup());
+                type(query);
+                await until('a new translation restores setup without another install check', () =>
+                    setup()?.mapped && installChecks === 1);
                 let opened = false;
                 drawer._translate.open = () => { opened = true; };
                 tapKey(keyboard, Clutter.KEY_Return);
-                await until('row activation opens the browser and closes the drawer', () =>
-                    opened && !drawer.isOpen && !drawer._actor.visible);
+                await until('Enter opens the browser and closes the drawer, cancelling the check', () =>
+                    opened && !drawer.isOpen && !drawer._actor.visible && installCheck.is_cancelled());
+                finishInstallCheck(false);
                 await open();
+                type(query);
+                await until('setup is allocated on reopening', () => setup()?.mapped && setup().has_allocation());
+                tapKey(keyboard, Clutter.KEY_Down);
+                await until('Down focuses Google Translate first', () => current()?.has_key_focus());
+                tapKey(keyboard, Clutter.KEY_Down);
+                await until('Down focuses setup next', () => setup()?.has_key_focus());
+                let destination;
+                ext.stateObj.openPreferences = () => { destination = settings.get_string('prefs-initial-page'); };
+                // New rows slide into place while they fade in, so a click before that lands on another row.
+                await until('results settled before the click', () => drawer._searchProgress === 0 && !drawer._searchTimeline &&
+                    !drawer._searchStarting);
+                await click(setup());
+                await until('clicking setup closes the drawer and opens the Glint status row', () =>
+                    !drawer.isOpen && !drawer._actor.visible && destination === 'glint/glint-local-status');
+                finishInstallCheck(false);
+                await open();
+                request = null;
+                type(query);
+                await until('the two rows are shown while checking for a finished download', () =>
+                    installChecks === 3 && setup()?.mapped && has('Opens Google Translate in your browser'));
+                const newQuery = 'translate good night to spanish';
+                type(newQuery);
+                await until('the new query shows setup while the same check is pending', () =>
+                    installChecks === 3 && setup()?.mapped && has('Translate “good night” to Spanish'));
                 settings.set_boolean('local-model-ready', true);
+                finishInstallCheck(true);
+                await until('a finished download replaces both rows for the new query without retyping', () =>
+                    drawer._entry.get_text() === newQuery && has('Translating…') && !setup() && !!request);
+                finish({translation: 'Buenas noches', source: 'English'});
+                await until('the new query is translated with one check this opening', () =>
+                    has('Buenas noches') && has('good night') && installChecks === 3);
                 request = null;
                 type('translate stale');
                 await until('stale request started', () => !!request);
@@ -450,8 +522,7 @@ export async function drawerTranslate(ext, check) {
                 finish({translation: 'Late', source: 'English'});
                 await paintFrame();
                 check('drawer translate: invalid target cancels and drops both items',
-                    request.is_cancelled() && !current() && !drawer._resultSections.has('translate') &&
-                    !drawer._resultRows.has('translate-note'));
+                    request.is_cancelled() && !current() && !drawer._resultSections.has('translate') && !setup());
                 request = null;
                 type("'van' in chi");
                 await paintFrame();
@@ -485,6 +556,11 @@ export async function drawerTranslate(ext, check) {
                 check('drawer translate: close cancels the request', request.is_cancelled());
             });
         } finally {
+            drawer.close(false);
+            finishInstallCheck?.(false);
+            delete drawer._checkInstalledModelReady;
+            drawer._translateCanRunModel = canRun;
+            ext.stateObj.openPreferences = openPreferences;
             clipboard.set_text(St.ClipboardType.CLIPBOARD, saved ?? '');
         }
     });

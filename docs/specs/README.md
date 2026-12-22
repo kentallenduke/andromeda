@@ -147,7 +147,7 @@ GNOME, Material, public videos and help pages); never a local copy of a propriet
 
 [Spec 128](128-clipboard-quiet-rows.md) (2026-12-12) redesigns the clipboard popup: the shared menu panel, a type icon or picture on every row, × and pin only on hover or selection, and number keys that paste an item directly. Super+C now opens on the newest copy even with pins. It replaces the look in spec 08.
 
-[Spec 155](155-drawer-voice-and-translate.md) (2026-12-21, user lifted the freeze for it) puts a mic in the app drawer search box that runs Dictation into it, with a setup-style Dictation intro when Dictation is off; translates "translate … to …" in drawer search with the local model or a Google Translate row; and, opt-in, recognizes the spoken language at the drawer mic. Dictation is labeled Beta.
+[Spec 155](155-drawer-voice-and-translate.md) (2026-12-21, user lifted the freeze for it) puts a mic in the app drawer search box that runs Dictation into it, with a setup-style Dictation intro when Dictation is off; translates "translate … to …" in drawer search with the local model or a Google Translate row; and, opt-in, recognizes the spoken language at the drawer mic. Dictation is labeled Beta. Part F (2026-12-22) puts the local model setup right under the Google Translate row and shows the model in Settings with every assistant.
 
 [Spec 156](156-drawer-search-scopes.md) (2026-12-21, user lifted the freeze for these six) adds a calculator and unit conversion answer card, clipboard history (never passwords), notes, keyboard shortcuts, recent downloads and desks by name to app drawer search.
 

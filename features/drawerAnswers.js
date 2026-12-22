@@ -11,7 +11,7 @@ import St from 'gi://St';
 
 import {stableTree} from '../lib/a11y.js';
 import {findPlace} from '../lib/drawerPlaces.js';
-import {weatherQuestion, wikipediaQuestion, titleVariants} from '../lib/drawerQuestions.js';
+import {bareTopic, weatherQuestion, wikipediaQuestion, titleVariants} from '../lib/drawerQuestions.js';
 import {timeAnswer, timeQuestion} from '../lib/drawerTime.js';
 import {parseDictionaryQuery} from '../lib/dictionary.js';
 import {RevealBounds, RoundedBoxClip} from '../lib/roundedClip.js';
@@ -408,7 +408,7 @@ function wikiPrompt(wire, choose) {
     const row = new AnswerCard('wikipedia-prompt', title, content);
     const heading = column('', {x_expand: true, y_align: Clutter.ActorAlign.CENTER});
     heading.add_child(label(title, 'answer-prompt-title'));
-    heading.add_child(label('Questions like this are sent to Wikipedia', 'subtitle'));
+    heading.add_child(label('What you search for is sent to Wikipedia', 'subtitle'));
     content.add_child(heading);
     for (const [caption, enabled] of [['Turn on', true], ['No thanks', false]]) {
         const control = button('andromeda-drawer-prompt-button', label(caption, 'answer-button-label'), caption);
@@ -446,9 +446,14 @@ export class DrawerAnswers {
         return this._query?.dictionaryQuery;
     }
 
+    get hasBareTopic() {
+        return this._query?.wiki?.bare;
+    }
+
     // "time in tokyo" and "who is …" start with a program's name, but aren't commands.
     get isQuestion() {
-        return !!(this._query?.time || this._query?.weather || this._query?.wiki);
+        const query = this._query;
+        return !!(query && (query.time || query.weather || query.wiki && !query.wiki.bare));
     }
 
     get hasLocalAnswer() {
@@ -494,8 +499,8 @@ export class DrawerAnswers {
             }
         }
         // "what is space weather" isn't about a place.
-        if (!query.timeQuestion && !query.weather && (!weather || weather.bare))
-            this._prepareWiki(query);
+        if (!query.timeQuestion && !query.weather)
+            this._prepareWiki(query, !weather || weather.bare);
     }
 
     _timeAnswer(text, now, countryCode) {
@@ -593,16 +598,19 @@ export class DrawerAnswers {
         });
     }
 
-    _prepareWiki(query) {
+    _prepareWiki(query, allowQuestion) {
         const question = wikipediaQuestion(query.text);
         const enabled = this._settings.get_boolean('drawer-wikipedia');
-        if (!question || (!enabled && this._settings.get_boolean('drawer-wikipedia-asked')) ||
-            !titleVariants(question.topic).length)
+        if (question && !allowQuestion || !enabled && (!question || this._settings.get_boolean('drawer-wikipedia-asked')))
             return;
-        const wantsDictionary = question.cue === 'what' && this._settings.get_boolean('drawer-dictionary');
-        query.wiki = {question, enabled, allowed: !wantsDictionary, ready: false, answer: null, image: null};
+        const topic = question ? question.topic : bareTopic(query.text);
+        if (!topic || !titleVariants(topic).length)
+            return;
+        const bare = !question;
+        const wantsDictionary = question?.cue === 'what' && this._settings.get_boolean('drawer-dictionary');
+        query.wiki = {topic, bare, enabled, allowed: !bare && !wantsDictionary, ready: false, answer: null, image: null};
         if (wantsDictionary)
-            query.dictionaryQuery = parseDictionaryQuery(query.text) ? query.text : `define ${question.topic}`;
+            query.dictionaryQuery = parseDictionaryQuery(query.text) ? query.text : `define ${topic}`;
         if (enabled) {
             this._later(query, NET_DELAY, () => {
                 query.wiki.ready = true;
@@ -611,32 +619,31 @@ export class DrawerAnswers {
         }
     }
 
-    async checkDictionary(pending, hasDefinition) {
+    async allowWikipedia(pending, blocked) {
         const query = this._query;
-        if (!query?.dictionaryQuery)
-            return;
         try {
             await pending;
         } catch {
             return;
         }
-        if (this._query !== query || hasDefinition())
+        if (this._query !== query || blocked())
             return;
         query.wiki.allowed = true;
+        query.wiki.blocked = blocked;
         this._fetchWiki(query);
         if (!query.wiki.enabled)
             this._changed();
     }
 
     async _fetchWiki(query, wiki = query.wiki) {
-        if (!wiki.ready || !wiki.allowed || wiki.cancel)
+        if (!wiki.ready || !wiki.allowed || wiki.cancel || wiki.bare && query.weather || wiki.blocked?.())
             return;
         const cancellable = wiki.cancel = new Gio.Cancellable();
         const current = () => this._query === query && !cancellable.is_cancelled();
         try {
             let answer = null;
             try {
-                answer = await this._wikipedia.search(wiki.question.topic, cancellable);
+                answer = await this._wikipedia.search(wiki.topic, cancellable);
             } catch {
                 // Wikipedia errors may contain the query URI.
             }
@@ -670,7 +677,7 @@ export class DrawerAnswers {
 
     _definitionCarousel(query, definition, reuse, wire, canCopy, open, changed) {
         const row = reuse('dictionary', definition, () => {
-            const wiki = {question: {topic: definition.word}, ready: true, allowed: true,
+            const wiki = {topic: definition.word, ready: true, allowed: true,
                 status: 'idle', answer: null, image: null, cancel: null};
             const card = new DrawerDictionaryCard(definition, wire, canCopy);
             const pending = wikiStatus('Looking on Wikipedia…', wire);
@@ -728,6 +735,7 @@ export class DrawerAnswers {
         const wiki = query.wiki;
         if (wiki?.answer) {
             const card = reuse('wikipedia', wiki.answer, () => wikiCard(wiki.answer, wire, current, open), query);
+            card._drawerBareTopic = wiki.bare;
             card._setPhoto(wiki.image);
             return card;
         }

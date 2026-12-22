@@ -1,5 +1,5 @@
 // Run without a display or session bus: gjs -m tools/drawer-questions-test.js
-import {summaryAnswer, titleVariants, weatherQuestion, wikipediaQuestion} from '../lib/drawerQuestions.js';
+import {bareTopic, summaryAnswer, titleVariants, weatherQuestion, wikipediaQuestion} from '../lib/drawerQuestions.js';
 
 let checks = 0;
 function equal(actual, expected, label) {
@@ -152,6 +152,17 @@ for (const query of [
     '', '   ', null, undefined,
 ])
     equal(wikipediaQuestion(query), null, `wikipedia null: ${JSON.stringify(query)}`);
+
+for (const topic of ['george washington', 'new york', 'einstein', 'apollo 11', 'world war 2',
+    'the beatles', 'St. Louis', 'jay-z', 'f16 fighter', 'Sinéad O’Connor', 'Barnes & Noble'])
+    equal(bareTopic(topic), topic, `bare topic: ${topic}`);
+for (const topic of ['Iğdır', 'Itá', 'Hélène Boucher'])
+    equal(bareTopic(topic), topic, `an accent doesn't end a word: ${topic}`);
+equal(bareTopic('  St.   Louis?!  '), 'St. Louis', 'bare topic collapses spaces and drops trailing punctuation');
+for (const query of ['hunter2', '555 1234', 'foo@bar.com', '/etc/passwd', 'https://x.org', 'my notes',
+    'how to cook', 'define cat', 'cat meaning', 'definition of cat', 'who is ada', 'ada wiki', 'ab',
+    'one two three four five six seven', 'fighter 12345', '-einstein', '3pm xyzzy', '3 pm paris', "it's raining", 'a b 16', 'x'.repeat(61)])
+    equal(bareTopic(query), null, `bare topic rejected: ${query}`);
 
 // titleVariants.
 equal(titleVariants('lord of the rings'), [

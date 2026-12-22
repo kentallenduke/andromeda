@@ -1,6 +1,6 @@
 // Display-free: gjs -m tools/carousel-motion-test.js
-import {ITEM_TRAVEL, answerCardFade, answerCardWidth, answerCarouselGeometry, answerCarouselHeight, projectPosition,
-    rubberBandPosition, scrollVelocity} from '../lib/carouselMotion.js';
+import {ITEM_TRAVEL, answerCardFade, answerCardWidth, answerCarouselGeometry, answerCarouselHeight, answerCarouselTravel,
+    projectPosition, rubberBandPosition, scrollVelocity, touchReleaseTarget} from '../lib/carouselMotion.js';
 
 let checks = 0;
 function equal(actual, expected, message) {
@@ -14,6 +14,7 @@ for (const scale of [1, 2]) {
     const heights = [241 * scale, 328 * scale];
     const geometry = (position, rtl = false) => answerCarouselGeometry(width, scale, position, rtl);
     const full = 556 * scale, edge = 56 * scale, gap = 8 * scale;
+    equal(answerCarouselTravel(width, scale), full - edge, 'touch distance matches the moving edge');
     const sizes = ({cards}) => cards.map(({x, maskWidth}) => [x, maskWidth]);
     equal(sizes(geometry(0)), [[0, full], [full + gap, edge]], 'definition fills the first mask');
     equal(sizes(geometry(1)), [[0, edge], [edge + gap, full]], 'article fills the second mask');
@@ -53,4 +54,12 @@ equal(projectPosition(0.4, 0, 0, 2), 0, 'a slow short pull returns');
 equal(projectPosition(0.4, 0.002, 0, 2), 1, 'velocity projects a short flick onto the article');
 equal(projectPosition(0.6, -0.002, 1, 2), 0, 'release projects back to the definition');
 equal(projectPosition(0.8, 1, 0, 5), 1, 'projection advances at most one card');
+equal(touchReleaseTarget(0.24, 0, 0), 0, 'short touch returns to definition');
+equal(touchReleaseTarget(0.25, 0, 0), 1, 'quarter slide selects Wikipedia');
+equal(touchReleaseTarget(0.76, 0, 1), 1, 'short touch returns to Wikipedia');
+equal(touchReleaseTarget(0.75, 0, 1), 0, 'quarter slide selects definition');
+equal(touchReleaseTarget(0.1, 0.002, 0), 1, 'short forward flick selects Wikipedia');
+equal(touchReleaseTarget(0.9, -0.002, 1), 0, 'short backward flick selects definition');
+equal(touchReleaseTarget(0.4, -0.002, 0), 0, 'releasing after a reversal returns to definition');
+equal(touchReleaseTarget(0.6, 0.002, 1), 1, 'releasing after a reversal returns to Wikipedia');
 print(`carousel motion: ${checks} checks passed`);

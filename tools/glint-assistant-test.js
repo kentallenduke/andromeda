@@ -1,6 +1,6 @@
 import Gio from 'gi://Gio';
 
-import {ASSISTANTS, carryAssistantIntoGlint, glintAssistant, usesLocalAssistant} from '../lib/assistants.js';
+import {ASSISTANTS, carryAssistantIntoGlint, glintAssistant} from '../lib/assistants.js';
 
 function assert(condition, message) {
     if (!condition)
@@ -34,7 +34,6 @@ function settings(values = {}, locked = false) {
 for (const provider of ASSISTANTS) {
     const chosen = settings({assistant: 'local', 'magic-pointer-assistant': provider.id});
     assert(glintAssistant(chosen) === provider, `Glint uses its own choice: ${provider.id}`);
-    assert(usesLocalAssistant(chosen) === (provider.id === 'local'), 'Only Glint choosing local enables local rows');
 }
 assert(glintAssistant(settings({'magic-pointer-assistant': 'unknown'})) === ASSISTANTS[0], 'Unknown id falls back to Gemini');
 

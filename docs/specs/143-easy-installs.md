@@ -83,7 +83,7 @@ Python, standard library only, run with `python3 -I -B`. It installs, removes an
 - The model row and messages show `title`, never the id.
 
 ## Part D: Settings
-`localModelRows` (Mira's page and Glint's) replaces its status row's dead end. All rows only when the local model is chosen and this computer can run one.
+`localModelRows` (Mira's page and Glint's) replaces its status row's dead end. All rows only when the local model is chosen and this computer can run one. (Spec 155 F: they show with every assistant.)
 | State | Title | Subtitle | Buttons |
 |---|---|---|---|
 | nothing found | `No model on this computer yet` | `Download one to ask questions without the internet. Ollama, LM Studio and llama.cpp work too` | `Download` (suggested), `Check again` |

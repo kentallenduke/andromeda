@@ -5017,7 +5017,6 @@
 .andromeda-drawer-result.andromeda-drawer-translate-row { padding: 8px 16px; }
 .andromeda-drawer-translate-row StLabel { text-align: left; }
 .andromeda-drawer-translate-row StLabel:rtl { text-align: right; }
-.andromeda-drawer-translate-note { text-align: center; }
 .andromeda-drawer-translate-reading { font-size: 12pt; text-align: left; }
 .andromeda-drawer-translate-reading:rtl { text-align: right; }
 .andromeda-drawer-heard { min-height: 0; padding: 4px 10px; font-size: 9pt; }

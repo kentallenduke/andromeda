@@ -2,9 +2,10 @@
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import Graphene from 'gi://Graphene';
+import System from 'system';
 
 import {ADDONS} from '../lib/addons.js';
-import {requirementsMet, SEARCH_REQUIREMENT_KEYS, SETTINGS_INDEX, settingsDestination} from '../lib/settingsIndex.js';
+import {requirementsMet, SEARCH_REQUIREMENT_KEYS, SETTINGS_INDEX, settingsDestination, settingsSearchItems} from '../lib/settingsIndex.js';
 import {GRANTS, TOOLS, orderedGrants, savedGrants, unpackGrantValues} from '../lib/agentAccess.js';
 import {AGENT_NAMES, AGENTS_INTERFACE, AGENTS_PATH} from '../lib/agentSessions.js';
 import {RESET_KEYS} from '../lib/settingsReset.js';
@@ -12,7 +13,7 @@ import {buttonSide, moveButtons} from '../lib/buttonLayout.js';
 import * as ShortcutCatalog from '../lib/shortcutCatalog.js';
 import {installedGreeterDirectory} from '../lib/greeterTheme.js';
 import {ICON_SHAPES, iconShapeOutline} from '../lib/iconShapeGeometry.js';
-import {matchItems} from '../lib/textMatch.js';
+import {matchIndex, matchItems} from '../lib/textMatch.js';
 import {ASSISTANTS, assistantIcon, carryAssistantIntoGlint, glintAssistant} from '../lib/assistants.js';
 import {formatMinute, scheduleSubtitle, wallpaperScheduleFile} from '../lib/darkThemeSchedule.js';
 import {CONNECT_BUS_NAME, CONNECT_OBJECT_PATH, CONNECT_INTERFACE} from '../lib/phoneDevices.js';
@@ -26,14 +27,56 @@ import {hexFromArgb} from '../lib/material-color-utilities/utils/string_utils.js
 import {installModelArgv, SETUP_TERMINAL_STATES} from '../lib/modelServer.js';
 import {isolateSystemBus} from './isolate-system-bus.js';
 
+const root = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent();
+const read = name => new TextDecoder().decode(root.resolve_relative_path(name).load_contents(null)[1]);
+const assert = (value, message) => { if (!value) throw new Error(message); };
+
+function testLocalModelSearch(lowMemory) {
+    const readContents = GLib.file_get_contents;
+    const memoryKb = (lowMemory ? 8 : 16) * 1024 ** 2;
+    let memoryReads = 0;
+    GLib.file_get_contents = (path, ...args) => {
+        if (path !== '/proc/meminfo')
+            return readContents(path, ...args);
+        memoryReads++;
+        return [true, new TextEncoder().encode(`MemTotal: ${memoryKb} kB\n`)];
+    };
+    try {
+        const entries = SETTINGS_INDEX.filter(entry => entry.id.startsWith('glint-local-'));
+        const visible = address => {
+            const settings = {get_string(key) {
+                assert(key === 'local-model-server', 'Local model availability uses the configured server');
+                return address;
+            }};
+            return entries.filter(entry => requirementsMet(entry, settings)).map(entry => entry.id);
+        };
+        const all = ['glint-local-model', 'glint-local-server', 'glint-local-status'];
+        const local = lowMemory ? ['glint-local-server'] : all;
+        assert(visible('').join() === local.join() && visible('http://localhost:11434').join() === local.join(),
+            'Local model and status are searchable on a computer with enough memory, and server address is always searchable');
+        assert(visible('https://models.example').join() === all.join(), 'A remote server makes all three rows searchable');
+        assert(memoryReads === 1, 'Settings search reads total memory once');
+    } finally {
+        GLib.file_get_contents = readContents;
+    }
+}
+
+const lowMemory = ARGV[0] === '--low-memory-search';
+if (lowMemory) {
+    testLocalModelSearch(true);
+    System.exit(0);
+}
+
 isolateSystemBus(import.meta.url);
+Gio.Subprocess.new(['gjs', '-m', Gio.File.new_for_uri(import.meta.url).get_path(), '--low-memory-search'],
+    Gio.SubprocessFlags.NONE).wait_check(null);
+testLocalModelSearch(false);
+print('PASS: local model search visibility on low-memory and normal computers, remote server and cached memory');
+
 const [{default: Gdk}, {default: Gtk}] = await Promise.all([
     import('gi://Gdk?version=4.0'), import('gi://Gtk?version=4.0'),
 ]);
 
-const root = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent();
-const read = name => new TextDecoder().decode(root.resolve_relative_path(name).load_contents(null)[1]);
-const assert = (value, message) => { if (!value) throw new Error(message); };
 const stripImports = source => source.replace(/^import[^;]+;\n/gmu, '');
 const temporary = Gio.File.new_for_path(GLib.dir_make_tmp('andromeda-settings-index-XXXXXX'));
 function remove(file) {
@@ -394,7 +437,7 @@ try {
     const ShortcutPreferences = new Function('Adw', 'Gdk', 'Gio', 'Gtk', ...Object.keys(ShortcutCatalog),
         stripImports(read('prefsShortcuts.js')).replace('export class ', 'class ') + '\nreturn ShortcutPreferences;')(
         Adw, gdk, gio, gtk, ...Object.values(ShortcutCatalog));
-    const {loopbackModelReady, parseServerAddress, pickModel} = await import('../lib/localModel.js');
+    const {loopbackModelReady, parseServerAddress, pickModel, remoteModelHost} = await import('../lib/localModel.js');
     const localChecks = [];
     const flushLocal = async () => {
         for (let step = 0; step < 16; step++)
@@ -528,7 +571,7 @@ try {
         'wifiDirectAccessAvailable', 'wifiDirectAllowed', 'wifiDirectGrantPresent', 'wifiDirectCleanupPending', 'readDisplayEdids',
         'wifiDirectStatus', 'UpdatesPreferences', 'FirmwarePreferences', 'PublishPreferences', 'DEVELOPER_MODE_KEY', 'ICON_SHAPES', 'iconShapeOutline',
         'ShortcutPreferences', 'createClockPicker', 'createSurfacePicker', 'Hct', 'hexFromArgb', 'installedGreeterDirectory',
-        'assistantIconFactory', 'localModelRows', 'readInstalledFlatpaks',
+        'assistantIconFactory', 'localModelRows', 'loopbackModelReady', 'remoteModelHost', 'canRunLocalModel', 'readInstalledFlatpaks',
         'buttonSide', 'moveButtons', 'createUninstallProgress', 'uninstall', 'bootAnimationStatus', 'setupAdminStatus',
         'firewallStatus', 'FIREWALL_FEATURES', 'DICTATION_LANGUAGE_CHOICES', 'dictationLanguageSubtitle',
         'RAMBLER_OBJECT_PATH', 'ANDROMEDA', 'createSpeechStatusRow', 'glintAssistant', 'carryAssistantIntoGlint',
@@ -545,7 +588,8 @@ try {
         UpdatesPreferences, FirmwarePreferences, PublishPreferences, 'extension-guard-developer-mode', ICON_SHAPES, iconShapeOutline,
         ShortcutPreferences,
         () => ({faces: new Node(), chips: new Node(), tone: new Node(), destroy() {}}), createSurfacePicker, Hct, hexFromArgb, installedGreeterDirectory,
-        assistantIconFactory, localModelRows, async () => [], buttonSide, moveButtons,
+        assistantIconFactory, localModelRows, loopbackModelReady, remoteModelHost, modelFixture.canRunLocalModel,
+        async () => [], buttonSide, moveButtons,
         () => ({dialog: Object.assign(new Dialog(), {force_close() { this.close(); }}), setProgress() {}}),
         async () => {
             uninstallCalls++;
@@ -1173,11 +1217,26 @@ try {
     assert(desktopLayout.children[2].boundKey === 'picture-in-picture-enabled' &&
         schema.get_key('picture-in-picture-enabled').get_default_value().deep_unpack() === true,
     'Picture-in-Picture starts on');
-    assert(appDrawerGroup.children[1].children.map(row => row.title).join('|') ===
-        'Translate in search|Translation voices|Calculator in search|Time zones in search|Weather in search|Dictionary in search|' +
+    const searchRows = appDrawerGroup.children[1].children;
+    assert(searchRows.map(row => row.title).join('|') ===
+        'Translate in search|Local model for Translate|Translation voices|Calculator in search|' +
+        'Time zones in search|Weather in search|Dictionary in search|' +
         'Wikipedia in search|Open windows in search|Commands in search|Desks in search|Keyboard shortcuts in search|' +
         'Web suggestions in search|Clipboard, notes and downloads in search',
     'Search results holds every search switch in drawer order');
+    const translateSetup = searchRows[1];
+    assert(translateSetup.visible && translateSetup.subtitle === 'Not set up. Translate opens Google Translate until then',
+        'Translate offers local setup while the model is unavailable');
+    settings.set_boolean('drawer-translate', false);
+    assert(!translateSetup.visible, 'Turning off Translate hides its setup row');
+    settings.reset('drawer-translate');
+    settings.set_boolean('local-model-ready', true);
+    assert(!translateSetup.visible, 'A ready loopback model hides Translate setup');
+    settings.set_string('local-model-server', 'https://models.example');
+    assert(translateSetup.visible && translateSetup.subtitle === 'Translate only uses a model on this computer',
+        'A remote model shows the loopback requirement');
+    settings.reset('local-model-ready');
+    settings.reset('local-model-server');
     const themeColors = appearanceGroups.find(group => group.title === 'Theme colors');
     assert(themeColors.description === 'Theme the shell and apps with colors from the wallpaper or a color you choose' &&
         themeColors.header_suffix.boundKey === 'dynamic-color-enabled' &&
@@ -1254,6 +1313,11 @@ try {
         glintGroup.children.filter(row => row.visible !== false).map(row => row.title).join('|') ===
             'Use Glint|Wiggle to start|Cursor wiggling sensitivity|Keyboard shortcut|Assistant|Suggest actions|Run Glint setup again|Vision processor',
     'Glint settings are always expanded as top-level rows in order');
+    const localModelGroup = glintPage.children[2];
+    assert(localModelGroup.title === 'Local model' &&
+        localModelGroup.children.map(row => row.name).join('|') ===
+            'glint-local-model|glint-local-server|glint-local-status|glint-local-graphics',
+    'Glint shows the local model rows in their own group');
     checks.tesseract = false;
     const noOcr = build();
     const noOcrRow = noOcr.widgets.find(page => page.name === 'glint').children[1].children[5];
@@ -1293,6 +1357,12 @@ try {
         assert(matchItems(SETTINGS_INDEX, phrase, 3, entry => entry.title, entry => entry.keywords)
             .some(entry => entry.id === id), `whole-query keyword finds its row: ${phrase}`);
     }
+    settings.set_string('magic-pointer-assistant', 'gemini');
+    const translateMatches = matchIndex(settingsSearchItems(false, false), 'translate', 3)
+        .filter(({andromeda}) => requirementsMet(andromeda, settings));
+    assert(['drawer-translate', 'glint-local-status'].every(id => translateMatches.some(result => result.id === id)),
+        'Searching for translate finds both the switch and model setup with Gemini selected');
+    settings.reset('magic-pointer-assistant');
     assert(SETTINGS_INDEX.filter(entry => entry.choices).map(entry => entry.id).sort().join() ===
         ['colors-from', 'color-style', 'shell-color-style', 'apps-color-style', 'color-contrast', 'dark-theme-schedule',
             'resize-placeholder', 'web-search-engine', 'restore-apps', 'taskbar-position', 'bar-size', 'minimize-effect'].sort().join(),
@@ -1361,15 +1431,13 @@ try {
         }
         const required = [...(row.sensitiveKeys ?? [])];
         if (['glint-local-model', 'glint-local-server', 'glint-local-status'].includes(entry.id)) {
-            assert(entry.requiresLocalAssistant && !row.visible && !requirementsMet(entry, settings),
-                `${entry.id} is hidden with a website assistant`);
-            settings.set_string('magic-pointer-assistant', 'local');
-            assert(row.visible && requirementsMet(entry, settings), `${entry.id} is searchable when Glint uses local`);
-            settings.set_string('magic-pointer-assistant', 'claude');
-            settings.set_string('assistant', 'local');
-            assert(!row.visible && !requirementsMet(entry, settings), `${entry.id} stays hidden when Glint uses a website`);
-            settings.reset('assistant');
+            settings.set_boolean('magic-pointer-enabled', false);
+            for (const {id} of ASSISTANTS) {
+                settings.set_string('magic-pointer-assistant', id);
+                assert(row.visible !== false && requirementsMet(entry, settings), `${entry.id} is searchable with ${id} and Glint off`);
+            }
             settings.reset('magic-pointer-assistant');
+            settings.reset('magic-pointer-enabled');
         }
         const addon = ADDONS.find(candidate => candidate.pageName === entry.page);
         if (addon && entry.id !== addon.id)
@@ -1436,18 +1504,21 @@ try {
             `requires matches preferences sensitivity, visibility and parent expanders: ${entry.id}`);
     }
     const retiredKeys = ['assistant', 'magic-pointer-follows-assistant'];
-    assert(SEARCH_REQUIREMENT_KEYS.has('magic-pointer-assistant') && retiredKeys.every(key => !SEARCH_REQUIREMENT_KEYS.has(key)),
-        'Search refreshes on Glint provider changes');
+    assert(SEARCH_REQUIREMENT_KEYS.has('local-model-server'), 'Search refreshes when the local model server changes');
+    assert(['magic-pointer-assistant', ...retiredKeys].every(key => !SEARCH_REQUIREMENT_KEYS.has(key)),
+        'Search requirements are independent of assistant choices');
     assert(SETTINGS_INDEX.every(entry => entry.page !== 'assistant' && !retiredKeys.includes(entry.key)) &&
         retiredKeys.every(key => RESET_KEYS.includes(key)) && !RESET_KEYS.includes('assistant-placement'),
     'Search omits the retired page and Reset All clears both migration keys');
     for (const {page, row} of rows) {
-        if (page === hotCorners || page === keyboard || ['glint-local-status', 'glint-local-graphics'].includes(row.name))
+        if (page === hotCorners || page === keyboard ||
+            ['glint-local-status', 'glint-local-graphics', 'translate-setup'].includes(row.name))
             continue;
         assert(SETTINGS_INDEX.filter(entry => entry.page === page.name && entry.title === row.title).length === 1,
             `real row has exactly one index entry: ${page.name}/${row.title}`);
     }
-    const [assistantRow, actionsRow, modelRow, addressRow, statusRow] = glintGroup.children.slice(4, 9);
+    const [assistantRow, actionsRow] = glintGroup.children.slice(4, 6);
+    const [modelRow, addressRow, statusRow] = localModelGroup.children;
     assert(actionsRow.boundKey === 'glint-actions', 'Suggest actions binds its own switch');
     const selectedItem = {position: 0, item: {string: 'ChatGPT'}};
     assistantRow.factory.emit('setup', selectedItem);
@@ -1456,20 +1527,19 @@ try {
     assert(selectedIcon.gicon.get_file().get_basename() === 'chatgpt-symbolic.svg' &&
         selectedIcon.pixel_size === 20 && selectedIcon.get_next_sibling().label === 'ChatGPT',
     'The selected row binds the model item and displays its symbolic icon');
-    assert(assistantRow.model.at(-1) === 'Local model' && !modelRow.visible && !addressRow.visible && !statusRow.visible,
-        'Local model is last and its rows start hidden');
+    assert(assistantRow.model.at(-1) === 'Local model' && modelRow.visible && addressRow.visible !== false && statusRow.visible,
+        'Local model is last and its group is visible with the default assistant');
     const checksBefore = localChecks.length;
     assistantRow.map();
     await flushLocal();
-    assert(settings.get_boolean('local-model-ready') && !statusRow.visible && localChecks.length === checksBefore + 1,
-        `Opening Glint while a web assistant is selected discovers the local model with its rows hidden (ready ${settings.get_boolean("local-model-ready")} status ${statusRow.visible} checks ${localChecks.length - checksBefore})`);
+    assert(settings.get_boolean('local-model-ready') && statusRow.visible && localChecks.length === checksBefore + 1,
+        'Opening Glint with a web assistant discovers the local model once');
     assert(loopbackModelReady(settings), 'Automatic local discovery enables Rewrite in Drop-in');
     settings.set_string('magic-pointer-assistant', 'local');
-    assert(modelRow.visible && addressRow.visible && statusRow.visible, 'Local model rows appear when selected');
     statusRow.map();
     assert(statusRow.title === 'Connected to Ollama' && modelRow.model[0] === 'Automatic (qwen3-vl:4b)',
-        'The hidden rows remember the discovered automatic model');
-    assert(localChecks.length === checksBefore + 1, 'Showing local model rows does not trigger a second check');
+        'The local model group shows the discovered automatic model');
+    assert(localChecks.length === checksBefore + 1, 'Switching assistants and mapping status keep the single check');
     const addressEntry = addressRow.activatable_widget;
     addressEntry.text = 'ftp://models.example';
     addressEntry.emit('activate');
@@ -1483,6 +1553,10 @@ try {
         'Remote address is normalized and the status explains where desk window titles go');
     assert(!settings.get_boolean('local-model-ready') && !loopbackModelReady(settings),
         'Changing the server clears local Rewrite readiness');
+    settings.set_string('magic-pointer-assistant', 'gemini');
+    assert(statusRow.title === 'Looking for a model server…' &&
+        statusRow.subtitle === 'Desk suggestions and Tidy desks send window titles to models.example' &&
+        localChecks.length === checksBefore + 2, 'Gemini updates the pending status without rechecking');
     assistantRow.unmap();
     assert(localChecks.length === checksBefore + 2 && localChecks.at(-1).is_cancelled(),
         'Leaving Glint cancels the pending address check');
@@ -1490,8 +1564,13 @@ try {
     assert(localChecks.length === checksBefore + 3, 'Reopening Glint starts one new check');
     await flushLocal();
     assert(settings.get_boolean('local-model-ready') && !loopbackModelReady(settings) &&
-        statusRow.subtitle.startsWith('Connected to Ollama\n'),
+        statusRow.title === 'Connected to models.example' &&
+        statusRow.subtitle === 'Desk suggestions and Tidy desks send window titles to models.example',
     'A successful remote check keeps Rewrite disabled and updates the Glint status');
+    settings.set_string('magic-pointer-assistant', 'local');
+    assert(statusRow.title === 'Your selections are sent to models.example' &&
+        statusRow.subtitle === 'Connected to Ollama\nDesk suggestions and Tidy desks send window titles to models.example' &&
+        localChecks.length === checksBefore + 3, 'Local assistant adds the selection message without rechecking');
     addressEntry.text = 'http://[::1]:11434';
     addressEntry.emit('activate');
     assert(!loopbackModelReady(settings), 'The new loopback address waits for its own readiness check');
@@ -1503,7 +1582,7 @@ try {
     assert(modelRow.visible && statusRow.visible, 'Saving a remote address lets Glint use a low-memory computer');
     addressEntry.text = '';
     addressEntry.emit('activate');
-    assert(!modelRow.visible && !statusRow.visible && addressRow.visible, 'Saving Automatic hides the unsupported Glint rows');
+    assert(!modelRow.visible && !statusRow.visible && addressRow.visible !== false, 'Saving Automatic hides the unsupported Glint rows');
     enoughMemoryForGlint = true;
     assistantRow.unmap();
     settings.reset('local-model-ready');
@@ -1803,8 +1882,8 @@ try {
             `centering clamps to the scroll limit: ${expected}`);
     }
     corners.contentY = 700;
-    settings.set_string('magic-pointer-assistant', 'local');
-    settings.set_string('prefs-initial-page', 'glint/glint-local-status');
+    settings.set_string('magic-pointer-assistant', 'gemini');
+    translateSetup.activatable_widget.emit('clicked');
     assert(window.selectedPage === 'glint' && statusRow.visible, 'The local model link opens a visible status row');
     statusRow.map();
     allocate(statusRow);

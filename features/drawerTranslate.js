@@ -39,7 +39,7 @@ export class DrawerTranslate {
         this.copyWhenReady = false;
     }
 
-    search(query, heard, render) {
+    search(query, heard, canRunModel, render) {
         this.heard = heard;
         const dictated = heard && dictatedTranslation(heard.text, heard.language);
         const parsed = dictated || parseTranslateQuery(query, {fallbackTarget: uiTranslateTarget()});
@@ -47,7 +47,7 @@ export class DrawerTranslate {
             return false;
         this.query = parsed;
         this.card = loopbackModelReady(this._settings);
-        this.needsSetup = !this.card && !this._settings.get_string('local-model-name').trim() &&
+        this.needsSetup = !this.card && canRunModel && !this._settings.get_string('local-model-name').trim() &&
             !this._settings.get_string('local-model-server').trim();
         if (this.card) {
             this._timeoutId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 300, () => {
@@ -93,11 +93,11 @@ export class DrawerTranslate {
         this.voice.cancelSearch();
     }
 
-    icon() {
+    icon(name = 'andromeda-translate-symbolic') {
         return new St.Bin({
             style_class: 'andromeda-drawer-result-icon andromeda-drawer-symbolic-icon',
             y_align: Clutter.ActorAlign.CENTER, clip_to_allocation: true,
-            child: new St.Icon({gicon: Gio.icon_new_for_string(`${this._path}/icons/andromeda-translate-symbolic.svg`),
+            child: new St.Icon({gicon: Gio.icon_new_for_string(`${this._path}/icons/${name}.svg`),
                 icon_size: 24}),
         });
     }
@@ -112,28 +112,34 @@ export class DrawerTranslate {
         const {text, target} = this.query;
         const chars = [...text];
         const short = chars.length > 40 ? `${chars.slice(0, 40).join('')}…` : text;
-        const title = `Translate “${short}” to ${target.name}`;
-        const subtitle = 'Opens Google Translate in your browser';
+        return this._row(wireButton, `Translate “${short}” to ${target.name}`,
+            'Opens Google Translate in your browser', this.icon(), () => this.open(), true);
+    }
+
+    setupRow(wireButton, openSettings) {
+        return this._row(wireButton, 'Translate without the browser',
+            'Set up a local model in Settings. What you translate stays on this computer',
+            this.icon('andromeda-settings-symbolic'), openSettings);
+    }
+
+    _row(wireButton, title, subtitle, icon, activate, opensBrowser = false) {
         const box = new St.BoxLayout({style_class: 'andromeda-drawer-result-content', x_expand: true});
-        box.add_child(this.icon());
+        box.add_child(icon);
         const labels = new St.BoxLayout({orientation: Clutter.Orientation.VERTICAL, x_expand: true,
             y_align: Clutter.ActorAlign.CENTER});
         labels.add_child(wrapped(title, ''));
         labels.add_child(wrapped(subtitle, 'andromeda-drawer-subtitle'));
         box.add_child(labels);
-        box.add_child(new St.Icon({gicon: Gio.icon_new_for_string(`${this._path}/icons/andromeda-open-symbolic.svg`),
-            icon_size: 20, y_align: Clutter.ActorAlign.CENTER, style_class: 'andromeda-drawer-section-next'}));
+        if (opensBrowser) {
+            box.add_child(new St.Icon({gicon: Gio.icon_new_for_string(`${this._path}/icons/andromeda-open-symbolic.svg`),
+                icon_size: 20, y_align: Clutter.ActorAlign.CENTER, style_class: 'andromeda-drawer-section-next'}));
+        }
         const row = new TranslateButton({style_class: 'andromeda-drawer-result andromeda-drawer-translate-row',
             reactive: true, can_focus: true, track_hover: true, x_expand: true,
             request_mode: Clutter.RequestMode.HEIGHT_FOR_WIDTH, child: stableTree(box),
             accessible_name: `${title}, ${subtitle}`});
-        wireButton(row, () => this.open());
+        wireButton(row, activate);
         return row;
-    }
-
-    note() {
-        return wrapped('Set up a local model in Settings to see translations here',
-            'andromeda-drawer-dictionary-footer andromeda-drawer-translate-note');
     }
 }
 

@@ -78,6 +78,20 @@ notification titles and song names, lines up by its own language. This was check
 languages may have small problems. If something breaks for you, please open an issue and say which
 language you use.
 
+## Can I stream my phone's apps to my computer?
+
+Not right now. Googlebooks can open your phone's apps in a window, but the only way I found to do that
+here is a tool like scrcpy, which needs Android's wireless debugging (ADB). That makes your phone less
+secure: developer options have to stay on, and a computer paired through ADB can control the phone,
+install apps and read a lot of what's on it. I don't want Andromeda asking you to open that door.
+
+It also wouldn't work that well. Phone apps have scaling problems in a desktop window, wireless debugging
+turns itself off when the phone restarts or changes networks, and some banking and work apps complain
+while developer options are on.
+
+[Phone Link](docs/install.md#phone-link-and-swoop-share) doesn't need any of that. It handles notifications
+and replies, incoming call alerts, battery level, finding your phone and browsing its files.
+
 ## Does it send my data anywhere?
 
 No analytics, no telemetry, and no Andromeda server collecting anything. Some features do go online,
