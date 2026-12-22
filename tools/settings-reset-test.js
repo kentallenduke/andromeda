@@ -51,7 +51,8 @@ const KEPT = [
     'files-preview-width-chars', 'files-quick-share-seen', 'files-show-system-drives', 'files-sidebar-hidden',
     // Setup, update, tips, notices and one-shot requests.
     'capture-gradia-offered', 'dark-theme-override', 'dark-theme-override-until', 'dark-theme-wallpaper-change', 'desktop-clear-request',
-    'drawer-web-suggestions-asked', 'extension-guard-allowed', 'extension-warnings-shown', 'magic-pointer-setup-done',
+    'drawer-web-suggestions-asked', 'drawer-wikipedia-asked',
+    'extension-guard-allowed', 'extension-warnings-shown', 'magic-pointer-setup-done',
     'magic-pointer-vision-python', 'prefs-initial-page', 'prefs-initial-search', 'qs-tiles-seen',
     'rambler-ready-notified', 'redundant-apps-notified', 'session-restore-handled', 'setup-choices',
     'setup-rerun-requested', 'setup-stage', 'tips-nudge-state', 'tips-seen-version', 'tips-used', 'tote-last-seen',

@@ -374,6 +374,12 @@ export class PreferencesPages {
             if (!this._uninstalling && settings.get_string('setup-stage') === 'finished')
                 settings.set_boolean('drawer-web-suggestions-asked', true);
         });
+        const wikipedia = this._switch(settings, 'drawer-wikipedia', 'Wikipedia in search',
+            'Answers "who is" and "what is" questions. The question is sent to Wikipedia.');
+        wikipedia.connect('notify::active', () => {
+            if (!this._uninstalling)
+                settings.set_boolean('drawer-wikipedia-asked', true);
+        });
         const searchResults = new Adw.ExpanderRow({name: 'drawer-search-results', title: 'Search results',
             subtitle: 'Choose what shows when you search in the app drawer'});
         // In the order the drawer shows them.
@@ -383,8 +389,13 @@ export class PreferencesPages {
             this._createTranslationVoicesRow(page),
             this._switch(settings, 'drawer-calculator', 'Calculator in search',
                 'Answers math and unit conversions. Nothing is sent online.'),
+            this._switch(settings, 'drawer-time', 'Time zones in search',
+                'Shows the time in a city and converts times. Nothing is sent online.'),
+            this._switch(settings, 'drawer-weather', 'Weather in search',
+                'Shows the forecast for your location or a city you name'),
             this._switch(settings, 'drawer-dictionary', 'Dictionary in search',
                 'Shows definitions from a built-in dictionary. Nothing is sent online.'),
+            wikipedia,
             this._switch(settings, 'drawer-search-windows', 'Open windows in search',
                 'Shows open windows by title or app name'),
             this._switch(settings, 'drawer-commands', 'Commands in search',

@@ -548,17 +548,19 @@
         "drawerFolder": 45, "drawerOpenTrace": 14, "drawerWheelScroll": 42, "drawerFilletsUndimmed": 22, "drawerMemory": 40, "drawerMic": 10}
     },
     "drawer-scopes": {
-      "globs": ["features/drawerCalculator.js", "lib/drawerCalculator.js",
+      "globs": ["features/drawerAnswers.js", "lib/wikipedia.js",
+        "lib/drawerPlaces.js", "lib/drawerTime.js", "lib/drawerQuestions.js",
+        "features/drawerCalculator.js", "lib/drawerCalculator.js",
         "features/drawerScopes.js", "lib/drawerScopes.js", "lib/drawerCommands.js", "tools/drawer-commands-test.js",
         "tools/drawer-calculator-test.js", "tools/drawer-scopes-test.js", "tools/probe/probe-ext/steps/drawer-scopes.js"],
       "css": ["andromeda-drawer-calculator", "andromeda-drawer-dictionary", "andromeda-drawer-keycap",
-        "andromeda-drawer-result", "andromeda-drawer-fill-in"],
-      "steps": ["drawerCalculator", "drawerClipboardNotes", "drawerShortcuts", "drawerDownloadsDesks", "drawerCommands", "drawerSearchSwitches"],
+        "andromeda-drawer-result", "andromeda-drawer-fill-in", "andromeda-drawer-answer"],
+      "steps": ["drawerAnswers", "drawerCalculator", "drawerClipboardNotes", "drawerShortcuts", "drawerDownloadsDesks", "drawerCommands", "drawerSearchSwitches"],
       "modes": ["shots"],
       "needs": [],
       "scaled": true,
       "lanes": ["s1", "s1667", "s2", "lt"],
-      "secs": {"drawerCalculator": 8, "drawerClipboardNotes": 10, "drawerShortcuts": 7, "drawerDownloadsDesks": 15, "drawerCommands": 8, "drawerSearchSwitches": 8}
+      "secs": {"drawerAnswers": 17, "drawerCalculator": 8, "drawerClipboardNotes": 10, "drawerShortcuts": 7, "drawerDownloadsDesks": 15, "drawerCommands": 8, "drawerSearchSwitches": 8}
     },
     "settings-drawer": {
       "globs": ["lib/settingsIndex.js", "features/appDrawer.js", "features/dynamicColor.js", "lib/adwaitaTint.js",

@@ -452,6 +452,7 @@ Object.assign(drawer, {
     _pressedResultButtons: new Set(), _parkedRows: new DrawerRowPool(), _parkedSections: new Map(),
     _results: new Actor(), _content: new Actor(), _webSuggestions: [], _searching: false,
     _dictionary: {cancel() {}, trim() {}, resultFor: () => null},
+    _answers: {cancel() {}, search() {}, card: (_reuse, _wire, dictionary) => dictionary()},
     _tileIndex: [], _panelKeywords: new Map(), _themeContext: {scale_factor: 1},
     _searchDataCancellable: new Gio.Cancellable(), _rowWarmup: {queue() {}, cancel() {}},
     _entry: new Actor(), _previous: new Map(), _panel: new Actor(), _actor: new Actor(), _clearIcon: {}, _micIcon: {},

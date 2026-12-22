@@ -61,6 +61,7 @@ import {smoothWheelScroll} from '../lib/smoothScroll.js';
 import {TouchSwipe} from '../lib/touchSwipe.js';
 import {calculate} from '../lib/drawerCalculator.js';
 import {commandEnter} from '../lib/drawerCommands.js';
+import {DrawerAnswers} from './drawerAnswers.js';
 import {DrawerCalculatorCard} from './drawerCalculator.js';
 import {DrawerDictionary, DrawerDictionaryCard} from './drawerDictionary.js';
 import {ClipboardScope, CommandScope, DesksScope, DownloadsScope, NotesScope, ShortcutsScope} from './drawerScopes.js';
@@ -829,6 +830,8 @@ export class AppDrawerFeature {
         this._searchSettings = new Gio.Settings({schema_id: 'org.gnome.desktop.search-providers'});
         this._a11ySettings = new Gio.Settings({schema_id: 'org.gnome.desktop.a11y.keyboard'});
         this._captionSettings = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
+        this._answers = new DrawerAnswers(this._settings, this._captionSettings, () => this._queueResultsRender(),
+            () => global.display.get_monitor_scale(this._monitorIndex));
         this._captionSettings.connectObject('changed::text-scaling-factor', settings => {
             captionLargeText = settings.get_double('text-scaling-factor') > 1;
         }, this);
@@ -1006,6 +1009,11 @@ export class AppDrawerFeature {
             this._heard = this._dictationField?.inserting;
             this._queryChanged();
         }, this);
+        const answersChanged = () => {
+            this._answers.clearDisabled();
+            if (this.isOpen && this._terms.length)
+                this._queryChanged();
+        };
         this._settings.connectObject('changed::drawer-web-suggestions', () => {
             this._cancelWebSuggestions();
             this._webSuggestions = [];
@@ -1038,14 +1046,24 @@ export class AppDrawerFeature {
         }, 'changed::drawer-calculator', () => {
             if (this.isOpen && this._terms.length && !this._translate)
                 this._queryChanged();
-        }, 'changed::drawer-translate', () => {
+        }, 'changed::drawer-time', answersChanged,
+        'changed::drawer-weather', answersChanged,
+        'changed::drawer-wikipedia', () => {
+            this._settings.set_boolean('drawer-wikipedia-asked', true);
+            answersChanged();
+        },
+        'changed::drawer-wikipedia-asked', answersChanged,
+        'changed::drawer-translate', () => {
             if (this.isOpen && this._terms.length)
                 this._queryChanged();
         }, 'changed::drawer-dictionary', () => {
             if (!this._settings.get_boolean('drawer-dictionary')) {
                 this._dictionaryQueryEnabled = false;
                 this._dictionary.trim();
-                this._queueResultsRender();
+                if (this._answers.dictionaryQuery)
+                    this._queryChanged();
+                else
+                    this._queueResultsRender();
             }
         }, this);
         Main.layoutManager.addTopChrome(this._actor);
@@ -3421,6 +3439,7 @@ export class AppDrawerFeature {
         this._cancellable = null;
         this._cancelWebSuggestions();
         this._dictionary.cancel();
+        this._answers.cancel();
         this._calculation = null;
         for (const {source} of this._scopes)
             source.cancel?.();
@@ -3584,6 +3603,10 @@ export class AppDrawerFeature {
             this._skipWebSuggestions = enabled && (command || this._translate !== null) || query.trimStart().startsWith('>');
             if (!this._translate && this._settings.get_boolean('drawer-calculator'))
                 this._calculation = calculate(query);
+            if (!this._skipWebSuggestions && !this._calculation) {
+                this._answers.search(query);
+                this._skipWebSuggestions = this._answers.skipWebSuggestions;
+            }
             if (this._skipWebSuggestions || this._calculation)
                 this._webSuggestions = [];
             this._searchTimeoutId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, SEARCH_DELAY, () => {
@@ -3857,9 +3880,10 @@ export class AppDrawerFeature {
                     console.warn(`Andromeda app drawer: ${provider.id}: ${error.message}`);
             }
         });
-        if (this._dictionaryQueryEnabled) {
+        const dictionaryQuery = this._answers.dictionaryQuery;
+        if (this._dictionaryQueryEnabled || dictionaryQuery) {
             const settingsSearch = searches[this._providers.findIndex(provider => provider.id === SETTINGS_ID)];
-            this._dictionarySearch = this._dictionary.search(this._queryText, settingsSearch,
+            this._dictionarySearch = this._dictionary.search(dictionaryQuery ?? this._queryText, settingsSearch,
                 () => this._matchApps().length || this._matchSettings().length,
                 () => {
                     if (generation === this._generation)
@@ -3867,6 +3891,8 @@ export class AppDrawerFeature {
                 });
             searches.push(this._dictionarySearch);
         }
+        if (dictionaryQuery)
+            this._answers.checkDictionary(this._dictionarySearch, () => this._dictionary.resultFor(dictionaryQuery, false));
         this._searchPromise = Promise.allSettled(searches);
     }
 
@@ -4471,7 +4497,7 @@ export class AppDrawerFeature {
         const trimmed = query.trim();
         const scopesAfter = sectionKey => {
             for (const {after, key, title, source} of this._scopes) {
-                if (after !== sectionKey)
+                if (after !== sectionKey || key === 'command' && this._answers.isQuestion)
                     continue;
                 const matches = source.match(trimmed);
                 if (matches.length)
@@ -4483,6 +4509,7 @@ export class AppDrawerFeature {
         this._appResults = this._matchApps();
         const settingsMatches = this._matchSettings();
         const translate = this._translate;
+        let wikipediaPrompt = false;
         if (translate) {
             const wire = (button, action, close) => this._wireButton(button, action, close);
             if (translate.card) {
@@ -4504,18 +4531,22 @@ export class AppDrawerFeature {
                 section('translate', 'Translate', [reuse('translate', 'web', () => translate.row(wire), translate)]);
             }
         } else {
-            const wire = (button, copy) => this._wireButton(button, copy, false);
+            const wire = (button, action, close = false) => this._wireButton(button, action, close);
             const current = () => this._enabled && this.isOpen &&
                 this._renderedGeneration === this._generation && this._renderedQuery === query;
-            const definition = !this._calculation &&
-                this._dictionary.resultFor(query, this._appResults.length || settingsMatches.length);
+            const dictionary = () => {
+                const definition = this._dictionaryQueryEnabled && this._dictionary.resultFor(
+                    this._answers.dictionaryQuery ?? query, this._appResults.length || settingsMatches.length);
+                return definition && reuse('dictionary', query, () =>
+                    new DrawerDictionaryCard(definition, wire, () => current() && this._dictionaryQueryEnabled));
+            };
             const card = this._calculation ? reuse('calculator', query, () =>
                 new DrawerCalculatorCard(this._calculation, wire, () => current() && !!this._calculation))
-                : definition && reuse('dictionary', query, () =>
-                    new DrawerDictionaryCard(definition, wire, () => current() && this._dictionaryQueryEnabled));
+                : this._answers.card(reuse, wire, dictionary, action => this._activateResult(action, true));
             if (card) {
                 sections.push({row: card});
                 this._resultButtons.push(...card._drawerButtons);
+                wikipediaPrompt = card === this._resultRows.get('wikipedia-prompt');
             }
         }
         const windows = this._matchWindows().map(({window, app, sequence, title, appName, desk, showDesk}) => {
@@ -4608,7 +4639,7 @@ export class AppDrawerFeature {
         };
         renderProvider(settingsProvider);
         scopesAfter('settings');
-        const {webHeader, webRow, prompt, actions} = this._fixedResults(reuse);
+        const {webHeader, webRow, prompt, actions} = this._fixedResults(reuse, wikipediaPrompt);
         this._updateResultText(webRow, query);
         const webRows = [webRow];
         if (this._settings.get_boolean('drawer-web-suggestions')) {
@@ -4753,7 +4784,7 @@ export class AppDrawerFeature {
         return true;
     }
 
-    _fixedResults(reuse) {
+    _fixedResults(reuse, wikipediaPrompt = false) {
         const engine = this._searchEngine();
         const web = () => this._searchWeb(this._renderedQuery);
         const webHeader = reuse('web-header', '', () => {
@@ -4770,7 +4801,7 @@ export class AppDrawerFeature {
         });
         const webRow = reuse('web-query', '', () => this._resultRow('',
             this._resultIcon(new St.Icon({icon_name: 'system-search-symbolic'})), '', web));
-        const prompt = !this._settings.get_boolean('drawer-web-suggestions') &&
+        const prompt = !wikipediaPrompt && !this._settings.get_boolean('drawer-web-suggestions') &&
             !this._settings.get_boolean('drawer-web-suggestions-asked') &&
             reuse('web-prompt', engine.name, () => this._webSuggestionsPrompt());
         const browser = this._browser;
@@ -5086,19 +5117,7 @@ export class AppDrawerFeature {
 
     _wireButton(button, activate, close = true) {
         button._drawerAction = activate;
-        button._drawerActivate = () => {
-            const action = button._drawerAction;
-            const overOverview = close && this._overOverview;
-            if (close)
-                this.close();
-            try {
-                action();
-                if (overOverview)
-                    Main.overview.hide();
-            } catch (error) {
-                console.warn(`Andromeda app drawer: activation failed: ${error.message}`);
-            }
-        };
+        button._drawerActivate = () => this._activateResult(button._drawerAction, close);
         button.connectObject('clicked', (_button, which) => {
             if (which === Clutter.BUTTON_PRIMARY && !button._drawerEnterOnly && !this._menuButton && !button._dragging)
                 button._drawerActivate();
@@ -5118,6 +5137,19 @@ export class AppDrawerFeature {
                 if (button !== this._moveFocusButton)
                     this._scrollToButton(button, button === this._resultButtons?.[0]);
             }, button);
+    }
+
+    _activateResult(action, close) {
+        const overOverview = close && this._overOverview;
+        if (close)
+            this.close();
+        try {
+            action();
+            if (overOverview)
+                Main.overview.hide();
+        } catch (error) {
+            console.warn(`Andromeda app drawer: activation failed: ${error.message}`);
+        }
     }
 
     _buttonScrollBounds(button, content = this._content) {
@@ -5277,23 +5309,34 @@ export class AppDrawerFeature {
             return this._resultRows.get('translate');
         if (this._resultRows.has('calculator'))
             return this._resultRows.get('calculator');
+        if (this._resultRows.has('time'))
+            return this._resultRows.get('time');
+        if (this._resultRows.has('wikipedia'))
+            return this._resultRows.get('wikipedia');
         const query = fold(this._terms.join(' '));
         const app = this._appResults.find(result => fold(result.get_name()).startsWith(query));
         if (app)
             return this._resultRows.get(`applications:${app.get_id()}`);
+        const weather = this._resultRows.get('weather');
+        if (weather)
+            return weather._drawerButtons[0] ?? this._resultRows.get('web-query');
         if (enter === 'no-apps' && !this._appResults.length)
             return command;
         const {header, group} = this._resultSections.get('web') ?? {};
         const launchers = this._resultSections.get('launchers')?.group;
+        const wikipediaPrompt = this._resultRows.get('wikipedia-prompt');
         return this._resultButtons.find(button =>
-            button !== command && button !== header && !group?.contains(button) && !launchers?.contains(button));
+            button !== command && button !== header && !group?.contains(button) &&
+            !launchers?.contains(button) && !wikipediaPrompt?.contains(button));
     }
 
     async _activateFirst() {
         if (!this._enabled || !this.isOpen || this._terms.length && this._renderedGeneration !== this._generation)
             return;
         const first = this._terms.length ? this._firstSearchResult() : this._gridButtons[0];
-        const waitForDefinition = !this._translate && this._dictionaryQueryEnabled && parseDictionaryQuery(this._queryText)?.explicit &&
+        const dictionaryQuery = this._answers.dictionaryQuery ?? this._queryText;
+        const waitForDefinition = !this._translate && !this._calculation && !this._answers.hasLocalAnswer &&
+            this._dictionaryQueryEnabled && parseDictionaryQuery(dictionaryQuery)?.explicit &&
             (!first || first !== this._resultRows.get('dictionary'));
         if (first && !waitForDefinition || !this._terms.length) {
             first?._drawerActivate();
@@ -5312,7 +5355,7 @@ export class AppDrawerFeature {
                 return;
             if (this._resultsRenderId)
                 this._flushResults();
-            if (this._resultsPending && this._dictionary.resultFor(this._queryText, false))
+            if (this._resultsPending && this._dictionary.resultFor(dictionaryQuery, false))
                 return;
             const card = this._resultRows.get('dictionary');
             if (card) {
@@ -5326,7 +5369,8 @@ export class AppDrawerFeature {
                 this._flushResults();
             if (this._renderedGeneration === generation)
                 (this._firstSearchResult() ??
-                    this._resultButtons.find(button => button !== this._resultRows.get('command')))?._drawerActivate();
+                    (this._resultRows.has('wikipedia-prompt') ? this._resultRows.get('web-query') :
+                        this._resultButtons.find(button => button !== this._resultRows.get('command'))))?._drawerActivate();
         }
     }
 
@@ -5520,7 +5564,9 @@ export class AppDrawerFeature {
             (focus === this._resultRows.get('launch:andromeda-settings') ||
                 this._resultRows.get('translate')?._drawerButtons?.includes(focus) ||
                 this._resultRows.get('calculator')?._drawerButtons.includes(focus) ||
-                this._resultRows.get('dictionary')?._drawerButtons.includes(focus))) {
+                this._resultRows.get('dictionary')?._drawerButtons.includes(focus) ||
+                ['time', 'weather', 'wikipedia', 'wikipedia-prompt'].some(key =>
+                    this._resultRows.get(key)?._drawerButtons.includes(focus)))) {
             if (!focus._drawerEnterOnly && !(event.get_flags() & Clutter.EventFlags.FLAG_REPEATED))
                 focus._drawerActivate();
             return Clutter.EVENT_STOP;
@@ -5675,6 +5721,8 @@ export class AppDrawerFeature {
         this._webSuggestions = [];
         this._dictionary.destroy();
         this._dictionary = null;
+        this._answers.destroy();
+        this._answers = null;
         for (const {source} of this._scopes)
             source.disable();
         this._scopes = [];

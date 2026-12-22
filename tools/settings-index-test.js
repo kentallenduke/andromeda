@@ -1171,8 +1171,9 @@ try {
         'Web search engine|Search results|Show recent apps',
     'Desktop layout and App drawer hold the expected rows in order');
     assert(appDrawerGroup.children[1].children.map(row => row.title).join('|') ===
-        'Translate in search|Translation voices|Calculator in search|Dictionary in search|Open windows in search|Commands in search|Desks in search|' +
-        'Keyboard shortcuts in search|Web suggestions in search|Clipboard, notes and downloads in search',
+        'Translate in search|Translation voices|Calculator in search|Time zones in search|Weather in search|Dictionary in search|' +
+        'Wikipedia in search|Open windows in search|Commands in search|Desks in search|Keyboard shortcuts in search|' +
+        'Web suggestions in search|Clipboard, notes and downloads in search',
     'Search results holds every search switch in drawer order');
     const themeColors = appearanceGroups.find(group => group.title === 'Theme colors');
     assert(themeColors.description === 'Theme the shell and apps with colors from the wallpaper or a color you choose' &&

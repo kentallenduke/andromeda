@@ -1136,3 +1136,9 @@ as a quiet update that keeps the name "Public Beta 1" and puts this release's Wh
 "Search results" row with every drawer search switch, new switches for open windows, desks and keyboard shortcuts; Settings scrolls to a
 row in a fold-out only after it has opened), 136 probe (the `frostedGlass` idle check failed about half the time at scale 1 because a
 fresh profile adds the Andromeda Settings icon behind the panel while it counts; the glass itself does no idle work). Checked with targeted probes; no full sweep (user's choice).
+
+## *Rev 80* nightly-12222026, version 70 (2026-12-22)
+Dev: `"version": 70` (and `Release: 70` in `packaging/andromeda.spec`), `"version-name": "nightly-12222026"`. **In:** 159 (time in a
+city and time conversions, weather, Wikipedia answers and spoken math in app drawer search). The user lifted the feature freeze for each.
+Checked with targeted probes at scale 1, 1.667, 2 and Large Text; no full sweep. Known: `drawerDictionary` can log "Can't update stage views"
+(pre-existing, seen on version 69 too).

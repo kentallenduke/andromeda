@@ -14,7 +14,7 @@ const schema = new TextDecoder().decode(root.resolve_relative_path(
     `schemas/${metadata['settings-schema']}.gschema.xml`).load_contents(null)[1]);
 const settingsKeys = new Map([...schema.matchAll(/<key name="([^"]+)" type="([^"]+)">/g)]
     .map(([, key, type]) => [key, type]));
-const THEMED_ICONS = ['audio-volume-high-symbolic', 'system-search-symbolic', 'x-office-calendar-symbolic', 'application-x-firmware-symbolic'];
+const THEMED_ICONS = ['audio-volume-high-symbolic', 'system-search-symbolic', 'x-office-calendar-symbolic', 'application-x-firmware-symbolic', 'weather-few-clouds-symbolic'];
 const shortcutRows = SHORTCUT_GROUPS.flatMap(group => group.rows);
 const nonEmpty = value => typeof value === 'string' && value.trim().length > 0;
 const assert = (value, message) => { if (!value) throw new Error(message); };

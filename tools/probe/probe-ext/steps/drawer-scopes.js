@@ -5,8 +5,8 @@ import Shell from 'gi://Shell';
 import St from 'gi://St';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
-import {allocatedBounds, bouncerKeyboardDevice, featureReady, mode, paintFrame, paintsActor, poll, probeDesktop, probeScale,
-    shellErrorsSince, shellLogOffset, shot, spawnTaskbarWindow} from '../common.js';
+import {allocatedBounds, bouncerKeyboardDevice, disableFeatures, featureReady, mode, paintFrame, paintsActor, poll,
+    probeDesktop, probeScale, shellErrorsSince, shellLogOffset, shot, spawnTaskbarWindow, wait} from '../common.js';
 import {tapKey} from '../interactionPerf.js';
 
 function searchLabels(actor) {
@@ -26,6 +26,7 @@ async function withSearch(ext, check, name, run) {
             saved.push([owner, key, owner.get_user_value(key)]);
     };
     save(settings, 'drawer-calculator', 'drawer-search-personal', 'drawer-dictionary',
+        'drawer-wikipedia-asked', 'drawer-wikipedia',
         'drawer-web-suggestions', 'drawer-web-suggestions-asked');
     save(iface, 'color-scheme');
     const scale = Number(GLib.getenv('PROBE_SCALE') || 1);
@@ -74,6 +75,8 @@ async function withSearch(ext, check, name, run) {
         settings.set_boolean('drawer-calculator', true);
         settings.set_boolean('drawer-search-personal', true);
         settings.set_boolean('drawer-dictionary', false);
+        settings.set_boolean('drawer-wikipedia', false);
+        settings.set_boolean('drawer-wikipedia-asked', true);
         settings.set_boolean('drawer-web-suggestions', false);
         settings.set_boolean('drawer-web-suggestions-asked', true);
         // Earlier scope searches share the bus with the FileManager1 fixture.
@@ -82,9 +85,10 @@ async function withSearch(ext, check, name, run) {
             save(drawer._searchSettings, 'disabled');
             drawer._searchSettings.set_strv('disabled', [...disabled, 'org.gnome.Nautilus.desktop']);
         }
-        await run({drawer, settings, save, search, rows, shots, until});
+        await run({drawer, settings, iface, save, search, rows, shots, until});
     } finally {
-        drawer.close(false);
+        if (drawer._enabled)
+            drawer.close(false);
         for (const [owner, key, value] of saved.reverse()) {
             if (value)
                 owner.set_value(key, value);
@@ -194,6 +198,219 @@ export async function drawerCalculator(ext, check) {
             check('drawerCalculator: year has no answer card', !card() && !drawer._resultRows.has('dictionary') &&
                 !drawer._resultRows.has('translate'));
         });
+    });
+}
+
+export async function drawerAnswers(ext, check) {
+    await withSearch(ext, check, 'drawerAnswers', async ({drawer, settings, iface, save, search, shots, until}) => {
+        save(settings, 'drawer-time', 'drawer-weather');
+        save(iface, 'clock-format');
+        iface.set_string('clock-format', '24h');
+
+        const state = drawer._answers;
+        const originalWiki = state._wikipedia;
+        const originalOwn = state._ownWeather;
+        const originalNamed = state._namedWeather;
+        const originalApp = state._weatherApp;
+        const originalWeatherCache = state._weatherCache;
+        const originalWeb = drawer._webSuggestionsClient;
+        const wikiRequests = [], weatherRequests = [], webRequests = [];
+        let resolveWiki, resolvePhoto;
+        let wikiDestroyed = 0;
+        const article = {title: 'Ada Lovelace', description: 'English mathematician',
+            text: 'Ada Lovelace wrote the first published algorithm for the Analytical Engine.',
+            thumbnail: null, url: 'https://en.wikipedia.org/wiki/Ada_Lovelace'};
+        const forecastInfo = (value, timestamp, icon) => ({
+            is_valid: () => true, get_value_update: () => [true, timestamp],
+            get_value_temp: () => [true, value], get_icon_name: () => icon,
+            get_symbolic_icon_name: () => `${icon}-symbolic`,
+        });
+        const current = () => {
+            const timestamp = GLib.DateTime.new_now_utc().to_unix();
+            return {...forecastInfo(48, timestamp, 'weather-few-clouds'),
+                get_location: () => null,
+                get_conditions: () => 'Partly cloudy', get_sky: () => '',
+                get_value_temp_max: () => [true, 48], get_value_temp_min: () => [true, 39],
+                get_value_apparent: () => [true, 42], get_attribution: () => '<a href="https://met.no">MET Norway</a>',
+                get_forecast_list: () => [1, 2, 3, 4, 5].map(hour =>
+                    forecastInfo(48 - hour, timestamp + hour * 3600, 'weather-clear')),
+            };
+        };
+        state._ownWeather = () => null;
+        state._weatherApp = () => null;
+        state._weatherCache = new Map();
+        state._namedWeather = () => ({
+            ...current(),
+            valid: false,
+            is_valid() { return this.valid; },
+            connect(_signal, callback) { this.updated = callback; return 1; },
+            disconnect() { this.updated = null; },
+            update() { weatherRequests.push(this); },
+            abort() { this.aborted = true; },
+            finish(valid) { this.valid = valid; this.updated?.(); },
+        });
+        state._wikipedia = {
+            search(topic, token) {
+                wikiRequests.push({topic, token, started: GLib.get_monotonic_time()});
+                if (topic === 'Grace Hopper')
+                    return new Promise(resolve => { resolveWiki = resolve; });
+                if (topic === 'Mercury')
+                    return Promise.resolve(null);
+                return Promise.resolve(topic === 'GNOME Shell' ? {
+                    title: topic, description: 'Desktop shell', text: 'GNOME Shell is part of the GNOME desktop.',
+                    thumbnail: 'https://upload.wikimedia.org/example.png', url: 'https://en.wikipedia.org/wiki/GNOME_Shell',
+                } : article);
+            },
+            thumbnail() { return new Promise(resolve => { resolvePhoto = resolve; }); },
+            destroy() { wikiDestroyed++; },
+        };
+        drawer._webSuggestionsClient = {
+            async search(query) { webRequests.push(query); return []; },
+            destroy() {},
+        };
+        const card = key => drawer._resultRows.get(key);
+        const texts = key => card(key) ? searchLabels(card(key)).map(label => label.text) : [];
+        const answerKeys = ['translate', 'calculator', 'time', 'weather', 'dictionary', 'wikipedia', 'wikipedia-prompt'];
+        const oneCard = key => check(`drawerAnswers: only ${key} is shown`,
+            answerKeys.filter(candidate => card(candidate)).join() === key);
+        const click = (key, index) => card(key)._drawerButtons[index].emit('clicked', Clutter.BUTTON_PRIMARY);
+        let restoreDrawer;
+        try {
+            settings.set_boolean('drawer-time', true);
+            settings.set_boolean('drawer-weather', true);
+            settings.set_boolean('drawer-dictionary', true);
+            settings.set_boolean('drawer-web-suggestions', true);
+            await withClipboard(ext, async () => {
+                await search('time in Tokyo');
+                oneCard('time');
+                check('drawerAnswers: time stays local and leads Enter', !webRequests.length &&
+                    drawer._firstSearchResult() === card('time') &&
+                    texts('time').some(text => text.startsWith('Tokyo, Japan ·')));
+                const heading = card('time').child.first_child;
+                check('drawerAnswers: the card fills its width and hides the command row',
+                    heading.width > card('time').width * 0.9 && !card('command'),
+                    {heading: heading.width, card: card('time').width});
+                await shots('time', () => card('time'));
+                card('time')._drawerButtons[1].grab_key_focus();
+                tapKey(bouncerKeyboardDevice(), Clutter.KEY_space);
+                await until('Space copies the time', () => texts('time').includes('Copied'));
+                check('drawerAnswers: copied clock only', drawer.isOpen && await clipboardText() === texts('time')[0]);
+                await search('15:00 UTC in JST');
+                oneCard('time');
+                check('drawerAnswers: conversion shows source and next day',
+                    texts('time').includes('00:00 in JST') && texts('time').includes('15:00 in UTC =') &&
+                    texts('time').some(text => text.startsWith('Next day,')));
+                settings.set_boolean('drawer-time', false);
+                await until('time switch hides its card', () => !card('time'));
+            });
+
+            await search('weather in Paris');
+            oneCard('weather');
+            check('drawerAnswers: named weather loading', texts('weather').includes('Getting the weather…'));
+            await until('named weather starts', () => weatherRequests.length === 1);
+            weatherRequests[0].finish(true);
+            await until('forecast is visible', () => texts('weather').includes('High 48° · Low 39°'));
+            check('drawerAnswers: named weather facts and all six columns',
+                ['Paris, France · Partly cloudy', 'Feels like 42°', 'Now', '43°', 'MET Norway']
+                    .every(text => texts('weather').includes(text)) && drawer._firstSearchResult() === card('web-query'));
+            await shots('weather', () => card('weather'));
+            await search('weather in London');
+            await until('second place requested', () => weatherRequests.length === 2);
+            weatherRequests[1].finish(false);
+            await until('named weather reports failure', () => texts('weather').includes("Couldn't get the weather"));
+            await search('weather London');
+            await until('typing again retries failed weather', () => weatherRequests.length === 3);
+            settings.set_boolean('drawer-weather', false);
+            await until('weather switch hides its card', () => !card('weather'));
+            weatherRequests[2].finish(true);
+            check('drawerAnswers: turning off weather aborts a pending update',
+                weatherRequests[2].aborted && !card('weather'));
+
+            settings.set_boolean('drawer-web-suggestions', false);
+            settings.set_boolean('drawer-web-suggestions-asked', false);
+            settings.set_boolean('drawer-wikipedia-asked', false);
+            await search('what is an apple');
+            await until('dictionary answers before Wikipedia consent', () => !!card('dictionary'));
+            oneCard('dictionary');
+            check('drawerAnswers: dictionary hit asks nothing', !card('wikipedia-prompt') && !wikiRequests.length);
+
+            await search('who is Ada Lovelace');
+            oneCard('wikipedia-prompt');
+            check('drawerAnswers: one consent prompt and no request', !card('web-prompt') && !wikiRequests.length &&
+                texts('wikipedia-prompt').includes('Questions like this are sent to Wikipedia'));
+            const accepted = GLib.get_monotonic_time();
+            click('wikipedia-prompt', 0);
+            await until('Turn on loads the Wikipedia card', () => !!card('wikipedia'));
+            oneCard('wikipedia');
+            check('drawerAnswers: consent saved and question debounced',
+                settings.get_boolean('drawer-wikipedia-asked') && settings.get_boolean('drawer-wikipedia') &&
+                wikiRequests[0]?.topic === 'Ada Lovelace' && wikiRequests[0].started - accepted >= 500000);
+            check('drawerAnswers: article and attribution are visible',
+                texts('wikipedia').includes(article.text) && texts('wikipedia').includes('Wikipedia · CC BY-SA 4.0') &&
+                drawer._firstSearchResult() === card('wikipedia') && !card('command'));
+            await shots('wikipedia', () => card('wikipedia'));
+
+            await search('what is an apple');
+            await until('dictionary answers with Wikipedia on', () => !!card('dictionary'));
+            await wait(550);
+            oneCard('dictionary');
+            check('drawerAnswers: dictionary hit sends nothing', wikiRequests.length === 1);
+            await search('wiki Mercury');
+            await until('disambiguation request finishes', () => wikiRequests.some(request => request.topic === 'Mercury'));
+            await paintFrame();
+            check('drawerAnswers: disambiguation has no card', answerKeys.every(key => !card(key)));
+
+            await search('wiki GNOME Shell');
+            await until('article appears while its photo is pending', () => !!(card('wikipedia') && resolvePhoto));
+            const picturedCard = card('wikipedia');
+            const photo = picturedCard.child.first_child.last_child;
+            check('drawerAnswers: pending photo reserves no space', !photo.visible);
+            const png = GLib.base64_decode('iVBORw0KGgoAAAANSUhEUgAAAKAAAABkAQMAAAA7eKnMAAAABlBMVEUwK1F3cazcRxERAAAAKklEQVR42mNgAALG/3DQwAADo4KjgiQKglijgqOCo4KDT3C0sBoVpJIgAN56xgklDjAQAAAAAElFTkSuQmCC');
+            resolvePhoto(new GLib.Bytes(png));
+            await until('photo paints in the existing card', () =>
+                card('wikipedia') === picturedCard && paintsActor(photo) && photo.has_allocation() &&
+                photo.get_first_child().content);
+
+            await search('who is Grace Hopper');
+            await until('request pending before close', () => !!resolveWiki);
+            drawer.close(false);
+            check('drawerAnswers: close cancels the request and clears answers',
+                wikiRequests.at(-1).token.is_cancelled() && !state._query && answerKeys.every(key => !card(key)));
+            resolveWiki(article);
+            resolveWiki = null;
+            await search('Paris');
+            check('drawerAnswers: reopening drops late answers and a bare place has no answer',
+                answerKeys.every(key => !card(key)));
+            await search('who is Ada Lovelace');
+            await until('Wikipedia card returns', () => !!card('wikipedia'));
+            settings.set_boolean('drawer-wikipedia', false);
+            await until('Wikipedia switch clears the card without asking again',
+                () => !card('wikipedia') && !card('wikipedia-prompt'));
+
+            settings.set_boolean('drawer-wikipedia', true);
+            await search('who is Grace Hopper');
+            await until('request pending before disable', () => !!resolveWiki);
+            const destroysBefore = wikiDestroyed;
+            restoreDrawer = disableFeatures(ext, ['app-drawer']);
+            resolveWiki(article);
+            await paintFrame();
+            check('drawerAnswers: disable cancels and destroys answer state', !drawer._answers && !state._query &&
+                wikiDestroyed > destroysBefore && !state._weatherCache.size && wikiRequests.at(-1).token.is_cancelled());
+        } finally {
+            if (restoreDrawer) {
+                originalWiki.destroy();
+                originalWeb.destroy();
+                await restoreDrawer();
+            } else {
+                drawer.close(false);
+                state._wikipedia = originalWiki;
+                state._ownWeather = originalOwn;
+                state._namedWeather = originalNamed;
+                state._weatherApp = originalApp;
+                state._weatherCache = originalWeatherCache;
+                drawer._webSuggestionsClient = originalWeb;
+            }
+        }
     });
 }
 

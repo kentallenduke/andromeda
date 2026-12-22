@@ -1,5 +1,5 @@
 // Run without a display or session bus: gjs -m tools/drawer-calculator-test.js
-import {calculate, formatNumber, UNITS} from '../lib/drawerCalculator.js';
+import {calculate, formatNumber, spokenMath, UNITS} from '../lib/drawerCalculator.js';
 
 let checks = 0;
 function equal(actual, expected, label) {
@@ -241,5 +241,104 @@ for (const [value, expected] of [
     [Infinity, ''],
 ])
     equal(formatNumber(value), expected, `formatNumber(${value})`);
+
+// Spec 159 Section A: spoken math, leading cues, trailing punctuation, trailing =.
+for (const [query, expectedExpr, expectedValue, expectedText] of [
+    ['6 plus 3', '6 + 3', 9, '9'],
+    ['what is 6 plus 3?', '6 + 3', 9, '9'],
+    ["what's six minus three!", '6 − 3', 3, '3'],
+    ['whats seven times eight.', '7 × 8', 56, '56'],
+    ['how much is 12 multiplied by 4,', '12 × 4', 48, '48'],
+    ['calculate twenty divided by four', '20 ÷ 4', 5, '5'],
+    ['fifteen over three', '15 ÷ 3', 5, '5'],
+    ['2 to the power of 10', '2^10', 1024, '1,024'],
+    ['five squared', '5^2', 25, '25'],
+    ['two cubed', '2^3', 8, '8'],
+    ['three squared plus four squared', '3^2 + 4^2', 25, '25'],
+    ['fifty percent', '50%', 0.5, '0.5'],
+    ['twenty per cent', '20%', 0.2, '0.2'],
+    ['15 percent of 240', '15% of 240', 36, '36'],
+    ['fifteen per cent of two hundred and forty', '15% of 240', 36, '36'],
+    ['200 plus 10 percent', '200 + 10%', 220, '220'],
+    ['200 minus 10 percent', '200 − 10%', 180, '180'],
+    ['square root of 16', 'sqrt(16)', 4, '4'],
+    ['the square root of one hundred and forty-four', 'sqrt(144)', 12, '12'],
+    ['what is the square root of 25?', 'sqrt(25)', 5, '5'],
+    ['two times square root of 9', '2 × sqrt(9)', 6, '6'],
+    ['three point one four times two', '3.14 × 2', 6.28, '6.28'],
+    ['zero point zero five plus 1', '0.05 + 1', 1.05, '1.05'],
+    ['three point twenty five plus one', '3.25 + 1', 4.25, '4.25'],
+    ['one hundred and twenty-five plus five', '125 + 5', 130, '130'],
+    ['a hundred plus fifty', '100 + 50', 150, '150'],
+    ['a thousand divided by four', '1000 ÷ 4', 250, '250'],
+    ['a million minus one', '1000000 − 1', 999999, '999,999'],
+    ['a billion over ten', '1000000000 ÷ 10', 100000000, '100,000,000'],
+    ['a hundred thousand plus one', '100000 + 1', 100001, '100,001'],
+    ['two million three hundred thousand plus one', '2300000 + 1', 2300001, '2,300,001'],
+    ['negative five plus three', '−5 + 3', -2, '−2'],
+    ['minus five plus three', '−5 + 3', -2, '−2'],
+    ['ten minus negative three', '10 − −3', 13, '13'],
+    ['6 plus three', '6 + 3', 9, '9'],
+    ['2 million times 3', '2000000 × 3', 6000000, '6,000,000'],
+    ['1.5 million plus 500 thousand', '1500000 + 500000', 2000000, '2,000,000'],
+    ['one point five million times two', '1500000 × 2', 3000000, '3,000,000'],
+    ['WHAT IS SIX PLUS THREE?', '6 + 3', 9, '9'],
+    ['nineteen plus zero', '19 + 0', 19, '19'],
+]) {
+    equal(spokenMath(query), expectedExpr, `spokenMath(${JSON.stringify(query)})`);
+    const result = calculate(query);
+    equal(result?.kind, 'math', `calculate(${JSON.stringify(query)}) kind`);
+    equal(result?.expression, expectedExpr, `calculate(${JSON.stringify(query)}) expression`);
+    approx(result?.value, expectedValue, `calculate(${JSON.stringify(query)}) value`);
+    equal(result?.text, expectedText, `calculate(${JSON.stringify(query)}) text`);
+}
+
+// Symbol math with leading cue, trailing punctuation, trailing =.
+for (const [query, expectedExpr, expectedValue, expectedText] of [
+    ['what is 6 + 3', '6 + 3', 9, '9'],
+    ['6 + 3 =', '6 + 3', 9, '9'],
+    ['what is 6 + 3?', '6 + 3', 9, '9'],
+    ["what's 6 + 3 =?", '6 + 3', 9, '9'],
+    ['calculate 2^10.', '2^10', 1024, '1,024'],
+    ['how much is 15% of 240?', '15% of 240', 36, '36'],
+]) {
+    const result = calculate(query);
+    equal(result?.kind, 'math', `${query} kind`);
+    equal(result?.expression, expectedExpr, `${query} expression`);
+    approx(result?.value, expectedValue, `${query} value`);
+    equal(result?.text, expectedText, `${query} text`);
+}
+
+// Units with leading cues and trailing punctuation.
+for (const [query, expectedText] of [
+    ['what is 5 feet in cm?', '152.4 cm'],
+    ['5 feet to centimeters.', '152.4 cm'],
+    ["what's 100 f to c!", '37.7778 °C'],
+    ['whats 10 kg in lb,', '22.0462 lb'],
+    ['how much is 1.5 GB in MB?', '1,500 MB'],
+    ['calculate 100 mph in km/h.', '160.9344 km/h'],
+]) {
+    const result = calculate(query);
+    equal(result?.kind, 'units', `${query} kind`);
+    equal(result?.text, expectedText, `${query} text`);
+}
+
+// Spec 159 Section A required nulls.
+for (const query of [
+    'six', 'twenty one', 'one hundred', 'negative five', 'minus five',
+    'one', 'two factor', 'times', 'over', 'the one plus', 'one plus',
+    'seven eleven', 'what is love', 'google plus',
+    'what is what is 6 plus 3', 'point five', 'three point',
+    'one and two', 'one thousand two thousand', 'a five plus one',
+    'hundred plus one', '15 of 240', 'square root of',
+    'what is 12/21/2026?', 'what is 2026?', '2026 =',
+]) {
+    equal(spokenMath(query), null, `spokenMath null for ${JSON.stringify(query)}`);
+    equal(calculate(query), null, `calculate null for ${JSON.stringify(query)}`);
+}
+
+equal(calculate('two squared to the power of three').value, 64, 'a square is the base of the next power');
+equal(calculate('two squared cubed').value, 64, 'postfix powers apply in order');
+equal(calculate('two to the power of three to the power of two').value, 512, 'spoken powers stay right associative');
 
 print(`Drawer calculator: ${checks} checks passed`);

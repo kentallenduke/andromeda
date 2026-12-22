@@ -527,6 +527,22 @@
       <default>true</default>
       <summary>Answer math and unit conversions in app drawer search</summary>
     </key>
+    <key name="drawer-time" type="b">
+      <default>true</default>
+      <summary>Show time zones and time conversions in app drawer search</summary>
+    </key>
+    <key name="drawer-weather" type="b">
+      <default>true</default>
+      <summary>Show local and named-city forecasts in app drawer search</summary>
+    </key>
+    <key name="drawer-wikipedia" type="b">
+      <default>false</default>
+      <summary>Get answers from Wikipedia in app drawer search</summary>
+    </key>
+    <key name="drawer-wikipedia-asked" type="b">
+      <default>false</default>
+      <summary>Whether the drawer has asked about answers from Wikipedia</summary>
+    </key>
     <key name="drawer-search-personal" type="b">
       <default>true</default>
       <summary>Show clipboard history, notes and recent downloads in app drawer search</summary>
