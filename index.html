@@ -116,13 +116,9 @@ h4 { font-size: 17px; font-weight: 600; }
 article { border-radius: 28px; background: #FFF; border: 1px solid var(--line); padding: 12px; display: flex; flex-direction: column; gap: 20px; }
 article div { padding: 0 16px 16px; display: flex; flex-direction: column; gap: 8px; }
 article p { font-size: 16px; line-height: 1.6; color: var(--body); }
-.tour { display: flex; flex-wrap: wrap; gap: 24px 56px; align-items: center; padding: 32px; border-radius: 28px; }
-.tour > div { flex: 1 1 300px; min-width: 0; display: flex; flex-direction: column; gap: 10px; }
-.tour .eyebrow { font-size: 13px; }
-.tour h3 { font-family: Sora, sans-serif; font-size: 30px; line-height: 1.15; letter-spacing: -0.02em; }
-.tour p:last-child { font-size: 16px; line-height: 1.6; color: var(--on-dark); }
-.tour video { flex: 1.6 1 440px; min-width: 0; width: 100%; border-radius: 20px; background: #161B3D; }
 
+#tour .wrap { padding-bottom: 0; gap: 32px; }
+#tour video { display: block; width: 100%; aspect-ratio: 16 / 9; border-radius: 24px; background: #161B3D; box-shadow: 0 30px 80px rgba(0, 0, 0, 0.35); }
 #updates { background: #FFF; border-top: 1px solid var(--line); }
 .steps { padding: 0; list-style: none; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: 20px; }
 .steps li { background: var(--paper); border: 1px solid var(--line); border-radius: 24px; padding: 28px; display: flex; flex-direction: column; gap: 12px; }
@@ -195,6 +191,17 @@ footer nav a { padding: 10px 0; }
 <button type="button" data-id="night" aria-pressed="false">Night</button>
 </div>
 <img class="wide" id="hero" src="media/desktop-afternoon.webp" width="2560" height="1600" fetchpriority="high" alt="The default Andromeda desktop in the afternoon: the Up next widget on the left, folders and Andromeda Settings on the right, the top bar and the taskbar">
+</div>
+</section>
+
+<section id="tour" class="dark">
+<div class="wrap">
+<div class="head">
+<p class="eyebrow">Video tour</p>
+<h2>See it move</h2>
+<p class="lede">Glint, colors, frosted glass, desks, widgets, Phone Link, tiling and more, in 80 seconds.</p>
+</div>
+<video controls playsinline preload="none" poster="shots/tour-poster.webp" src="shots/andromeda-tour.mp4" aria-label="An 80-second silent tour of Andromeda: Glint with Gemini, ChatGPT, Claude or local models, wallpaper colors, frosted glass, desks, widgets, Drop-in, clipboard history, Stash, Phone Link, Swoop Share, snap layouts, taskbar layouts and Magic Lamp minimize"></video>
 </div>
 </section>
 
@@ -326,14 +333,6 @@ footer nav a { padding: 10px 0; }
 <div class="two">
 <article><img class="wide" src="media/phone-panel.webp" width="1600" height="1000" loading="lazy" alt="Phone Link open from the taskbar with the phone's battery and connection, and a message from the phone shown as a notification at the top right"><div><h3>Phone Link</h3><p>See your Android phone's battery and notifications next to your own, send it files, and open its files in Files. Works with the KDE Connect app on your phone.</p></div></article>
 <article><img class="wide" src="media/swoop-devices.webp" width="1600" height="1000" loading="lazy" alt="Swoop Share sending two photos: nearby devices listed below, a phone, a tablet and two computers"><div><h3>Swoop Share</h3><p>Send and receive files with nearby devices: Android phones and Windows PCs through Quick Share, and iPhones through LocalSend.</p></div></article>
-</div>
-<div id="tour" class="tour dark">
-<div>
-<p class="eyebrow">Video tour</p>
-<h3>See it move</h3>
-<p>Glint, colors, frosted glass, desks, widgets, Phone Link, tiling and more, in 80 seconds.</p>
-</div>
-<video controls playsinline preload="none" poster="shots/tour-poster.webp" src="shots/andromeda-tour.mp4" aria-label="An 80-second silent tour of Andromeda: Glint with Gemini, ChatGPT, Claude or local models, wallpaper colors, frosted glass, desks, widgets, Drop-in, clipboard history, Stash, Phone Link, Swoop Share, snap layouts, taskbar layouts and Magic Lamp minimize"></video>
 </div>
 </div>
 </section>
