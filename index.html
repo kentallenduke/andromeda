@@ -598,7 +598,7 @@ if (!still) videoButton($('qsedit'));
 const layout = ': the Up next widget on the left, folders and Andromeda Settings on the right, the top bar and the taskbar';
 choose('times', id => {
   showImage($('hero'), `media/desktop-${id}.webp`, `The default Andromeda desktop ${id === 'night' ? 'at night' : `in the ${id}`}${layout}`);
-}, {view: 'hero', src: id => `media/desktop-${id}.webp`, every: 1000});
+}, {view: 'hero', src: id => `media/desktop-${id}.webp`});
 choose('walls', (id, button) => {
   showImage($('wall'), `media/${id}.webp`,
     `Quick Settings and the Up next widget tinted ${button.dataset.tint} to match the ${button.textContent.trim()} wallpaper`);
