@@ -254,6 +254,7 @@ footer nav a { padding: 10px 0; }
 <div class="walls" id="scenes" role="group" aria-label="Choose a scene">
 <button type="button" data-id="qs" aria-pressed="true"><img src="media/thumb-glass-qs.webp" alt="" loading="lazy"><span>Quick Settings</span></button>
 <button type="button" data-id="drawer" aria-pressed="false"><img src="media/thumb-glass-drawer.webp" alt="" loading="lazy"><span>App drawer</span></button>
+<button type="button" data-id="widgets" aria-pressed="false"><img src="media/thumb-glass-widgets.webp" alt="" loading="lazy"><span>Widgets</span></button>
 <button type="button" data-id="calendar" aria-pressed="false"><img src="media/thumb-glass-calendar.webp" alt="" loading="lazy"><span>Calendar</span></button>
 <button type="button" data-id="windows" aria-pressed="false"><img src="media/thumb-glass-windows.webp" alt="" loading="lazy"><span>Over windows</span></button>
 </div>
@@ -390,7 +391,7 @@ footer nav a { padding: 10px 0; }
 <a href="https://github.com/kentallenduke/andromeda#keyboard-shortcuts">Shortcuts</a>
 <a href="https://github.com/kentallenduke/andromeda#privacy">Privacy</a>
 </nav>
-<p class="credits">Photos: Palouse hills by <a href="https://commons.wikimedia.org/wiki/File:PalouseHillsFromSteptoeButteMay2017-10.jpg">Caleb Riston</a> (<a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>), the Andromeda galaxy by <a href="https://commons.wikimedia.org/wiki/File:Andromeda_Galaxy_2025.png">Brody Wesner</a> (CC0), Earth by <a href="https://images.nasa.gov/details/art002e023506">NASA / Artemis II</a>, the <a href="https://commons.wikimedia.org/wiki/File:Pillars_of_Creation_(NIRCam_Image).jpg">Pillars of Creation</a> and the <a href="https://commons.wikimedia.org/wiki/File:NASA%E2%80%99s_Webb_Reveals_Cosmic_Cliffs,_Glittering_Landscape_of_Star_Birth.jpg">Cosmic Cliffs</a> by NASA, ESA, CSA and STScI.</p>
+<p class="credits">Photos: Palouse hills by <a href="https://commons.wikimedia.org/wiki/File:PalouseHillsFromSteptoeButteMay2017-10.jpg">Caleb Riston</a> (<a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>), the Andromeda galaxy by <a href="https://commons.wikimedia.org/wiki/File:Andromeda_Galaxy_2025.png">Brody Wesner</a> (CC0), Earth by <a href="https://images.nasa.gov/details/art002e023506">NASA / Artemis II</a>, the <a href="https://commons.wikimedia.org/wiki/File:Pillars_of_Creation_(NIRCam_Image).jpg">Pillars of Creation</a>, <a href="https://commons.wikimedia.org/wiki/File:Rho_Ophiuchi_(NIRCam_Image)_(2023-128).png">Rho Ophiuchi</a> and the <a href="https://commons.wikimedia.org/wiki/File:NASA%E2%80%99s_Webb_Reveals_Cosmic_Cliffs,_Glittering_Landscape_of_Star_Birth.jpg">Cosmic Cliffs</a> by NASA, ESA, CSA and STScI (Rho Ophiuchi: K. Pontoppidan).</p>
 </div>
 </footer>
 
@@ -432,6 +433,7 @@ choose('walls', (id, button) => {
 const scenes = {
   qs: ['Quick Settings over a photo of the Pillars of Creation, full of stars', 'right'],
   drawer: ['The app drawer over a photo of rolling fields', 'center'],
+  widgets: ['The widget picker over a photo of the Rho Ophiuchi star-forming region', 'center'],
   calendar: ['The calendar over a photo of the Cosmic Cliffs nebula', 'left'],
   windows: ['Quick Settings over a photo in Image Viewer, with Files and Calculator open', 'right'],
 };
