@@ -3,187 +3,404 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Andromeda: an Android-style desktop for GNOME</title>
-<meta name="description" content="Andromeda is a GNOME Shell 51 extension that gives GNOME an Android-style desktop, colored from your wallpaper.">
+<title>Andromeda: the desktop that feels like your phone</title>
+<meta name="description" content="Andromeda is a GNOME Shell 51 extension with a taskbar, an app drawer and Quick Settings that work the way your phone does, in colors taken from your wallpaper.">
+<meta property="og:title" content="Andromeda">
+<meta property="og:description" content="The desktop that feels like your phone. A GNOME Shell extension.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://kentallenduke.github.io/andromeda/">
+<meta property="og:image" content="https://kentallenduke.github.io/andromeda/media/desktop-afternoon.webp">
+<link rel="icon" type="image/svg+xml" href="media/icon.svg">
 <style>
-  :root {
-    --bg: #fbf8ff; --fg: #1b1b21; --muted: #5d5c71; --card: #f1ecfa; --accent: #6750a4; --line: #e3dcf0;
-    color-scheme: light dark;
-  }
-  @media (prefers-color-scheme: dark) {
-    :root { --bg: #131318; --fg: #e5e1e9; --muted: #b0acc1; --card: #1f1d26; --accent: #cfbcff; --line: #2f2c38; }
-  }
-  * { box-sizing: border-box; }
-  body { margin: 0; background: var(--bg); color: var(--fg); font: 17px/1.6 system-ui, "Cantarell", "Inter", sans-serif; }
-  main { max-width: 1080px; margin: 0 auto; padding: 0 24px 64px; }
-  header { text-align: center; padding: 56px 0 24px; }
-  header img.banner { width: 100%; max-width: 880px; }
-  h1 { font-size: 2.6rem; margin: 8px 0 4px; letter-spacing: -0.02em; }
-  h2 { font-size: 1.7rem; margin: 56px 0 8px; letter-spacing: -0.01em; }
-  p.lead { font-size: 1.2rem; color: var(--muted); max-width: 720px; margin: 8px auto 24px; }
-  a { color: var(--accent); }
-  .buttons { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; }
-  .button { display: inline-block; padding: 12px 24px; border-radius: 999px; background: var(--accent); color: var(--bg); text-decoration: none; font-weight: 600; }
-  .button.secondary { background: var(--card); color: var(--fg); }
-  .note { background: var(--card); border-radius: 20px; padding: 16px 24px; margin: 32px 0; }
-  .hero { width: 100%; border-radius: 20px; display: block; margin-top: 32px; }
-  .grid { display: grid; gap: 20px; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); margin-top: 20px; }
-  figure { margin: 0; background: var(--card); border-radius: 20px; overflow: hidden; }
-  figure img { width: 100%; display: block; }
-  figcaption { padding: 12px 18px 16px; }
-  figcaption b { display: block; }
-  figcaption span { color: var(--muted); font-size: 0.95rem; }
-  ul.features { columns: 2 320px; padding-left: 20px; }
-  ul.features li { break-inside: avoid; margin-bottom: 6px; }
-  table { border-collapse: collapse; width: 100%; margin-top: 12px; }
-  td { border-bottom: 1px solid var(--line); padding: 10px 8px; vertical-align: top; }
-  kbd { font: 0.9em ui-monospace, monospace; background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 1px 6px; }
-  pre { background: var(--card); border-radius: 14px; padding: 16px; overflow-x: auto; font-size: 0.92rem; }
-  footer { color: var(--muted); font-size: 0.9rem; margin-top: 64px; border-top: 1px solid var(--line); padding-top: 20px; }
+@font-face { font-family: Inter; font-weight: 400 600; font-display: swap; src: url(fonts/inter.woff2) format('woff2'); }
+@font-face { font-family: Sora; font-weight: 500 700; font-display: swap; src: url(fonts/sora.woff2) format('woff2'); }
+:root {
+  --ink: #0D1129; --body: #4A4E6A; --nav: #2A2E4A; --violet: #5A49DB; --amber: #FFB547;
+  --paper: #FAFAFD; --lilac: #EEEDF7; --line: #E3E2EF; --on-dark: #D9D7F5;
+  color-scheme: light;
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body { margin: 0; background: var(--paper); color: var(--ink); font-family: Inter, system-ui, sans-serif; overflow-x: hidden; }
+a { color: var(--violet); }
+a:hover { color: #2B2F77; }
+:focus-visible { outline: 3px solid var(--violet); outline-offset: 3px; }
+.dark :focus-visible { outline-color: var(--amber); }
+img, video { display: block; height: auto; }
+h1, h2, h3, h4, p, ul, ol, dl, dd, figure { margin: 0; }
+button { font-family: inherit; cursor: pointer; border: 0; }
+.wrap { max-width: 1200px; margin: 0 auto; padding: 112px 24px; display: flex; flex-direction: column; }
+.head { display: flex; flex-direction: column; gap: 12px; max-width: 700px; }
+.eyebrow { font-size: 14px; font-weight: 600; letter-spacing: 0.12em; text-transform: uppercase; color: var(--violet); }
+.dark .eyebrow { color: var(--amber); }
+h2 { font-family: Sora, sans-serif; font-size: clamp(32px, 4.4vw, 56px); line-height: 1.06; font-weight: 600; letter-spacing: -0.025em; }
+h3 { font-size: 24px; font-weight: 600; }
+h3.big { font-family: Sora, sans-serif; font-size: 34px; line-height: 1.12; letter-spacing: -0.02em; }
+.lede { font-size: 18px; line-height: 1.6; color: var(--body); }
+.dark .lede { color: var(--on-dark); }
+.small { font-size: 15px; line-height: 1.55; color: var(--body); }
+.wide { width: 100%; aspect-ratio: 16 / 10; object-fit: cover; }
+.btn { height: 52px; padding: 0 28px; border-radius: 26px; font-size: 16px; font-weight: 600; text-decoration: none; display: flex; align-items: center; }
+.btn.solid, .btn.solid:hover { background: var(--ink); color: #FFF; }
+.btn.line, .btn.line:hover { border: 1px solid #C9C6E4; color: var(--ink); font-weight: 500; }
+.btn.amber, .btn.amber:hover { background: var(--amber); color: var(--ink); }
+.btn.ghost, .btn.ghost:hover { border: 1px solid #C6BBFF; color: #FFF; font-weight: 500; }
+.row { display: flex; flex-wrap: wrap; gap: 12px; }
+
+header { border-bottom: 1px solid var(--line); background: #FFF; }
+nav { max-width: 1200px; margin: 0 auto; padding: 14px 24px; display: flex; flex-wrap: wrap; align-items: center; gap: 12px 32px; }
+.logo { display: flex; align-items: center; gap: 10px; text-decoration: none; color: var(--ink); font-family: Sora, sans-serif; font-size: 22px; font-weight: 600; letter-spacing: -0.02em; }
+.logo:hover { color: var(--ink); }
+.links { margin-left: auto; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 28px; font-size: 15px; font-weight: 500; }
+.links a { text-decoration: none; padding: 10px 0; color: var(--nav); }
+.links a.cta { height: 44px; padding: 0 20px; border-radius: 22px; background: var(--ink); color: #FFF; font-weight: 600; display: flex; align-items: center; }
+
+.hero { padding: 96px 24px 0; display: flex; flex-direction: column; align-items: center; gap: 24px; text-align: center; background: #FFF; }
+.pill { font-size: 13px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--violet); padding: 8px 16px; border-radius: 18px; background: var(--lilac); }
+h1 { max-width: 920px; font-family: Sora, sans-serif; font-size: clamp(44px, 7vw, 88px); line-height: 1.02; font-weight: 600; letter-spacing: -0.035em; text-wrap: balance; }
+.hero > .lede { max-width: 620px; font-size: 20px; line-height: 1.55; text-wrap: pretty; }
+.stage { width: 100%; max-width: 1200px; margin-top: 48px; display: flex; flex-direction: column; align-items: center; gap: 20px; }
+.seg { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px; padding: 4px; border-radius: 24px; background: var(--lilac); }
+.seg button { height: 40px; padding: 0 20px; border-radius: 20px; font-size: 14px; font-weight: 600; color: var(--nav); background: transparent; }
+.seg button[aria-pressed=true] { color: #FFF; background: var(--ink); }
+.stage img { border-radius: 28px 28px 0 0; box-shadow: 0 -2px 0 var(--line), 0 40px 120px rgba(43, 47, 119, 0.22); }
+
+.dark { background: var(--ink); color: #FFF; }
+.toolrow { display: flex; flex-wrap: wrap; gap: 32px; align-items: flex-start; }
+.frame { flex: 2 1 560px; min-width: 0; padding: 10px; border-radius: 28px; background: #1F2450; }
+.frame video { border-radius: 20px; background: #161B3D; }
+.toollist { flex: 1 1 300px; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+.toollist button { text-align: left; color: #FFF; padding: 18px 20px; border-radius: 20px; background: transparent; display: flex; flex-direction: column; gap: 6px; }
+.toollist button[aria-pressed=true] { background: #2B2F77; }
+.toollist .t { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap; font-size: 20px; font-weight: 600; }
+.toollist .k { font-size: 13px; font-weight: 500; color: #C6BBFF; }
+.toollist .b { font-size: 15px; line-height: 1.5; color: var(--on-dark); }
+
+.split { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 20px 48px; }
+.split .head { flex: 1 1 420px; min-width: 0; max-width: none; }
+.split .lede { flex: 1 1 340px; min-width: 0; }
+#wall { border-radius: 24px; box-shadow: 0 30px 80px rgba(13, 17, 41, 0.18); }
+.walls { display: flex; flex-wrap: wrap; justify-content: center; gap: 14px; }
+.walls button { padding: 4px; border-radius: 18px; border: 3px solid transparent; background: transparent; display: flex; flex-direction: column; align-items: center; gap: 6px; color: var(--nav); font-size: 13px; font-weight: 500; }
+.walls button[aria-pressed=true] { border-color: var(--violet); }
+.walls img { width: 136px; height: 85px; object-fit: cover; border-radius: 13px; }
+.walls span { padding: 0 4px 4px; }
+
+#desktop { background: var(--lilac); }
+.feature { display: flex; flex-wrap: wrap; align-items: center; gap: 48px 64px; }
+.feature.rev { flex-wrap: wrap-reverse; }
+.feature .txt { flex: 1 1 340px; min-width: 0; display: flex; flex-direction: column; gap: 14px; }
+.feature .txt p { font-size: 17px; line-height: 1.6; color: var(--body); }
+.shot { border-radius: 24px; box-shadow: 0 24px 70px rgba(43, 47, 119, 0.2); min-width: 0; width: 100%; }
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 24px; }
+.cards figure { padding: 12px; border-radius: 28px; background: #FFF; display: flex; flex-direction: column; gap: 16px; }
+.cards img, article img { border-radius: 18px; }
+figcaption { padding: 0 12px 12px; display: flex; flex-direction: column; gap: 6px; }
+figcaption b { font-size: 20px; font-weight: 600; }
+.facts { padding: 0; list-style: none; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr)); gap: 28px 32px; }
+.facts li { display: flex; flex-direction: column; gap: 8px; }
+h4 { font-size: 17px; font-weight: 600; }
+
+.two { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); gap: 24px; }
+article { border-radius: 28px; background: #FFF; border: 1px solid var(--line); padding: 12px; display: flex; flex-direction: column; gap: 20px; }
+article div { padding: 0 16px 16px; display: flex; flex-direction: column; gap: 8px; }
+article p { font-size: 16px; line-height: 1.6; color: var(--body); }
+.tour { display: flex; flex-wrap: wrap; gap: 24px 56px; align-items: center; padding: 32px; border-radius: 28px; }
+.tour > div { flex: 1 1 300px; min-width: 0; display: flex; flex-direction: column; gap: 10px; }
+.tour .eyebrow { font-size: 13px; }
+.tour h3 { font-family: Sora, sans-serif; font-size: 30px; line-height: 1.15; letter-spacing: -0.02em; }
+.tour p:last-child { font-size: 16px; line-height: 1.6; color: var(--on-dark); }
+.tour video { flex: 1.6 1 440px; min-width: 0; width: 100%; border-radius: 20px; background: #161B3D; }
+
+#updates { background: #FFF; border-top: 1px solid var(--line); }
+.steps { padding: 0; list-style: none; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: 20px; }
+.steps li { background: var(--paper); border: 1px solid var(--line); border-radius: 24px; padding: 28px; display: flex; flex-direction: column; gap: 12px; }
+.steps span { font-family: Sora, sans-serif; font-size: 15px; font-weight: 600; width: 36px; height: 36px; border-radius: 18px; background: var(--ink); color: var(--amber); display: flex; align-items: center; justify-content: center; }
+.steps h3, .box h3 { font-size: 19px; }
+.box { background: var(--lilac); border-radius: 24px; padding: 28px; display: flex; flex-wrap: wrap; align-items: center; gap: 16px 32px; }
+.box > div:first-child { flex: 1 1 300px; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.cmd { flex: 1 1 420px; min-width: 0; display: flex; align-items: center; gap: 8px; background: var(--ink); border-radius: 12px; padding: 6px 6px 6px 18px; }
+.cmd code { flex: 1; min-width: 0; font-family: ui-monospace, monospace; font-size: 14px; color: var(--on-dark); overflow-x: auto; white-space: nowrap; padding: 8px 0; }
+.cmd button { height: 36px; padding: 0 14px; border-radius: 8px; background: #2B2F77; color: #FFF; font-size: 13px; font-weight: 600; }
+
+.get { position: relative; overflow: hidden; border-radius: 32px; padding: clamp(28px, 5vw, 64px); display: flex; flex-wrap: wrap; gap: 40px; align-items: center; }
+.get > svg { position: absolute; right: -60px; bottom: -120px; width: 420px; height: 420px; }
+.get > div { position: relative; flex: 1 1 380px; min-width: 0; display: flex; flex-direction: column; gap: 18px; }
+.get dl { position: relative; flex: 1 1 320px; min-width: 0; display: grid; grid-template-columns: auto 1fr; gap: 12px 24px; font-size: 15px; line-height: 1.45; }
+.get dt { color: #C6C3EC; }
+.get dd a { color: var(--on-dark); }
+
+footer { border-top: 1px solid var(--line); background: #FFF; font-size: 14px; color: #5B5F7A; }
+footer > div { max-width: 1200px; margin: 0 auto; padding: 40px 24px; display: flex; flex-wrap: wrap; align-items: center; gap: 16px 32px; }
+footer .logo { font-size: 17px; }
+footer nav { margin: 0 0 0 auto; padding: 0; gap: 4px 24px; }
+footer nav a { padding: 10px 0; }
+.credits { flex-basis: 100%; line-height: 1.6; max-width: 900px; }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+@media (max-width: 640px) {
+  .wrap { padding: 72px 20px; }
+  .hero { padding: 64px 20px 0; }
+  .links { margin-left: 0; gap: 0 20px; }
+  .links a.cta { display: none; }
+  .walls img { width: 96px; height: 60px; }
+  .seg button { padding: 0 12px; font-size: 13px; }
+  .get > svg { opacity: 0.35; }
+}
 </style>
 </head>
 <body>
-<main>
+
 <header>
-  <img class="banner" src="shots/banner.svg" alt="Andromeda">
-  <p class="lead">A GNOME Shell extension that gives GNOME an Android-style desktop. It restyles the top bar, Quick Settings,
-  notifications, lock screen and overview, colors them from your wallpaper, and adds a taskbar, an app drawer and a few new tools.</p>
-  <div class="buttons">
-    <a class="button" href="https://github.com/kentallenduke/andromeda#install">Install</a>
-    <a class="button secondary" href="https://github.com/kentallenduke/andromeda">Source on GitHub</a>
-    <a class="button secondary" href="https://github.com/kentallenduke/andromeda/blob/stable/FAQ.md">FAQ</a>
-  </div>
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="shots/desktop-dark.webp">
-    <img class="hero" src="shots/desktop-light.webp" alt="The Andromeda desktop: a widget on the left, folders on the right, the top bar above and the taskbar below, all tinted to match the wallpaper">
-  </picture>
+<nav aria-label="Main">
+<a class="logo" href="#"><svg width="32" height="32" viewBox="0 0 120 120" aria-hidden="true"><path d="M28 100 V62 A32 32 0 0 1 92 62 V100" fill="none" stroke="#5A49DB" stroke-width="16" stroke-linecap="round"/><circle cx="60" cy="74" r="10" fill="#F2A42F"/></svg>andromeda</a>
+<div class="links">
+<a href="#tools">Tools</a>
+<a href="#colors">Colors</a>
+<a href="#desktop">Desktop</a>
+<a href="#phone">Phone</a>
+<a href="#updates">Updates</a>
+<a class="cta" href="#install">Install</a>
+</div>
+</nav>
 </header>
 
-<h2 id="tour">Take the tour</h2>
-<video class="hero" controls playsinline preload="metadata" poster="shots/promo-poster.webp"
-  aria-label="A 70-second tour of Andromeda: Glint, colors, the taskbar, tiling, widgets and more">
-  <source src="shots/andromeda-promo.mp4" type="video/mp4">
-  <a href="shots/andromeda-promo.mp4">Watch the 70-second tour (MP4)</a>
-</video>
+<main>
+<section class="hero">
+<p class="pill">Public Beta 1 · Built on GNOME</p>
+<h1>The desktop that feels like your phone.</h1>
+<p class="lede">A taskbar, an app drawer and Quick Settings that work the way your phone does, in colors taken from your wallpaper.</p>
+<div class="row" style="justify-content: center; margin-top: 8px">
+<a class="btn solid" href="#install">Install the beta</a>
+<a class="btn line" href="#tour">Watch the tour</a>
+</div>
+<div class="stage">
+<p class="small" style="max-width: 560px">Andromeda's own wallpaper changes through the day, and the desktop turns dark with it in the evening.</p>
+<div class="seg" id="times" role="group" aria-label="Show the desktop at">
+<button type="button" data-id="morning" aria-pressed="false">Morning</button>
+<button type="button" data-id="afternoon" aria-pressed="true">Afternoon</button>
+<button type="button" data-id="evening" aria-pressed="false">Evening</button>
+<button type="button" data-id="night" aria-pressed="false">Night</button>
+</div>
+<img class="wide" id="hero" src="media/desktop-afternoon.webp" width="2560" height="1600" fetchpriority="high" alt="The default Andromeda desktop in the afternoon: the Up next widget on the left, folders and Andromeda Settings on the right, the top bar and the taskbar">
+</div>
+</section>
 
-<div class="note">
-  <b>Feature-complete.</b> Andromeda has all the features it's going to get. From version 58 on, updates bring bug fixes,
-  performance work and polish, not new features. It's a v1.0 beta. Fedora 45 with GNOME 51 is fully supported and the most tested; Ubuntu 26.10, CachyOS, Arch and
-  Fedora Silverblue also work.
+<section id="tools" class="dark">
+<div class="wrap" style="gap: 48px">
+<div class="head">
+<p class="eyebrow">Built in</p>
+<h2>Tools that are already there</h2>
+<p class="lede">No other extensions to hunt for. They come with Andromeda and work in every app.</p>
+</div>
+<div class="toolrow">
+<div class="frame"><video class="wide" id="tool" src="media/glint.mp4" poster="media/glint.webp" muted loop playsinline preload="metadata" data-auto></video></div>
+<div class="toollist" id="toollist" role="group" aria-label="Choose a tool to watch">
+<button type="button" data-id="glint" aria-pressed="true"><span class="t">Glint<span class="k">Super + G</span></span><span class="b">Point at or drag across anything on screen, then ask Gemini, ChatGPT or Claude about it.</span></button>
+<button type="button" data-id="dropin" aria-pressed="false"><span class="t">Drop-in<span class="k">Super + Q</span></span><span class="b">Insert emoji, symbols and files into whatever you are typing.</span></button>
+<button type="button" data-id="clipboard" aria-pressed="false"><span class="t">Clipboard history<span class="k">Super + V</span></span><span class="b">Your recent copies, opened right at the pointer.</span></button>
+<button type="button" data-id="stash" aria-pressed="false"><span class="t">Stash<span class="k">In the top bar</span></span><span class="b">Recent screenshots, downloads and pinned files, ready to drag into any app.</span></button>
+</div>
+</div>
+</div>
+</section>
+
+<section id="colors">
+<div class="wrap" style="gap: 36px">
+<div class="split">
+<div class="head">
+<p class="eyebrow">Dynamic color</p>
+<h2>Colors from your wallpaper</h2>
+</div>
+<p class="lede">Change the wallpaper and the whole desktop follows: widgets, Quick Settings, the taskbar and your apps. Pick one.</p>
+</div>
+<img class="wide" id="wall" src="media/qs-afternoon.webp" width="1920" height="1200" loading="lazy" alt="Quick Settings and the Up next widget tinted violet to match the Andromeda wallpaper">
+<div class="walls" id="walls" role="group" aria-label="Choose a wallpaper">
+<button type="button" data-id="qs-afternoon" data-tint="violet" aria-pressed="true"><img src="media/thumb-outline.webp" alt=""><span>Andromeda</span></button>
+<button type="button" data-id="color-eclipse" data-tint="lavender" aria-pressed="false"><img src="media/thumb-eclipse.webp" alt=""><span>Eclipse</span></button>
+<button type="button" data-id="color-m31" data-tint="amber" aria-pressed="false"><img src="media/thumb-m31.webp" alt=""><span>Galaxy</span></button>
+<button type="button" data-id="color-earth" data-tint="ocean blue" aria-pressed="false"><img src="media/thumb-earth.webp" alt=""><span>Earth</span></button>
+<button type="button" data-id="color-palouse" data-tint="teal" aria-pressed="false"><img src="media/thumb-palouse.webp" alt=""><span>Palouse</span></button>
+</div>
+</div>
+</section>
+
+<section id="desktop">
+<div class="wrap" style="gap: 96px">
+<div class="head">
+<p class="eyebrow">Redesigned shell</p>
+<h2>A desktop you already know how to use</h2>
+<p class="lede">GNOME's shell is redesigned from the top bar to the lock screen, and you can turn almost any part of it off.</p>
 </div>
 
-<h2>New in recent versions</h2>
-<ul class="features">
-  <li>Clipboard history opens with <kbd>Super</kbd> + <kbd>V</kbd>; <kbd>Super</kbd> + <kbd>C</kbd> opens the calendar</li>
-  <li>Markup for screenshots: pen, arrows, boxes and redaction</li>
-  <li>Round corners for every app</li>
-  <li>Update Andromeda and Update Fedora pills in the top bar</li>
-  <li>Quick drags out of Stash into any app</li>
-  <li>Fixes for black corner squares in browsers and Bluetooth rows in Quick Settings</li>
+<div class="feature">
+<div class="txt">
+<h3 class="big">Quick Settings, the way your phone does it</h3>
+<p>Make any tile small or wide, add the ones you use and drag them into order. A quick note and a focus timer are built in, with the volume and brightness sliders on top.</p>
+</div>
+<video class="shot" src="media/qs-edit.mp4" poster="media/qs-edit.webp" muted loop playsinline preload="metadata" data-auto style="flex: 1 1 460px; max-width: 500px; aspect-ratio: 944 / 1040; object-fit: cover" aria-label="Quick Settings demo: opening Edit tiles, making Dark theme small with its resize handle, then wide again, and going back to the panel"></video>
+</div>
+
+<div class="feature rev">
+<img class="shot" src="media/calendar.webp" width="1600" height="1000" loading="lazy" style="flex: 1.4 1 520px; height: auto" alt="The calendar open from the top bar over the bare wallpaper: the month on the left, today's weather and events on the right">
+<div class="txt">
+<h3 class="big">Your day, one click on the clock</h3>
+<p>The month, today's weather and your events side by side, from the calendars you already use.</p>
+</div>
+</div>
+
+<div class="cards">
+<figure><img class="wide" src="media/overview.webp" width="1600" height="1000" loading="lazy" alt="The desks overview: a desk thumbnail along the top and the open windows of Desktop 1 below"><figcaption><b>Desks</b><span class="small">Named desks for work, school and play, and an overview to move between them.</span></figcaption></figure>
+<figure><img class="wide" src="media/drawer.webp" width="1600" height="1000" loading="lazy" alt="The app drawer open over the desktop, with a search field above a grid of apps"><figcaption><b>Taskbar and app drawer</b><span class="small">Every app in one drawer. Its search also does math, translates, finds open windows and runs commands.</span></figcaption></figure>
+<figure><img class="wide" src="media/lock.webp" width="1600" height="1000" loading="lazy" alt="The lock screen with a large two-line clock over the wallpaper"><figcaption><b>Lock screen</b><span class="small">A large clock, with an optional boot animation and sign-in screen designed to match.</span></figcaption></figure>
+</div>
+
+<ul class="facts">
+<li><h4>Widgets</h4><p class="small">Your next event, weather, photos from this day in earlier years, favorite contacts, notes and timers.</p></li>
+<li><h4>Quarter tiling</h4><p class="small">Drag a window to a corner to fill a quarter of the screen, or to a side for half.</p></li>
+<li><h4>Gestures</h4><p class="small">Swipe between desks and open the overview with the touchpad or the touchscreen.</p></li>
+<li><h4>Round corners everywhere</h4><p class="small">Every app gets the same round corners, whichever toolkit it was built with.</p></li>
 </ul>
-
-<h2>Tools</h2>
-<div class="grid">
-  <figure><img src="shots/tool-glint.webp" alt="Animation: Glint starts with Super+G, a drag selects a widget, and a question is typed for Claude" loading="lazy">
-    <figcaption><b>Glint</b><span>Point at or drag across anything on screen, then ask Gemini, ChatGPT or Claude about it. <kbd>Super</kbd>+<kbd>G</kbd>, or wiggle the cursor.</span></figcaption></figure>
-  <figure><img src="shots/tool-dropin.webp" alt="Animation: Drop-in opens with Super+Q while typing and inserts emoji found by search" loading="lazy">
-    <figcaption><b>Drop-in</b><span>Insert emoji, symbols and files into what you're typing. <kbd>Super</kbd>+<kbd>Q</kbd>.</span></figcaption></figure>
-  <figure><img src="shots/tool-clipboard.webp" alt="Animation: clipboard history opens at the pointer and pastes earlier copies into a note" loading="lazy">
-    <figcaption><b>Clipboard history</b><span>Recent copies, right at the pointer. <kbd>Super</kbd>+<kbd>V</kbd>.</span></figcaption></figure>
-  <figure><img src="shots/tool-stash.webp" alt="Animation: a photo arrives in Downloads, Stash opens from the top bar and the photo is pinned" loading="lazy">
-    <figcaption><b>Stash</b><span>Recent screenshots, downloads and pinned files in the top bar. Drag them straight into any app.</span></figcaption></figure>
-  <figure><img src="shots/tool-markup.webp" alt="Animation: an area is selected for a screenshot, Markup opens, and a red arrow and a yellow box are drawn" loading="lazy">
-    <figcaption><b>Markup</b><span>Mark up a screenshot before you save or copy it: pen, arrows, boxes and redaction.</span></figcaption></figure>
 </div>
+</section>
 
-<h2>Desktop</h2>
-<ul class="features">
-  <li>Shell and app colors generated from your wallpaper</li>
-  <li>Taskbar and app drawer</li>
-  <li>Named desks, with a redesigned overview</li>
-  <li>Quarter tiling by dragging windows to the screen corners</li>
-  <li>Redesigned Quick Settings, calendar and weather, notifications, on-screen displays and shell dialogs</li>
-  <li>Desktop widgets: clocks, weather, Focus, files and more, or build your own from JSON</li>
-  <li>Lock screen with a large clock, and an optional matching login screen and boot animation</li>
-  <li>Touchpad and touchscreen gestures</li>
-</ul>
-<div class="grid">
-  <figure><img src="shots/quick-settings.webp" alt="Quick Settings with large tiles" loading="lazy"><figcaption><b>Quick Settings</b></figcaption></figure>
-  <figure><img src="shots/calendar.webp" alt="The calendar with the month, the weather and today's events" loading="lazy"><figcaption><b>Calendar</b></figcaption></figure>
-  <figure><img src="shots/app-drawer.webp" alt="The app drawer with a search field above a grid of apps" loading="lazy"><figcaption><b>App drawer</b></figcaption></figure>
-  <figure><img src="shots/overview.webp" alt="The desks overview with desk thumbnails along the top" loading="lazy"><figcaption><b>Desks</b></figcaption></figure>
-  <figure><img src="shots/lock-screen.webp" alt="The lock screen with a large two-line clock" loading="lazy"><figcaption><b>Lock screen</b></figcaption></figure>
-  <figure><img src="shots/desktop-dark.webp" alt="The desktop in the dark theme" loading="lazy"><figcaption><b>Dark theme</b></figcaption></figure>
-  <figure><img src="shots/tiling.webp" alt="Animation: two windows are dragged into opposite corners and each fills a quarter of the screen" loading="lazy"><figcaption><b>Quarter tiling</b><span>Drag a window into a corner.</span></figcaption></figure>
-  <figure><img src="shots/desks-rename.webp" alt="Animation: a desk is renamed in the overview" loading="lazy"><figcaption><b>Named desks</b></figcaption></figure>
-  <figure><img src="shots/round-corners.webp" alt="Files, Text Editor and Calculator side by side, all with round corners" loading="lazy"><figcaption><b>Round corners for every app</b></figcaption></figure>
-  <figure><img src="shots/notifications.webp" alt="The notification list open from the bell in the top bar" loading="lazy"><figcaption><b>Notifications</b></figcaption></figure>
-  <figure><img src="shots/osd-volume.webp" alt="The volume on-screen display in the top-right corner" loading="lazy"><figcaption><b>On-screen displays</b></figcaption></figure>
-  <figure><img src="shots/taskbar-menu.webp" alt="The right-click menu of Files on the taskbar" loading="lazy"><figcaption><b>Taskbar menu</b></figcaption></figure>
-  <figure><img src="shots/login-users.webp" alt="The optional matching login screen with two users" loading="lazy"><figcaption><b>Login screen</b><span>Optional, matches the lock screen.</span></figcaption></figure>
-  <figure><img src="shots/login-password.webp" alt="The login screen asking for a password" loading="lazy"><figcaption><b>Signing in</b></figcaption></figure>
-  <figure><img src="shots/boot-animation.webp" alt="Animation: a thin white bar on black fills and fades out" loading="lazy"><figcaption><b>Boot animation</b><span>Optional.</span></figcaption></figure>
+<section id="phone">
+<div class="wrap" style="gap: 40px">
+<div class="head">
+<p class="eyebrow">With your phone</p>
+<h2>Your phone and your computer, together</h2>
 </div>
-<p>Change the wallpaper and the shell's colors follow:</p>
-<div class="grid">
-  <figure><img src="shots/colors-m31.webp" alt="Quick Settings in warm amber over a photo of the Andromeda galaxy" loading="lazy"></figure>
-  <figure><img src="shots/colors-palouse.webp" alt="Quick Settings in soft teal over a photo of rolling green hills" loading="lazy"></figure>
-  <figure><img src="shots/colors-earth.webp" alt="Quick Settings in deep blue over a photo of Earth from space" loading="lazy"></figure>
+<div class="two">
+<article><img class="wide" src="media/phone-panel.webp" width="1600" height="1000" loading="lazy" alt="Phone Link open from the taskbar with the phone's battery and connection, and a message from the phone shown as a notification at the top right"><div><h3>Phone Link</h3><p>See your Android phone's battery and notifications next to your own, send it files, and open its files in Files. Works with the KDE Connect app on your phone.</p></div></article>
+<article><img class="wide" src="media/swoop-devices.webp" width="1600" height="1000" loading="lazy" alt="Swoop Share sending two photos: nearby devices listed below, a phone, a tablet and two computers"><div><h3>Swoop Share</h3><p>Send and receive files with nearby devices: Android phones and Windows PCs through Quick Share, and iPhones through LocalSend.</p></div></article>
 </div>
-
-<figure style="margin-top:20px"><img src="shots/update-pills.webp" alt="The top bar with two pills, Update Andromeda and Update Fedora" loading="lazy"><figcaption><b>Update pills</b><span>Updates for Andromeda and for your system show up in the top bar.</span></figcaption></figure>
-<div class="grid" style="max-width:480px;margin-left:auto;margin-right:auto">
-  <figure><img src="shots/quick-settings-edit.webp" alt="Animation: Quick Settings tiles are resized and a Screenshot tile is added in edit mode" loading="lazy"><figcaption><b>Edit Quick Settings</b><span>Make tiles small or wide, add, remove and reorder them.</span></figcaption></figure>
+<div id="tour" class="tour dark">
+<div>
+<p class="eyebrow">Video tour</p>
+<h3>See it move</h3>
+<p>Glint, colors, the taskbar, tiling, widgets and more, in 70 seconds.</p>
 </div>
-
-<h2>Widgets</h2>
-<p>Right-click the desktop and choose <b>Browse widgets</b> to add clocks, weather, Focus, files and more, or
-<a href="https://github.com/kentallenduke/andromeda/blob/stable/docs/widgets/README.md">build your own from JSON</a>, with no JavaScript.</p>
-<div class="grid">
-  <figure><img src="shots/widgets-picker.webp" alt="The Widgets picker with categories on the left and clocks on the right" loading="lazy"><figcaption><b>Browse widgets</b></figcaption></figure>
-  <figure><img src="shots/widgets-desktop.webp" alt="The desktop with Up next, clock, weather, photo and calendar widgets" loading="lazy"><figcaption><b>Widgets on the desktop</b></figcaption></figure>
+<video controls playsinline preload="none" poster="shots/promo-poster.webp" src="shots/andromeda-promo.mp4" aria-label="A 70-second tour of Andromeda: Glint, colors, the taskbar, tiling, widgets and more"></video>
 </div>
-
-<h2>Phone Link and Swoop Share</h2>
-<p><b>Phone Link</b> shows your Android phone's battery and notifications and can make its files available in Files (with the KDE Connect app on the phone).
-<b>Swoop Share</b> sends and receives files with nearby devices: Quick Share on Android phones and Windows PCs, and LocalSend on iPhone.</p>
-<div class="grid">
-  <figure><img src="shots/phone-link.webp" alt="Phone Link open from the taskbar with the phone's battery and a notification" loading="lazy"><figcaption><b>Phone Link</b></figcaption></figure>
-  <figure><img src="shots/swoop-share.webp" alt="Swoop Share sending two photos to nearby devices" loading="lazy"><figcaption><b>Swoop Share</b></figcaption></figure>
 </div>
+</section>
 
-<h2>Privacy</h2>
-<p>Andromeda has no accounts, analytics or telemetry, and there's no Andromeda server collecting anything about you.
-It goes online only for update checks (which you can turn off), weather from GNOME's own service, album art, and the AI
-assistant you choose when you use Glint. Phone Link and Swoop Share talk directly to your own devices on your network,
-after you pair them or compare a PIN. Dictation, clipboard history and Stash stay on your computer.
-The <a href="https://github.com/kentallenduke/andromeda#privacy">README</a> lists every connection.</p>
+<section id="updates">
+<div class="wrap" style="gap: 40px">
+<div class="head">
+<p class="eyebrow">Always current</p>
+<h2>Updates you don't have to think about</h2>
+<p class="lede">Andromeda tells you when there's a new version, right in the top bar.</p>
+</div>
+<ol class="steps">
+<li><span>1</span><h3>One click in the top bar</h3><p class="small">An Update Andromeda pill shows up when a new version is out. Click it, then sign in again to finish.</p></li>
+<li><span>2</span><h3>Your system too</h3><p class="small">System updates get a pill of their own, so you don't have to open Software to look for them.</p></li>
+<li><span>3</span><h3>Easy to undo</h3><p class="small">Uninstall in Andromeda Settings restores your GNOME settings and removes Andromeda's files.</p></li>
+</ol>
+<div class="box">
+<div><h3>Already on GNOME 51?</h3><p class="small">Install with one command, then log out and back in. Run it again at any time to update.</p></div>
+<div class="cmd"><code id="cmd" tabindex="0">curl -fsSL https://raw.githubusercontent.com/kentallenduke/andromeda/stable/install.sh | bash</code><button type="button" id="copy" aria-live="polite">Copy</button></div>
+</div>
+</div>
+</section>
 
-<h2>Keyboard shortcuts</h2>
-<table>
-  <tr><td>Glint</td><td><kbd>Super</kbd> + <kbd>G</kbd></td></tr>
-  <tr><td>Drop-in</td><td><kbd>Super</kbd> + <kbd>Q</kbd></td></tr>
-  <tr><td>Clipboard history</td><td><kbd>Super</kbd> + <kbd>V</kbd></td></tr>
-  <tr><td>Calendar and notifications</td><td><kbd>Super</kbd> + <kbd>C</kbd> or <kbd>Super</kbd> + <kbd>M</kbd></td></tr>
-  <tr><td>Dictation (experimental, off by default)</td><td>Hold <kbd>Super</kbd> + <kbd>D</kbd></td></tr>
-  <tr><td>Previous or next desk</td><td><kbd>Super</kbd> + <kbd>Ctrl</kbd> + <kbd>[</kbd> or <kbd>]</kbd></td></tr>
-  <tr><td>Move the window to the previous or next desk</td><td><kbd>Super</kbd> + <kbd>Shift</kbd> + <kbd>[</kbd> or <kbd>]</kbd></td></tr>
-</table>
-
-<h2>Install</h2>
-<p>Fedora 45 is the tested system; Ubuntu 26.10 is supported. Andromeda needs GNOME Shell 51 or later and GDM.</p>
-<pre>curl -fsSL https://raw.githubusercontent.com/kentallenduke/andromeda/stable/install.sh | bash</pre>
-<p>Log out and back in when it finishes; setup walks you through the rest. Run the same command again to update.
-See the <a href="https://github.com/kentallenduke/andromeda#install">README</a> for atomic Fedora, building from a checkout, and uninstalling.</p>
+<section id="install">
+<div class="wrap">
+<div class="get dark">
+<svg viewBox="0 0 400 400" aria-hidden="true"><path d="M60 420 V200 A140 140 0 0 1 340 200 V420" fill="none" stroke="#8C7BFF" stroke-width="40" stroke-linecap="round" opacity="0.35"/><circle cx="200" cy="330" r="22" fill="#FFB547" opacity="0.8"/></svg>
+<div>
+<h2>Try the beta</h2>
+<p class="lede">Add it to the GNOME desktop you already have. Setup walks you through the rest.</p>
+<div class="row">
+<a class="btn amber" href="https://github.com/kentallenduke/andromeda#install">Install guide</a>
+<a class="btn ghost" href="https://github.com/kentallenduke/andromeda/releases/latest">Fedora RPM</a>
+</div>
+</div>
+<dl>
+<dt>Version</dt><dd>Public Beta 1 (69)</dd>
+<dt>Needs</dt><dd>GNOME Shell 51 and GDM</dd>
+<dt>Best on</dt><dd>Fedora 45</dd>
+<dt>Also works on</dt><dd>Fedora Silverblue, Ubuntu 26.10, CachyOS and Arch</dd>
+<dt>License</dt><dd>GPL-3.0, <a href="https://github.com/kentallenduke/andromeda">source on GitHub</a></dd>
+</dl>
+</div>
+</div>
+</section>
+</main>
 
 <footer>
-  Andromeda is free software under the GPL-3.0. It isn't affiliated with Google or GNOME.
-  Screenshots show the Prism &amp; Ember wallpaper. Photos: Palouse hills by
-  <a href="https://commons.wikimedia.org/wiki/File:PalouseHillsFromSteptoeButteMay2017-10.jpg">Caleb Riston</a> (CC BY 4.0),
-  the Andromeda galaxy by <a href="https://commons.wikimedia.org/wiki/File:Andromeda_Galaxy_2025.png">Brody Wesner</a> (CC0),
-  Earth by <a href="https://images.nasa.gov/details/art002e023506">NASA / Artemis II</a>.
-  The Stash browser extension's update files are served from <a href="stash/updates.xml">stash/</a>.
+<div>
+<span class="logo"><svg width="24" height="24" viewBox="0 0 120 120" aria-hidden="true"><path d="M28 100 V62 A32 32 0 0 1 92 62 V100" fill="none" stroke="#5A49DB" stroke-width="18" stroke-linecap="round"/><circle cx="60" cy="74" r="12" fill="#F2A42F"/></svg>andromeda</span>
+<span>An independent project built on GNOME. Not affiliated with Google or GNOME.</span>
+<nav aria-label="More">
+<a href="https://github.com/kentallenduke/andromeda">Source code</a>
+<a href="https://github.com/kentallenduke/andromeda/blob/stable/FAQ.md">FAQ</a>
+<a href="https://github.com/kentallenduke/andromeda#keyboard-shortcuts">Shortcuts</a>
+<a href="https://github.com/kentallenduke/andromeda#privacy">Privacy</a>
+</nav>
+<p class="credits">Photos: Palouse hills by <a href="https://commons.wikimedia.org/wiki/File:PalouseHillsFromSteptoeButteMay2017-10.jpg">Caleb Riston</a> (<a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>), the Andromeda galaxy by <a href="https://commons.wikimedia.org/wiki/File:Andromeda_Galaxy_2025.png">Brody Wesner</a> (CC0), Earth by <a href="https://images.nasa.gov/details/art002e023506">NASA / Artemis II</a>.</p>
+</div>
 </footer>
-</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+// Clips play only while they're on screen; with reduced motion they wait for the play button.
+const seen = new IntersectionObserver(entries => {
+  for (const {target, isIntersecting} of entries) {
+    target.dataset.seen = isIntersecting ? '1' : '';
+    if (isIntersecting) target.play().catch(() => {}); else target.pause();
+  }
+}, {threshold: 0.25});
+for (const video of document.querySelectorAll('video[data-auto]')) {
+  if (still) video.controls = true; else seen.observe(video);
+}
+
+function choose(group, pick) {
+  $(group).addEventListener('click', event => {
+    const button = event.target.closest('button');
+    if (!button) return;
+    for (const other of $(group).querySelectorAll('button'))
+      other.setAttribute('aria-pressed', String(other === button));
+    pick(button.dataset.id, button);
+  });
+}
+
+const layout = ': the Up next widget on the left, folders and Andromeda Settings on the right, the top bar and the taskbar';
+choose('times', id => {
+  $('hero').src = `media/desktop-${id}.webp`;
+  $('hero').alt = `The default Andromeda desktop ${id === 'night' ? 'at night' : `in the ${id}`}${layout}`;
+});
+choose('walls', (id, button) => {
+  $('wall').src = `media/${id}.webp`;
+  $('wall').alt = `Quick Settings and the Up next widget tinted ${button.dataset.tint} to match the ${button.textContent.trim()} wallpaper`;
+});
+
+const labels = {
+  glint: 'Glint demo: pressing Super and G, dragging across the Up next widget, then typing a question about it',
+  dropin: 'Drop-in demo: typing a packing list and inserting a sun emoji by searching for it',
+  clipboard: 'Clipboard history demo: opening recent copies and pasting a hotel name and a booking reference',
+  stash: 'Stash demo: a photo of Earth arrives as a download, Stash opens from the top bar and the photo is dragged into Files',
+};
+$('tool').setAttribute('aria-label', labels.glint);
+choose('toollist', id => {
+  const video = $('tool');
+  video.poster = `media/${id}.webp`;
+  video.src = `media/${id}.mp4`;
+  video.setAttribute('aria-label', labels[id]);
+  if (!still) video.play().catch(() => {});
+});
+
+$('copy').addEventListener('click', async () => {
+  try {
+    await navigator.clipboard.writeText($('cmd').textContent);
+    $('copy').textContent = 'Copied';
+  } catch {
+    getSelection().selectAllChildren($('cmd'));
+    $('copy').textContent = 'Press Ctrl+C';
+  }
+  setTimeout(() => { $('copy').textContent = 'Copy'; }, 2000);
+});
+</script>
 </body>
 </html>
