@@ -7,7 +7,7 @@ die() {
 }
 
 usage() {
-    die 'Usage: tools/release-stable.sh [--dry-run] [--yes] [--quiet [--add-items]] [--version-name <name>] "<version-name>: <summary>"'
+    die 'Usage: tools/release-stable.sh [--dry-run] [--yes] [--quiet [--add-items] [--rename-from <name>]] [--version-name <name>] "<version-name>: <summary>"'
 }
 
 dry_run=false
@@ -15,12 +15,18 @@ yes=false
 version_name=
 quiet=false
 add_items=false
+public_rename_from=
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --dry-run) dry_run=true ;;
         --yes) yes=true ;;
         --quiet) quiet=true ;;
         --add-items) add_items=true ;;
+        --rename-from)
+            [[ $# -ge 2 && $2 =~ ^[A-Za-z0-9][A-Za-z0-9\ .+-]*$ ]] ||
+                die 'A public --rename-from uses only letters, digits, spaces and . + -'
+            public_rename_from=$2
+            shift ;;
         --version-name)
             [[ $# -ge 2 && -n $2 && $2 != nightly-* ]] || die 'A public --version-name must not start with nightly-.'
             [[ $2 =~ ^[A-Za-z0-9][A-Za-z0-9\ .+-]*$ ]] || die 'A public --version-name uses only letters, digits, spaces and . + -'
@@ -36,6 +42,7 @@ done
 ! $quiet || [[ -n $version_name ]] || die 'A --quiet release needs the current --version-name.'
 # --add-items puts Dev's newest What's New items at the top of public's newest entry (spec 122 Rev 9).
 ! $add_items || $quiet || die '--add-items only goes with --quiet.'
+[[ -z $public_rename_from ]] || $quiet || die '--rename-from only goes with --quiet.'
 message=$1
 
 export GIT_TERMINAL_PROMPT=0
@@ -76,6 +83,20 @@ done < <(git config --null --get-regexp '^url\..*\.pushinsteadof$')
 ref=refs/heads/stable
 git -c http.followRedirects=false fetch --no-tags --no-recurse-submodules "$public" "$ref"
 parent=$(git rev-parse --verify 'FETCH_HEAD^{commit}')
+
+check_quiet_name() {
+    local current
+    current=$(git cat-file -p "$parent:metadata.json" | python3 -c 'import json, sys; print(json.load(sys.stdin).get("version-name", ""))') ||
+        die 'The public metadata.json does not parse.'
+    [[ $current == "${public_rename_from:-$version_name}" ]] && return
+    if [[ -n $public_rename_from ]]; then
+        die "Public stable's current version-name is \"$current\". Pass --rename-from \"$current\"."
+    fi
+    die "A --quiet release keeps the public name $current; pass --version-name \"$current\"."
+}
+
+# Check a quiet rename before looking for the old name in the public catalog (spec 122 Rev 10).
+[[ -z $public_rename_from ]] || check_quiet_name
 tree=$(git rev-parse --verify "$head^{tree}")
 # A public release gets its own version-name (spec 122: never nightly-, which marks Dev builds in Quick Settings).
 # Rename it in metadata.json and on the matching What's New entry; Dev keeps the nightly name.
@@ -92,11 +113,11 @@ fi
 for path in metadata.json lib/whatsNew.js; do
     git cat-file -e "$head:$path" 2>/dev/null || continue
     [[ -n $version_name || $path == lib/whatsNew.js ]] || continue
-    # --quiet keeps public stable's own What's New (no new items, no relabeled entries), trimmed to PUBLIC_RELEASES.
+    # --quiet starts with public stable's own What's New, trimmed to PUBLIC_RELEASES below.
     source=$head rename_from=$dev_name rename_to=$version_name
     if $quiet && [[ $path == lib/whatsNew.js ]]; then
         git cat-file -e "$parent:$path" 2>/dev/null || die "Public stable has no $path to keep."
-        source=$parent rename_from= rename_to=
+        source=$parent rename_from=$public_rename_from rename_to=${public_rename_from:+$version_name}
     fi
     dev_catalog=
     if $add_items && [[ $path == lib/whatsNew.js ]]; then
@@ -149,10 +170,8 @@ tree=$(GIT_INDEX_FILE=$index git write-tree)
 if [[ -n $version_name ]]; then
     printf 'Public version-name: %s (Dev: %s)\n' "$version_name" "$dev_name"
 fi
-if $quiet; then
-    current=$(git cat-file -p "$parent:metadata.json" | python3 -c 'import json, sys; print(json.load(sys.stdin).get("version-name", ""))') ||
-        die 'The public metadata.json does not parse.'
-    [[ $current == "$version_name" ]] || die "A --quiet release keeps the public name $current; pass --version-name \"$current\"."
+if $quiet && [[ -z $public_rename_from ]]; then
+    check_quiet_name
 fi
 # Never publish a nightly- name: it would show the Dev build label in Quick Settings (spec 122 Rev 7).
 if git cat-file -e "$tree:metadata.json" 2>/dev/null; then

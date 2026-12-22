@@ -19,6 +19,8 @@ import {weatherGicon} from '../lib/weather.js';
 import {Wikipedia} from '../lib/wikipedia.js';
 import {decodeImage} from '../lib/widgets/imageData.js';
 import {weatherClient, weatherCondition} from '../lib/widgets/weather.js';
+import {DrawerAnswerCarousel} from './drawerAnswerCarousel.js';
+import {DrawerDictionaryCard} from './drawerDictionary.js';
 
 const NET_DELAY = 500;
 const WEATHER_TTL = 10 * GLib.TIME_SPAN_MINUTE;
@@ -162,6 +164,7 @@ function copyButton(card, name, text, wire, current) {
             GLib.source_remove(feedback);
         feedback = 0;
     };
+    card._cancelCopyTimeout = clearFeedback;
     card.connect('destroy', clearFeedback);
     const copy = () => {
         if (!current())
@@ -378,10 +381,24 @@ function wikiCard(answer, wire, current, open) {
     const activate = () => open(() =>
         Gio.AppInfo.launch_default_for_uri(url, global.create_app_launch_context(0, -1)));
     actions.add_child(openButton(card, 'Open in Wikipedia', wire, activate));
+    card.get_action('StButton click gesture').connect('should-handle-sequence', (_gesture, event) => {
+        const target = global.stage.get_event_actor(event);
+        return !target || !actions.contains(target);
+    });
     wire(card, activate, false);
     content.add_child(actions);
     content.add_child(cardLabel('Wikipedia · CC BY-SA 4.0', 'footer'));
     stableTree(content);
+    return card;
+}
+
+function wikiStatus(text, wire) {
+    const content = box('andromeda-drawer-result-content');
+    content.add_child(iconCircle(label('W', 'answer-wikipedia-mark')));
+    content.add_child(label(text, 'answer-button-label', {x_expand: true, y_align: Clutter.ActorAlign.CENTER}));
+    const card = new AnswerCard('wikipedia', text, stableTree(content), true);
+    card.accessible_role = Atk.Role.PANEL;
+    wire(card, () => {}, false);
     return card;
 }
 
@@ -439,7 +456,7 @@ export class DrawerAnswers {
     }
 
     search(text) {
-        const query = this._query = {text, sources: new Set(), time: null, weather: null, wiki: null};
+        const query = this._query = {text, sources: new Set(), time: null, weather: null, wiki: null, carousel: null};
         const now = GLib.DateTime.new_now_local();
         const client = this._ownWeather();
         const country = client?.hasLocation ? client.info.get_location()?.get_country() : null;
@@ -611,38 +628,87 @@ export class DrawerAnswers {
             this._changed();
     }
 
-    async _fetchWiki(query) {
-        const wiki = query.wiki;
-        if (!wiki.ready || !wiki.allowed || query.wikiCancel)
+    async _fetchWiki(query, wiki = query.wiki) {
+        if (!wiki.ready || !wiki.allowed || wiki.cancel)
             return;
-        const cancellable = query.wikiCancel = new Gio.Cancellable();
+        const cancellable = wiki.cancel = new Gio.Cancellable();
+        const current = () => this._query === query && !cancellable.is_cancelled();
         try {
-            const answer = await this._wikipedia.search(wiki.question.topic, cancellable);
-            if (this._query !== query || !answer)
+            let answer = null;
+            try {
+                answer = await this._wikipedia.search(wiki.question.topic, cancellable);
+            } catch {
+                // Wikipedia errors may contain the query URI.
+            }
+            if (!current())
                 return;
             wiki.answer = answer;
+            if (wiki.status)
+                wiki.status = answer ? 'article' : 'failure';
+            if (!answer && !wiki.status)
+                return;
             this._changed();
-            if (!answer.thumbnail)
+            if (!answer?.thumbnail)
                 return;
             const bytes = await this._wikipedia.thumbnail(answer.thumbnail, cancellable);
-            if (this._query !== query || !bytes)
+            if (!current() || !bytes)
                 return;
             const scale = Math.max(St.ThemeContext.get_for_stage(global.stage).scale_factor, this._monitorScale());
             // The fit is square: twice the width keeps a tall portrait at least as wide as it's drawn.
             const image = await decodeImage(bytes, 2 * PHOTO_WIDTH * scale, cancellable, {mode: 'shrink'});
-            if (this._query === query) {
+            if (current()) {
                 wiki.image = image;
                 this._changed();
             }
         } catch {
             // Keep a text answer if the image could not be loaded or decoded.
+        } finally {
+            if (wiki.status)
+                wiki.cancel = null;
         }
     }
 
-    card(reuse, wire, dictionary, activate) {
+    _definitionCarousel(query, definition, reuse, wire, canCopy, open, changed) {
+        const row = reuse('dictionary', definition, () => {
+            const wiki = {question: {topic: definition.word}, ready: true, allowed: true,
+                status: 'idle', answer: null, image: null, cancel: null};
+            const card = new DrawerDictionaryCard(definition, wire, canCopy);
+            const pending = wikiStatus('Looking on Wikipedia…', wire);
+            const mark = label('W', 'answer-wikipedia-mark', {accessible_role: Atk.Role.REDUNDANT_OBJECT});
+            const row = new DrawerAnswerCarousel(card, pending, mark, wire, index => {
+                if (index !== 1 || this._query !== query || !['idle', 'failure'].includes(wiki.status))
+                    return;
+                wiki.status = 'loading';
+                this._fetchWiki(query, wiki);
+            }, changed);
+            query.carousel = {row, wiki, card: pending, status: 'idle'};
+            row.connect('destroy', () => {
+                wiki.cancel?.cancel();
+                if (query.carousel?.row === row)
+                    query.carousel = null;
+            });
+            return row;
+        }, query);
+        const carousel = query.carousel;
+        const {wiki} = carousel;
+        if (wiki.status !== carousel.status) {
+            const previous = carousel.status;
+            const status = carousel.status = wiki.status;
+            if (status !== 'loading' || previous !== 'idle') {
+                carousel.card = wiki.answer ? wikiCard(wiki.answer, wire, canCopy, open)
+                    : wikiStatus(status === 'failure' ? "Couldn't get an article from Wikipedia" : 'Looking on Wikipedia…', wire);
+                row.setWikipediaCard(carousel.card, status === 'loading');
+            }
+        }
+        if (wiki.image)
+            carousel.card._setPhoto(wiki.image);
+        return row;
+    }
+
+    card(reuse, wire, definition, canCopy, activate, carouselChanged) {
         const query = this._query;
         if (!query)
-            return dictionary();
+            return definition ? reuse('dictionary', definition, () => new DrawerDictionaryCard(definition, wire, canCopy)) : null;
         const current = () => query === this._query;
         const open = action => {
             if (current())
@@ -654,9 +720,11 @@ export class DrawerAnswers {
             const app = this._weatherApp();
             return reuse('weather', query.weather, () => weatherCard(query.weather, app, wire, open), app);
         }
-        const definition = dictionary();
-        if (definition)
-            return definition;
+        if (definition) {
+            if (this._settings.get_boolean('drawer-wikipedia') && titleVariants(definition.word).length)
+                return this._definitionCarousel(query, definition, reuse, wire, canCopy, open, carouselChanged);
+            return reuse('dictionary', query.text, () => new DrawerDictionaryCard(definition, wire, canCopy));
+        }
         const wiki = query.wiki;
         if (wiki?.answer) {
             const card = reuse('wikipedia', wiki.answer, () => wikiCard(wiki.answer, wire, current, open), query);
@@ -690,7 +758,9 @@ export class DrawerAnswers {
             GLib.source_remove(source);
         query.sources.clear();
         query.stopWeather?.();
-        query.wikiCancel?.cancel();
+        query.wiki?.cancel?.cancel();
+        query.carousel?.wiki.cancel?.cancel();
+        query.carousel?.row.stop();
     }
 
     destroy() {

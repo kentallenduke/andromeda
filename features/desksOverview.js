@@ -3098,7 +3098,7 @@ export class DesksOverview {
             return;
         const tiling = this._extension._features.get('window-tiling');
         const window = preview.metaWindow;
-        if (!tiling || !window.located_on_workspace(global.workspace_manager.get_active_workspace()))
+        if (!tiling || tiling._skipTiling?.(window) || !window.located_on_workspace(global.workspace_manager.get_active_workspace()))
             return;
 
         const {drag} = data;
@@ -3205,8 +3205,9 @@ export class DesksOverview {
             !window.located_on_workspace(workspace))
             return null;
         const windows = global.display.list_all_windows().filter(other => other.located_on_workspace(workspace));
+        const skipTiling = tiling._skipTiling?.bind(tiling) ?? isHiddenPlayerWindow;
         const candidates = snapAssistCandidates(windows, window, [], other => other.get_monitor() === monitor &&
-            !other.skip_taskbar && !!other.get_compositor_private(), isHiddenPlayerWindow);
+            !other.skip_taskbar && !!other.get_compositor_private(), skipTiling);
         if (!candidates.length)
             return null;
         const stack = global.display.sort_windows_by_stacking(windows.filter(other =>
@@ -3215,7 +3216,7 @@ export class DesksOverview {
                 target: other.get_monitor() === monitor ? tiling.getTile(other) : null}));
         const region = halfSessionRegion(side, visibleTiles(stack),
             target => tiling.snapGeometry(window, target, monitor, split), tiling.dividerGap);
-        return region ? {window, side, monitor, workspace, split, rect: region.rect, clone: null, chrome: new Map()} : null;
+        return region ? {window, side, monitor, workspace, split, skipTiling, rect: region.rect, clone: null, chrome: new Map()} : null;
     }
 
     // Until our own show(), the desktop still owns gestures and another

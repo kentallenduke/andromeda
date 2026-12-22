@@ -126,7 +126,8 @@ The launcher workspace on desktop is a single grid over the wallpaper, under win
   radius 28, date line under it 14 px; updates on the minute with `GnomeDesktop.WallClock`).
   Spec 32 adds the rest and the picker.
 - Click on a widget selects it: a 2 px white rounded frame around its cells with four round
-  handles (8 dp, white, on the mid-points of each edge), as the video at 1:06. Dragging a
+  handles at the mid-points of each edge, as the video at 1:06. The current handles use 16 dp dots
+  on 24 dp targets ([spec 32 Rev 50](32-widgets.md#rev-50-2026-12-22-bigger-resize-handles)). Dragging a
   handle resizes in whole cells within `minSpans`..`maxSpans` (keep the aspect if
   `keepAspect`); dragging the body moves it. Click elsewhere or Escape deselects.
 - Widget item menu: **Remove**, and **Resize** (selects it).

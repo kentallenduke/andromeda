@@ -1166,10 +1166,13 @@ try {
     const desktopLayout = appearanceGroups.find(group => group.title === 'Desktop layout');
     const appDrawerGroup = appearanceGroups.find(group => group.title === 'App drawer');
     assert(desktopLayout.children.map(row => row.title).join('|') ===
-        'Layout picker|Window suggestions|Resize placeholder|Round window corners|Show tips while I work' &&
+        'Layout picker|Window suggestions|Picture-in-Picture|Resize placeholder|Round window corners|Show tips while I work' &&
         appDrawerGroup.children.map(row => row.title).join('|') ===
         'Web search engine|Search results|Show recent apps',
     'Desktop layout and App drawer hold the expected rows in order');
+    assert(desktopLayout.children[2].boundKey === 'picture-in-picture-enabled' &&
+        schema.get_key('picture-in-picture-enabled').get_default_value().deep_unpack() === true,
+    'Picture-in-Picture starts on');
     assert(appDrawerGroup.children[1].children.map(row => row.title).join('|') ===
         'Translate in search|Translation voices|Calculator in search|Time zones in search|Weather in search|Dictionary in search|' +
         'Wikipedia in search|Open windows in search|Commands in search|Desks in search|Keyboard shortcuts in search|' +

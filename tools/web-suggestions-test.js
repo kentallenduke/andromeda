@@ -376,7 +376,7 @@ const [DrawerDictionary, DrawerDictionaryCard] = new Function('Clutter', 'Gio', 
     drawerClutter, Gio, GLib, {registerClass: klass => klass}, pango, {...drawerSt, Button: DictionaryButton,
         ClipboardType: {CLIPBOARD: 1}, Clipboard: {get_default: () => ({set_text: (_type, text) => copies.push(text)})}},
     actor => actor, Dictionary, parseDictionaryQuery);
-const [AppDrawerFeature, addResultStops] = new Function('isUserSession', 'Gio', 'GLib', 'St', 'Clutter', 'Atk', 'label', 'ResultTextLayout', 'global',
+const [AppDrawerFeature, addResultStops] = new Function('DrawerAnswerCarousel', 'isUserSession', 'Gio', 'GLib', 'St', 'Clutter', 'Atk', 'label', 'ResultTextLayout', 'global',
     'SEARCH_DELAY', 'SEARCH_ENGINES', 'SETTINGS_ID', 'FILES_ID', 'GioUnix', 'settingsSearchItems', 'parseRequirements',
     'requirementsMet', 'hasNautilusPythonAsync', 'runningBuildLabel',
     'appIcon', 'settingsIcon', 'PopupMenu', 'stableTree',
@@ -389,7 +389,7 @@ const [AppDrawerFeature, addResultStops] = new Function('isUserSession', 'Gio', 
     source.match(/^export (function compareApps[\s\S]*?^})/m)[1] + '\n' +
     resultHelpers + source.slice(source.indexOf('export class AppDrawerFeature')).replace('export class', 'class') +
     '\nreturn [AppDrawerFeature, addResultStops];')(
-    isUserSession, {Cancellable: Gio.Cancellable, Settings: ForeignSettings, File: Gio.File, FileIcon: Gio.FileIcon,
+    class DrawerAnswerCarousel {}, isUserSession, {Cancellable: Gio.Cancellable, Settings: ForeignSettings, File: Gio.File, FileIcon: Gio.FileIcon,
         AppInfo: {async get_default_for_uri_scheme_async(scheme, cancellable) {
             assert(scheme === 'https' && cancellable instanceof Gio.Cancellable, 'browser prewarm uses cancellable I/O');
             return defaultBrowser;
@@ -452,7 +452,8 @@ Object.assign(drawer, {
     _pressedResultButtons: new Set(), _parkedRows: new DrawerRowPool(), _parkedSections: new Map(),
     _results: new Actor(), _content: new Actor(), _webSuggestions: [], _searching: false,
     _dictionary: {cancel() {}, trim() {}, resultFor: () => null},
-    _answers: {cancel() {}, search() {}, card: (_reuse, _wire, dictionary) => dictionary()},
+    _answers: {cancel() {}, search() {}, card: (reuse, wire, definition, canCopy) => definition
+        ? reuse('dictionary', definition, () => new DrawerDictionaryCard(definition, wire, canCopy)) : null},
     _tileIndex: [], _panelKeywords: new Map(), _themeContext: {scale_factor: 1},
     _searchDataCancellable: new Gio.Cancellable(), _rowWarmup: {queue() {}, cancel() {}},
     _entry: new Actor(), _previous: new Map(), _panel: new Actor(), _actor: new Actor(), _clearIcon: {}, _micIcon: {},

@@ -1149,3 +1149,11 @@ as a quiet update that keeps the name "Public Beta 1" and puts this release's Wh
 "Public Beta 1" entry, as in Rev 79: `tools/release-stable.sh --quiet --add-items --version-name "Public Beta 1"`. **In:** 152 repeat
 (the attention hops play again 4 s after each run until the window is focused; always-shown bar only). Dev's What's New drops
 nightly-12202026-3 (cap 10). Checked with unit tests, lint and targeted probes (`taskbarAttention` at scale 1, 1.667 and 2); no full sweep.
+
+## *Rev 82* nightly-12222026-3, version 72 (2026-12-22)
+Dev: `"version": 72` (and `Release: 72` in `packaging/andromeda.spec`), `"version-name": "nightly-12222026-3"`. Public: the same tree
+as a quiet update that renames "Public Beta 1" to "Public Beta" (spec 122 Rev 10) and puts this release's What's New items at the top of that
+entry: `tools/release-stable.sh --quiet --add-items --rename-from "Public Beta 1" --version-name "Public Beta"`. **In:** 160 (Picture-in-Picture),
+140 Rev 15 and 16 (Agents: open worktrees, grouped runs), 159 Rev 1 (definition to Wikipedia swipe), 152 Rev 3 and 4 (glow, higher bounce), 32 Rev 50 to 53
+(bigger widget handles, a CRITICAL when removing a widget), 58 Rev 26 to 28 (sign-in and sign-out sounds), 55 (overflow menu colors), 122 Rev 10.
+Dev's What's New drops nightly-12202026-4 (cap 10). Checked with unit tests, lint, the stock API check and targeted probes; no full sweep.

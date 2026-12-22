@@ -39,7 +39,7 @@ const KEPT = [
     'battery-charge-once',
     // User data.
     'desks-saved-count', 'desks-saved-dynamic', 'desktop-recent-wallpapers', 'drawer-layout', 'drawer-layout-custom',
-    'drawer-renames-applied',
+    'drawer-renames-applied', 'picture-in-picture-placement',
     'drawer-recent-apps', 'files-pinned-folders', 'qs-tiles', 'tote-dismissed', 'tote-pinned', 'tote-recent',
     // Quick Settings values chosen in their menus, and a running focus session.
     'focus-dnd', 'focus-dnd-owned', 'focus-duration', 'focus-end-time', 'focus-long-break', 'focus-phase',

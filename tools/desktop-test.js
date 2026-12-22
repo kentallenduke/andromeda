@@ -9605,12 +9605,12 @@ try {
             `${cols}x${rows}/${themeScale}: card and ring corners are concentric`);
             for (const handle of actor._handles) {
                 const b = rect(handle), cx = b.x + b.width / 2, cy = b.y + b.height / 2;
-                assert(close(b.width, 8 * themeScale) && close(b.height, 8 * themeScale) &&
+                assert(close(b.width, 24 * themeScale) && close(b.height, 24 * themeScale) &&
                     close(cx, handle._edge === 'left' ? expected.ring.x : handle._edge === 'right'
                         ? expected.ring.x + expected.ring.width : w / 2) &&
                     close(cy, handle._edge === 'top' ? expected.ring.y : handle._edge === 'bottom'
                         ? expected.ring.y + expected.ring.height : h / 2),
-                `${handle._edge}: handle stays centered on the ring edge`);
+                `${handle._edge}: 24 dp handle stays centered on the ring edge`);
             }
         }
         feature.disable();
@@ -9808,8 +9808,7 @@ try {
     assert(pinned.destroyed && !feature._pinnedLayer && !pinnedChrome.size, 'disable disposes the hidden layer without touching disposed children');
 }
 
-// Rev 27 (7), Rev 28: selected and detached frames own a border-only light
-// halo, without changing the dark ring/dot geometry or hit targets.
+// Rev 27 (7), Rev 28: selected and detached frames own a border-only light halo.
 {
     const {feature, actor} = fixture(true);
     actor.setSelected(true);
@@ -9825,13 +9824,14 @@ try {
         'Rev 27: frame inset keeps its unblurred halo outside the card surface');
         for (const handle of actor._handles) {
             const b = handle.allocation;
-            assert(handle.reactive && Math.abs(b.get_width() - 8 * themeScale) < 1e-6 && Math.abs(b.get_height() - 8 * themeScale) < 1e-6,
-                'Rev 27: halo preserves the resize dots and their hit targets at every scale');
+            assert(handle.reactive && Math.abs(b.get_width() - 24 * themeScale) < 1e-6 && Math.abs(b.get_height() - 24 * themeScale) < 1e-6,
+                'Rev 27: the frame halo leaves the 24 dp resize targets reactive at every scale');
         }
         feature.beginResize(actor, actor._handles[1], 'right', [200, 100]);
         assert(actor._frame.get_parent() !== actor && actor._frame._ring.style_class === 'andromeda-desktop-widget-frame' &&
             actor._frame._halo.get_parent() === actor._frame &&
-            actor._handles.every(handle => handle.style_class.includes('andromeda-desktop-resize-handle')),
+            actor._handles.every(handle => handle.style_class.includes('andromeda-desktop-resize-handle') &&
+                handle.get_first_child().style_class === 'andromeda-desktop-resize-dot'),
         'Rev 28: detached frames retain the halo and classes used by the global light dynamic rules');
         feature.endResize(true);
     }

@@ -11,7 +11,7 @@ const read = file => fs.readFileSync(path.join(root, file), 'utf8');
 const stepNames = `
 startupModules liveGreeterProbe swipeStuck sliderIconMotion osdMotion hotCorners largeText
 previewHoverStable qsPowerMenuWidth powerExtras qsLabelMarquee largeTextSurfaces widgetLargeText mediaScroll
-widgetLimit desktopClearFade qsNightLightLayout qsEdit updateChip updateNotice updateNoticeCommit
+widgetHandles widgetRemoval widgetLimit desktopClearFade qsNightLightLayout qsEdit updateChip updateNotice updateNoticeCommit
 updatePreferences uninstallProgress wifiDialog endSession sessionExit sessionExitLocked sessionRestore
 soundToggles soundTheme readyNotifications driveHealth peripheralBattery notifications emptyNotifications
 notificationCopyCode notificationCards notificationBanners notificationRetention bannerReplay
@@ -25,7 +25,7 @@ appWindowShape fullscreenSlideEnds tote toteShelf toteDownloads totePartial tote
 desktopIcons desktopLaunchMotion untrustedLauncher desktopGroupDrag desktopAppDrop widgets focus darkTheme
 timeOfDayWallpaper powerSaver systemWidgets widgetSdk overviewStateRace perfRound6Small perfRound7Small
 taskbar taskbarDragStill taskbarDragSlide taskbarPressSquish taskbarEdgeTargets windowCorners
-windowCornersLook taskbarDots taskbarShortcutNumbers taskbarIconMotion compactMode phoneLink phoneSilent
+windowCornersLook pictureInPicture taskbarDots taskbarShortcutNumbers taskbarIconMotion compactMode phoneLink phoneSilent
 phone-notif-section quickSwitch drawerDictionary drawerWindows drawerSearchReuse appDrawer drawerMemory
 styleWarmup drawerSortByName drawerRecentRow drawerDeskSwitch drawerBlocksAppGrid stockAppGrid
 drawerAlwaysOn drawerDragReorder drawerFolder iconHoverGrow drawerWheelScroll drawerFilletsUndimmed

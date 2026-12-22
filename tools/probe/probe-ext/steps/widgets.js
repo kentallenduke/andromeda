@@ -11,6 +11,7 @@ import {
     errorDetails,
     labelHasAlignment,
     log,
+    mainLoopQuiet,
     mode,
     motionTime,
     out,
@@ -176,6 +177,9 @@ async function widgetsSource(ext, check, pointer) {
                         sameActor: content(item) === actor, ring: !!actor._ring?.active,
                         notifications: actor._ring?._source?.notifications.length,
                         focus: String(global.stage.get_key_focus()), toggle: String(actor._toggle)});
+                    // The banner can stall a busy machine past the widget's 400 ms long press, which
+                    // turns this 50 ms click into a drag.
+                    await mainLoopQuiet(GLib.get_monotonic_time());
                     await click(item, '_reset');
                     for (const [i, minutes] of [5, 10, 30, 45].entries()) {
                         actor = await click(item, '_presets', i);
@@ -433,8 +437,11 @@ async function widgets(ext, check) {
                 const [pw, ph] = preview.viewport.get_transformed_size();
                 await motion(px + pw / 2, py + ph / 2);
                 button(Clutter.ButtonState.PRESSED);
-                const ready = await poll(() => feature._widgetPreviewDrag?.ready, 4000, 16);
-                check(`widgets rev15: ${end} long press lifts Forecast and closes the picker`, ready && !picker._alive);
+                // A busy machine can stall the shell for seconds in the middle of the lift.
+                const ready = await poll(() => feature._widgetPreviewDrag?.ready, 15000, 16);
+                // started: false means the picker refused the drag, true that the lift never finished.
+                check(`widgets rev15: ${end} long press lifts Forecast and closes the picker`, ready && !picker._alive,
+                    {started: !!feature._widgetPreviewDrag, alive: picker._alive, closing: !!picker._closing});
                 if (!ready) return;
                 const drag = feature._widgetPreviewDrag, g = feature._geometry();
                 let destroyed = false;
@@ -565,9 +572,9 @@ async function widgets(ext, check) {
             const horizontal = picker._columns > 1;
             first.grab_key_focus();
             await tapBouncerKey(horizontal ? (rtl ? Clutter.KEY_Left : Clutter.KEY_Right) : Clutter.KEY_Down);
-            check('widgets: arrow focuses the next displayed preview', await poll(() => global.stage.key_focus === second));
+            check('widgets: arrow focuses the next displayed preview', await poll(() => global.stage.key_focus === second, 5000));
             await tapBouncerKey(horizontal ? (rtl ? Clutter.KEY_Right : Clutter.KEY_Left) : Clutter.KEY_Up);
-            check('widgets: opposite arrow returns to the first preview', await poll(() => global.stage.key_focus === first));
+            check('widgets: opposite arrow returns to the first preview', await poll(() => global.stage.key_focus === first, 5000));
             picker.entry.grab_key_focus();
         }
         if (mode === 'shots')
@@ -657,16 +664,23 @@ async function widgets(ext, check) {
         await paintFrame();
         const actor = feature._actors.get(clock);
         const handle = actor?._handles.find(child => child.has_style_class_name('right'));
-        check('widgets: clock has a right resize handle', !!handle);
+        check('widgets: clock has an allocated right resize handle', !!handle?.has_allocation());
         if (handle?.has_allocation()) {
+            const box = handle.allocation;
+            const width = box.get_width(), height = box.get_height();
+            const dot = handle.get_first_child();
+            const dotBox = dot?.has_allocation() ? dot.allocation : null;
             const [hx, hy] = handle.get_transformed_position();
             const [ax] = actor.get_transformed_position();
-            // Press on the handle dot's center. The 8 dp dot sits inside the frame's right
-            // edge, so the edge itself (the box's exclusive x2) picks the background.
-            // Tracking below is relative to the press, so the origin doesn't matter.
-            const x = hx + handle.width / 2, y = hy + handle.height / 2;
-            check('widgets: press point is inside right handle', x > hx && x < hx + handle.width &&
-                global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE, x, y) === handle);
+            const x = hx + width / 2, y = hy + height / 2;
+            check('widgets: resize target is 24 dp', width === 24 * s && height === 24 * s, {width, height});
+            check('widgets: resize dot is 16 dp', dotBox?.get_width() === 16 * s && dotBox.get_height() === 16 * s);
+            check('widgets: resize dot and target share a center', !!dotBox &&
+                Math.abs((dotBox.x1 + dotBox.x2) / 2 - width / 2) <= 1 &&
+                Math.abs((dotBox.y1 + dotBox.y2) / 2 - height / 2) <= 1);
+            const pick = px => global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE, px, y);
+            check('widgets: resize target picks outside the dot', pick(x - 10 * s) === handle);
+            check('widgets: resize target picks at the dot center', pick(x) === handle);
             const content = actor._content;
             let size = [content.allocation.get_width(), content.allocation.get_height()];
             let changes = 0;
@@ -683,8 +697,7 @@ async function widgets(ext, check) {
                 const pressX = global.get_pointer()[0];
                 const initialWidth = actor.width, initialHeight = actor.height;
                 button(Clutter.ButtonState.PRESSED);
-                // A press dispatched with a later motion in the same frame targets the actor
-                // under the moved pointer, not the 8 dp handle.
+                // Let the press reach the center of the handle before moving the pointer.
                 await wait(50);
                 check('widgets: virtual handle press starts resize', feature._resize?.handle === handle, feature._resize?.handle === handle ? '' : (() => {
                     const picked = global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE, x, y);

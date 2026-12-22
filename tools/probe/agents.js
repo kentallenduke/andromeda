@@ -102,6 +102,13 @@ export async function agentsProbe(ext, check, {paintFrame, poll, shot, spawnTask
         });
         await paintFrame();
     };
+    const click = async (actor, button = Clutter.BUTTON_PRIMARY) => {
+        await movePointer(actor);
+        for (const state of [Clutter.ButtonState.PRESSED, Clutter.ButtonState.RELEASED]) {
+            pointer.notify_button(GLib.get_monotonic_time(), button, state);
+            await paintFrame();
+        }
+    };
     let feature, client, fixture, windowLookup, menu;
     let activation;
     try {
@@ -165,7 +172,7 @@ export async function agentsProbe(ext, check, {paintFrame, poll, shot, spawnTask
             await shot('agents-waiting-icon', feature._panel, 12);
         }
         menu.open();
-        const rowFor = session => [...feature._rows].find(([item]) => item.key === `claude:${session}`)?.[1];
+        const rowFor = (session, agent = 'claude') => [...feature._rows].find(([item]) => item.key === `${agent}:${session}`)?.[1];
         await until('popup opens with the session and its Show action', () => menu.actor.mapped &&
             rowFor('terminal')?.show.mapped);
         check('agents: tab title and desk are displayed', rowFor('terminal').title.text === 'Agents terminal fixture' &&
@@ -199,7 +206,202 @@ export async function agentsProbe(ext, check, {paintFrame, poll, shot, spawnTask
         delete feature._readClaudeStatus;
 
         await focusTab('agents-tab-b');
+        const childFields = {agent: 'agy', parent: pid, cwd: '/tmp/child-project'};
+        await report('child', 'UserPromptSubmit', childFields);
+        await until('a Claude child counts as working', working);
+        menu.open();
+        await until('Claude has one closed group with its Show target', () => rowFor('terminal')?.arrow.mapped);
+        const group = rowFor('terminal');
+        const child = feature._sessions.items.find(session => session.key === 'agy:child');
+        const childRow = group.runRows.get(child);
+        check('agents: the child uses its folder and the group keeps Claude’s window and desk',
+            feature._rows.size === 1 && group.actionable && !group.runClip.visible && !childRow.ring.mapped &&
+            group.status.text === 'Working with Antigravity' && group.place.text.startsWith('Claude Code, ') &&
+            childRow.folder.text === 'child-project' && !feature._locations.has(child) && feature._target(child).window === window);
+        const codexFields = {agent: 'codex', parent: pid, cwd: '/tmp/codex-project'};
+        await report('child-codex', 'UserPromptSubmit', codexFields);
+        await until('two runs share one card and chip count', () => group.status.text === 'Working with 2 agents' &&
+            group.runRows.size === 2 && feature._panel.accessible_name === 'Agents: 1 working');
+        const codex = feature._sessions.items.find(session => session.key === 'codex:child-codex');
+        const codexRow = group.runRows.get(codex);
+        check('agents: runs are listed oldest first', group.runs.get_child_at_index(0) === childRow.actor &&
+            group.runs.get_child_at_index(1) === codexRow.actor);
+        const unknownFields = {agent: 'codex', parent: pid + 1, cwd: '/tmp/no-known-claude'};
+        await report('unknown-parent', 'UserPromptSubmit', unknownFields);
+        await until('an unknown parent still gets a separate card', () =>
+            rowFor('unknown-parent', 'codex')?.title.text === 'no-known-claude' && feature._rows.size === 2);
+        group.actor.grab_key_focus();
+        press(Clutter.KEY_Delete);
+        await paintFrame();
+        check('agents: a group has no dismiss action', rowFor('terminal') === group && !group.dismiss.visible && !group.committed);
+        press(Clutter.KEY_Tab);
+        await until('Tab goes to the arrow', () => global.stage.key_focus === group.arrow);
+        keyboard.notify_keyval(GLib.get_monotonic_time(), Clutter.KEY_Shift_L, Clutter.KeyState.PRESSED);
+        press(Clutter.KEY_Tab);
+        keyboard.notify_keyval(GLib.get_monotonic_time(), Clutter.KEY_Shift_L, Clutter.KeyState.RELEASED);
+        await until('Shift+Tab goes back to the card', () => global.stage.key_focus === group.actor);
+
+        activation = null;
+        const scroll = feature._scroll;
+        const adjustment = scroll.vadjustment;
+        const hasGutter = () => feature._list.has_style_class_name('andromeda-agents-scrolls');
+        const noScrollbar = () => !scroll.vscrollbar_visible && adjustment.upper === adjustment.page_size && !hasGutter();
+        const expanded = () => group.runClip.mapped && group.runClip.has_allocation() && !group.runClip.natural_height_set &&
+            group.arrowIcon.rotation_angle_z === 180;
+        const collapsed = () => !group.runClip.visible && !group.runClip.natural_height_set && group.arrowIcon.rotation_angle_z === 0;
+        const cardWidths = () => feature._list.get_children().map(row => row.allocation.get_width());
+        const bar = scroll.get_children().find(actor => actor instanceof St.ScrollBar && actor.adjustment === adjustment);
+        for (const scheme of ['light', 'dark']) {
+            desktop.set_string('color-scheme', `prefer-${scheme}`);
+            await until(`group ${scheme} theme applied`, () => isLightShell() === (scheme === 'light'));
+            await features.get('dynamic-color')?.whenIdle();
+            await until(`closed ${scheme} group allocated`, () => collapsed() && group.arrow.has_allocation() &&
+                scroll.has_allocation() && noScrollbar() && !getShadeReveal(menu)?.running);
+            const closedHeight = scroll.allocation.get_height();
+            const widths = cardWidths();
+            check(`agents: ${scheme} arrow is 32 px and closed runs do not spin`,
+                Math.abs(group.arrow.width - 32 * theme.scale_factor) <= 1 && !childRow.ring.get_transition('rotation-angle-z'));
+            if (shots) {
+                await paintFrame();
+                await shot(`agents-group-closed-${scheme}`, menu.actor, 60);
+            }
+            let scrollbarChanges = 0;
+            const watcher = {};
+            scroll.connectObject('notify::vscrollbar-visible', () => scrollbarChanges++, watcher);
+            try {
+                await click(group.arrow);
+                await until(`click opens ${scheme} group without activating the terminal`, () =>
+                    expanded() && scroll.has_allocation() && menu.isOpen && !activation);
+                const runsHeight = group.runs.allocation.get_height();
+                check(`agents: ${scheme} two cards grow by the runs' height without narrowing or scrolling`,
+                    runsHeight > 0 && Math.abs(scroll.allocation.get_height() - closedHeight - runsHeight) <= 1 &&
+                    cardWidths().every((width, index) => Math.abs(width - widths[index]) <= 1) && noScrollbar());
+                check(`agents: ${scheme} rows keep their scaled height and show their rings`,
+                    childRow.actor.height >= 42 * theme.scale_factor - 1 && childRow.ring.mapped &&
+                    (!feature._animate() || ext.stateObj.powerSaver.active || !!childRow.ring.get_transition('rotation-angle-z')));
+                if (shots) {
+                    await paintFrame();
+                    await shot(`agents-group-open-${scheme}`, menu.actor, 60);
+                }
+                group.arrow.grab_key_focus();
+                press(Clutter.KEY_space);
+                await until(`Space closes ${scheme} group and stops its rings`, () => collapsed() &&
+                    !codexRow.ring.get_transition('rotation-angle-z') && scroll.has_allocation() &&
+                    Math.abs(scroll.allocation.get_height() - closedHeight) <= 1);
+                check(`agents: ${scheme} group opens and closes without showing the scroll bar`, scrollbarChanges === 0);
+            } finally {
+                scroll.disconnectObject(watcher);
+            }
+        }
+        const menuStyle = menu.box.get_style();
+        const contentHeight = menu.box.get_theme_node().adjust_for_height(menu.box.allocation.get_height());
+        const shortHeight = Math.floor((contentHeight - scroll.allocation.get_height() / 3) / theme.scale_factor);
+        try {
+            menu.box.set_style(`max-height: ${shortHeight}px;`);
+            await until('a short popup reserves a gutter below the six-card cap', () => scroll.vscrollbar_visible &&
+                hasGutter() && bar.has_allocation() && group.actor.has_allocation() &&
+                bar.get_transformed_position()[0] >= group.actor.get_transformed_position()[0] + group.actor.width);
+        } finally {
+            menu.box.set_style(menuStyle);
+        }
+        await until('restoring the popup height removes the scrollbar and gutter', () => scroll.has_allocation() && noScrollbar());
+        const extraCards = Array.from({length: 4}, (_, index) => `group-cap-${index}`);
+        for (const session of extraCards)
+            await report(session, 'UserPromptSubmit', {agent: 'codex'});
+        await until('six closed cards fit without scrolling', () => feature._rows.size === 6 &&
+            scroll.has_allocation() && noScrollbar());
+        const cap = adjustment.page_size;
+        group.arrow.grab_key_focus();
+        press(Clutter.KEY_Return);
+        await until('Enter opens the last group and scrolls its runs into view', () => expanded() &&
+            scroll.vscrollbar_visible && adjustment.upper > cap && Math.abs(adjustment.value + cap - adjustment.upper) <= 1);
+        check('agents: the open group keeps the six-card cap and leaves room for the scrollbar',
+            Math.abs(adjustment.page_size - cap) <= 1 && hasGutter());
+        for (const session of extraCards)
+            await report(session, 'SessionEnd', {agent: 'codex'});
+        await until('the open group fits with two cards again', () => feature._rows.size === 2 &&
+            expanded() && scroll.has_allocation() && noScrollbar());
+        await report('unknown-parent', 'SessionEnd', unknownFields);
+        await report('terminal', 'Stop', {question: true});
+        await until('a question keeps its Show button and takes precedence over the runs', () =>
+            group.status.text === 'Asked you a question' && group.show.mapped && group.arrow.mapped && !group.dismiss.visible);
+        await report('terminal', 'Interrupt');
+        await until('the group works again after the question', () => working() && group.status.text === 'Working with 2 agents');
+        await report('child', 'Stop', {...childFields, question: true});
+        await paintFrame();
+        check('agents: child Stop keeps working without asking or finishing', working() && child.state === 'working');
+        await report('child', 'SessionEnd', childFields);
+        await until('the first run ends while the same group remains open', () => rowFor('terminal') === group &&
+            group.status.text === 'Working with Codex' && group.runRows.size === 1 && group.runRows.get(codex) === codexRow &&
+            group.runClip.mapped);
+        await report('child-codex', 'SessionEnd', codexFields);
+        await until('the last run ends and the arrow returns focus to the card', () => rowFor('terminal') === group &&
+            !group.arrow.visible && collapsed() && !group.runRows.size && global.stage.key_focus === group.actor);
+        await report('child', 'UserPromptSubmit', childFields);
+        await until('a new run restores the remembered open group', () => rowFor('terminal') === group &&
+            group.arrow.mapped && expanded());
+        group.arrow.emit('clicked', 1);
+        menu.close({animate: false});
+        await until('closing during the collapse releases the fixed height', collapsed);
+        menu.open();
+        await until('the popup reopens with the same closed group', () => rowFor('terminal') === group &&
+            group.arrow.mapped && collapsed());
+        group.actor.emit('clicked', 1);
+        await until('the rest of the card opens the parent tab', () => activation?.join(' ') === 'focus-tab-by-uuid agents-tab-a');
+        await report('child', 'SessionEnd', childFields);
+        await until('the child ends without a check', () =>
+            !feature._sessions.items.some(session => session.key === child.key) && !feature._panel.visible);
+        await focusTab('agents-tab-a');
+
+        const interrupted = Gio.Subprocess.new(['sleep', '30'], Gio.SubprocessFlags.NONE);
+        try {
+            const childPid = Number(interrupted.get_identifier());
+            const childStart = processStart(new TextDecoder().decode(GLib.file_get_contents(`/proc/${childPid}/stat`)[1]));
+            const fields = {...childFields, pid: childPid, start: childStart};
+            const present = () => feature._sessions.items.some(session => session.key === 'agy:interrupted');
+            await report('interrupted', 'UserPromptSubmit', fields);
+            await until('the interrupt fixture is working', () => present() && working());
+            await report('interrupted', 'Interrupt', fields);
+            interrupted.force_exit();
+            await paintFrame();
+            check('agents: Interrupt leaves the run working during the grace period', present() && working());
+            await until('a dead run leaves after Interrupt', () => !present() && !feature._panel.visible);
+        } finally {
+            interrupted.force_exit();
+        }
+
+        const worktree = GLib.dir_make_tmp('andromeda-agents-worktree-XXXXXX');
+        try {
+            GLib.file_set_contents(`${worktree}/.git`, 'gitdir: /tmp/agents-worktree-fixture\n');
+            await report('terminal', 'Stop', {worktrees: [worktree]});
+            await paintFrame();
+            check('agents: open worktrees leave the chip hidden', !feature._panel.visible);
+            menu.open();
+            await until('the card shows the open worktree', () => rowFor('terminal')?.status.text === '1 worktree still open');
+            menu.close({animate: false});
+            await until('closing the worktree card leaves no chip', () => !menu.isOpen && !menu.actor.mapped && !feature._panel.visible);
+        } finally {
+            GLib.unlink(`${worktree}/.git`);
+            GLib.rmdir(worktree);
+        }
+        menu.open();
+        await until('reopening the popup after worktree removal shows Finished', () => rowFor('terminal')?.status.text === 'Finished');
+        menu.close({animate: false});
+
+        await report('late-worktree', 'Stop', {worktrees: [worktree]});
+        await until('a late Stop for a removed worktree finishes immediately', () =>
+            feature._sessions.items.some(session => session.key === 'claude:late-worktree' &&
+                session.state === 'finished' && !session.worktrees.length) && feature._chipState === 'finished');
+        await report('late-worktree', 'SessionEnd');
+
+        await report('terminal', 'UserPromptSubmit', {ancestors: [window.get_pid()]});
+        await focusTab('agents-tab-b');
+        await report('child', 'UserPromptSubmit', childFields);
         await report('terminal', 'Stop');
+        await until('Claude Stop keeps the chip working while a run goes on', () => working() &&
+            feature._sessions.items.some(session => session.key === 'claude:terminal' &&
+                session.state === 'finished' && !session.messageUntil));
+        await report('child', 'SessionEnd', childFields);
         await until('finished chip with a message', () => feature._chipState === 'finished' &&
             feature._chipLabel.text === 'Claude finished');
         await until('finished chip keeps its check after the message', () => feature._panel.mapped &&
@@ -215,11 +417,7 @@ export async function agentsProbe(ext, check, {paintFrame, poll, shot, spawnTask
             await until('chip has landed', () => feature._panel.mapped && feature._pill.has_allocation() &&
                 !overflow._arrivalItems.get(feature._panel.container)?.arrival && !feature._pill.get_transition('width'));
             await paintFrame();
-            await movePointer(feature._pill);
-            for (const state of [Clutter.ButtonState.PRESSED, Clutter.ButtonState.RELEASED]) {
-                pointer.notify_button(GLib.get_monotonic_time(), button, state);
-                await paintFrame();
-            }
+            await click(feature._pill, button);
         };
         await clickChip(Clutter.BUTTON_SECONDARY);
         await until('a right click on the check opens the list', () => menu.isOpen && rowFor('terminal'));

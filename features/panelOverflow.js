@@ -337,7 +337,11 @@ export class PanelOverflowFeature {
         for (const item of this._rightBox.get_children())
             this._watchArrivalItem(item);
         this._rightBox.connectObject('child-added', (_box, item) => this._watchArrivalItem(item, true),
-            'child-removed', (_box, item) => this._detachArrivalItem(item), this);
+            'child-removed', (_box, item) => {
+                this._detachArrivalItem(item);
+                if (this._records.has(item))
+                    this._queueSync();
+            }, this);
 
         const settle = () => {
             this._settleArrivals = true;
@@ -794,7 +798,7 @@ export class PanelOverflowFeature {
         const hiddenFocus = focus && items.some(item => item === focus || item.contains(focus));
         for (const [item, record] of this._records) {
             if (!items.includes(item)) {
-                this._restore(record);
+                this._restore(item, record);
                 this._records.delete(item);
             }
         }
@@ -862,6 +866,9 @@ export class PanelOverflowFeature {
                         this._setHidden(this._pendingHidden.filter(child => child !== item));
                 }, this);
         }
+        // Last: the new color can replace an icon's texture actor, which has to be watched by then.
+        if (item instanceof St.Widget)
+            item.add_style_class_name('andromeda-overflow-source');
     }
 
     _restoreNode(actor, values) {
@@ -872,7 +879,9 @@ export class PanelOverflowFeature {
         }
     }
 
-    _restore(record) {
+    _restore(item, record) {
+        if (record.nodes.has(item) && item instanceof St.Widget)
+            item.remove_style_class_name('andromeda-overflow-source');
         for (const [actor, values] of record.nodes)
             this._restoreNode(actor, values);
         record.nodes.clear();
@@ -1012,8 +1021,8 @@ export class PanelOverflowFeature {
             this._rightBox.layout_manager = this._originalLayout;
         Main.panel.statusArea[`${this._extension.uuid}-agent-control`]?.container._andromedaControlPill.setForm('long');
         this._layout = this._originalLayout = null;
-        for (const record of this._records.values())
-            this._restore(record);
+        for (const [item, record] of this._records)
+            this._restore(item, record);
         this._records.clear();
         this._dots.menu.disconnectObject(this);
         this._dots.menu.close({animate: false});

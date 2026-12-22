@@ -735,6 +735,132 @@ export async function widgetLargeText(ext, check, api) {
     });
 }
 
+// Spec 32 Rev 50: 16 dp dots on 24 dp targets at the requested display scale.
+export async function widgetHandles(ext, check, api) {
+    const {widgetDefinition} = await import(`file://${ext.path}/lib/desktopWidgets.js`);
+    const pointer = pointerDevice(), savedPointer = global.get_pointer().slice(0, 2);
+    let pressed = false;
+    const button = state => {
+        pointer.notify_button(GLib.get_monotonic_time(), Clutter.BUTTON_PRIMARY, state);
+        pressed = state === Clutter.ButtonState.PRESSED;
+    };
+    await desktopFixture(ext, check, api, 'widgetHandles', async feature => {
+        try {
+            const item = await addWidget(feature, widgetDefinition('clock-analog'), check, 'widgetHandles', api);
+            feature.select(item);
+            await api.paintFrame();
+            await api.paintFrame();
+            const s = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+            const actor = feature._actors.get(item);
+            const pick = (x, y) => global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE, x, y);
+            const rect = child => [...child.get_transformed_position(), ...child.get_transformed_size()];
+            const near = (a, b) => Math.abs(a - b) <= 1;
+            const [rx, ry, rw, rh] = rect(actor._frame._ring);
+            const centers = {top: [rx + rw / 2, ry], right: [rx + rw, ry + rh / 2],
+                bottom: [rx + rw / 2, ry + rh], left: [rx, ry + rh / 2]};
+            for (const handle of actor._handles) {
+                const [x, y, w, h] = rect(handle), [dx, dy, dw, dh] = rect(handle.get_first_child());
+                const [cx, cy] = centers[handle._edge];
+                check(`widgetHandles: ${handle._edge} target is 24 dp and its dot 16 dp`,
+                    near(w, 24 * s) && near(h, 24 * s) && near(dw, 16 * s) && near(dh, 16 * s), {w, h, dw, dh, s});
+                check(`widgetHandles: ${handle._edge} target and dot are centered on the ring`,
+                    near(x + w / 2, cx) && near(y + h / 2, cy) && near(dx + dw / 2, cx) && near(dy + dh / 2, cy));
+                check(`widgetHandles: ${handle._edge} target picks all around the dot`,
+                    [[0, 0], [10, 0], [-10, 0], [0, 10], [0, -10]].every(([ox, oy]) =>
+                        pick(cx + ox * s, cy + oy * s) === handle));
+            }
+            await api.shot('widget-handles', actor, 40);
+            // Press inside the target but outside the dot, then grow by one column.
+            const {w} = item, [x, y] = centers.right, right = actor._handles.find(handle => handle._edge === 'right');
+            move(pointer, x + 10 * s, y);
+            await api.wait(50);
+            button(Clutter.ButtonState.PRESSED);
+            await api.wait(50);
+            check('widgetHandles: a press beside the dot starts the resize', feature._resize?.handle === right);
+            const {dx} = feature._geometry();
+            for (const part of [0.3, 0.7, 1]) {
+                move(pointer, x + 10 * s + part * dx, y);
+                await api.wait(50);
+            }
+            button(Clutter.ButtonState.RELEASED);
+            await ready(check, 'widgetHandles: the drag makes the widget one column wider', () => item.w === w + 1, api);
+        } finally {
+            if (pressed)
+                button(Clutter.ButtonState.RELEASED);
+            move(pointer, ...savedPointer);
+        }
+    });
+}
+
+// Spec 32 Rev 51: a removed widget must not lay out its disposed children.
+export async function widgetRemoval(ext, check, api) {
+    const pointer = pointerDevice(), savedPointer = global.get_pointer().slice(0, 2);
+    await desktopFixture(ext, check, api, 'widgetRemoval', async feature => {
+        const store = feature._store;
+        const note = store.createNote(false, {title: 'Removal fixture', text: 'Note'});
+        const widget = (kind, config, col, row, w, h) => ({type: 'widget', kind, id: GLib.uuid_string_random(),
+            config, anchor: 'start', col, row, w, h});
+        const drop = () => {
+            store.items = [];
+            feature._changed();
+        };
+        const paths = {
+            'an item that is no longer placed': drop,
+            'an item with changed content': (item, actor) => {
+                actor._contentKey = 'stale';
+                feature._changed();
+            },
+            'a changed item': item => feature._changed(item),
+            'a finished removal': item => {
+                feature._animateItemRemove(item);
+                drop(item);
+            },
+            'a cleared removal': item => {
+                feature._animateItemRemove(item);
+                feature._clearWidgetMotion();
+                drop(item);
+            },
+        };
+        for (const [path, remove] of Object.entries(paths)) {
+            for (const state of ['with focus', 'while its menu opens']) {
+                const name = `widgetRemoval: ${path} ${state}`;
+                const item = widget('note-collection', {}, 2, 0, 4, 3);
+                store.items = [widget('note', {noteId: note.id}, 0, 0, 2, 2),
+                    widget('note', {noteId: note.id, locked: true}, 0, 2, 2, 2), item];
+                feature._changed();
+                await ready(check, `${name}: widgets mapped`, () => store.items.every(value =>
+                    feature._actors.get(value)?.mapped), api);
+                await api.paintFrame();
+                await api.paintFrame();
+                const actor = feature._actors.get(item), row = actor._content._noteRows.get(note.id);
+                const [x, y] = row.get_transformed_position(), [w, h] = row.get_transformed_size();
+                move(pointer, x + w / 2, y + h / 2);
+                await api.wait(80);
+                const offset = api.shellLogOffset();
+                if (state === 'with focus')
+                    actor.grab_key_focus();
+                else
+                    feature.itemMenu(actor, null, actor, null, row);
+                remove(item, actor);
+                await ready(check, `${name} releases its actor`, () => feature._actors.get(item) !== actor &&
+                    !feature._widgetRemovals.size, api);
+                await api.wait(100);
+                // Stock lays out a menu's BoxPointer once more when it opens and goes on one stack.
+                const errors = shellErrorLines(api.readShellLogSince(offset), /CRITICAL|Spurious clutter_actor_allocate/)
+                    .filter(line => !/BoxPointer|this\.bin is undefined/.test(line));
+                check(`${name} logs no error`, !errors.length, errors.slice(0, 2));
+                check(`${name} closes its menu`, await api.poll(() => ![...feature._menus].some(menu => menu.sourceActor === actor), 2000, 20));
+                const focus = global.stage.get_key_focus();
+                check(`${name} leaves focus on the stage`, !focus || focus.get_stage() === global.stage);
+                store.items = [];
+                feature._changed();
+                await api.wait(100);
+            }
+        }
+        move(pointer, ...savedPointer);
+    });
+}
+
 export async function widgetLimit(ext, check, api) {
     const {widgetDefinition} = await import(`file://${ext.path}/lib/desktopWidgets.js`);
     await desktopFixture(ext, check, api, 'widget-limit', async feature => {

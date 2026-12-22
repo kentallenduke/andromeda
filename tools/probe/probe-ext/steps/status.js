@@ -1,4 +1,6 @@
+import Atk from 'gi://Atk';
 import Clutter from 'gi://Clutter';
+import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import St from 'gi://St';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
@@ -79,13 +81,29 @@ async function panelOverflow(ext, check) {
     }
     const panel = Main.panel;
     const direction = panel.get_text_direction();
+    const {isLightShell, wantsLightClass} = await import(`file://${ext.path}/lib/shellStyle.js`);
+    const desktop = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
+    const savedScheme = desktop.get_user_value('color-scheme');
+    const lightBarClass = 'chromeos-status-bar-light';
+    const savedBarInk = panel.has_style_class_name(lightBarClass);
+    const setBarInk = light => {
+        if (light)
+            panel.add_style_class_name(lightBarClass);
+        else
+            panel.remove_style_class_name(lightBarClass);
+    };
+    const ink = actor => actor.get_theme_node().get_foreground_color();
     const fixtures = [];
     const until = async (name, predicate) => check(`panel-overflow: ${name}`, await poll(predicate, 3000, 25));
     try {
         for (let i = 0; i < 2; i++) {
             const button = new PanelMenu.Button(0.5, `Overflow fixture ${i + 1}`);
+            const contents = new St.BoxLayout();
+            contents.add_accessible_state(Atk.StateType.HORIZONTAL);
             // The bar can still have the width of the last step's display scale, so be wider than any scale makes it.
-            button.add_child(new St.Label({text: `Overflow fixture ${i + 1}`, width: 4 * panel.width}));
+            contents.add_child(new St.Label({text: `Overflow fixture ${i + 1}`, width: 4 * panel.width}));
+            contents.add_child(new St.Icon({icon_name: 'preferences-system-symbolic', style_class: 'system-status-icon'}));
+            button.add_child(contents);
             button.menu.addMenuItem(new PopupMenu.PopupMenuItem('Fixture action'));
             fixtures.push(button);
             panel.addToStatusArea(`andromeda-overflow-probe-${i}`, button);
@@ -128,15 +146,51 @@ async function panelOverflow(ext, check) {
             fixtures[0].menu.close({animate: false});
             await until(`${label} focus returns to dots`, () => global.stage.key_focus === feature._dots);
         }
-        fixtures[0].get_first_child().width = 16;
+        const [label, icon] = fixtures[0].get_first_child().get_children();
+        const menu = feature._dots.menu;
+        for (const light of [false, true]) {
+            const scheme = light ? 'light' : 'dark';
+            desktop.set_string('color-scheme', `prefer-${scheme}`);
+            // The first switch to a style builds its palette, which takes seconds on a busy machine.
+            check(`panel-overflow: ${scheme} popup style ready`, await poll(() => isLightShell() === light &&
+                Main.uiGroup.has_style_class_name('andromeda-menus-light') === wantsLightClass(), 12000, 25));
+            menu.open({animate: false});
+            await paintFrame();
+            for (const lightBar of [false, true]) {
+                setBarInk(lightBar);
+                const popupInk = ink(menu.box).to_string();
+                const labelInk = ink(label).to_string();
+                const iconInk = ink(icon).to_string();
+                check(`panel-overflow: ${scheme} popup ink with ${lightBar ? 'black' : 'white'} bar ink`,
+                    menu.actor.mapped && feature._hidden.includes(fixtures[0].container) &&
+                    ink(menu.box).red < 128 === light && labelInk === popupInk && iconInk === popupInk, {popupInk, labelInk, iconInk});
+            }
+            menu.close({animate: false});
+        }
+        label.width = 16;
         fixtures[1].hide();
         panel._rightBox.set_child_below_sibling(fixtures[0].container, panel.statusArea.quickSettings.container);
         await until('shorter items return to the bar', () => !feature._hidden.includes(fixtures[0].container) &&
             fixtures[0].container.opacity === 255 && fixtures[0].reactive);
+        for (const lightBar of [false, true]) {
+            setBarInk(lightBar);
+            const channel = lightBar ? 0 : 255;
+            const colors = [ink(label), ink(icon)];
+            check(`panel-overflow: restored label and icon use ${lightBar ? 'black' : 'white'} bar ink`,
+                !fixtures[0].container.has_style_class_name('andromeda-overflow-source') &&
+                colors.every(({red, green, blue, alpha}) =>
+                    red === channel && green === channel && blue === channel && alpha === 255),
+                colors.map(color => color.to_string()));
+        }
     } finally {
         feature._dots.menu.close({animate: false});
         for (const fixture of fixtures)
             fixture.destroy();
+        if (savedScheme)
+            desktop.set_value('color-scheme', savedScheme);
+        else
+            desktop.reset('color-scheme');
+        setBarInk(savedBarInk);
         panel.set_text_direction(direction);
         panel.queue_relayout();
         await poll(() => !feature._syncLater, 1000, 25);

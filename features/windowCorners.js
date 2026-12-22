@@ -9,8 +9,9 @@ import {MonitorGroup} from 'resource:///org/gnome/shell/ui/workspaceAnimation.js
 
 import {appWindowRadius} from '../lib/appWindowShape.js';
 import {isHiddenPlayerWindow} from '../lib/hiddenWindows.js';
+import {isPictureInPictureWindow} from '../lib/pictureInPicture.js';
 import {retainPaintInputs} from '../lib/softShadow.js';
-import {attachWindowCorners, cornerCandidate, cornerClip, coversWindow, detachWindowCorners, isPictureInPicture,
+import {attachWindowCorners, cornerCandidate, cornerClip, coversWindow, detachWindowCorners,
     keepCornersInnermost, mutterShadow, readCorner, WindowCornersEffect, windowCornerViews, withoutWindowCorners} from '../lib/windowCorners.js';
 
 const DELAY = 300;
@@ -296,8 +297,9 @@ export class WindowCornersFeature {
                 state.effect.enabled = enabled;
             }
             state.effect.setCovered(round && state.covered);
-            state.effect.setShadow(round && isPictureInPicture(state.window.get_title()) &&
-                state.look.every(corner => corner?.bare));
+            const {window} = state;
+            state.effect.setShadow(round && state.look.every(corner => corner?.bare) &&
+                isPictureInPictureWindow(window, () => global.display.list_all_windows()));
         }
     }
 

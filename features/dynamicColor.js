@@ -491,7 +491,7 @@ function minify(css) {
 }
 
 // These feature classes belong to the desktop, which GDM never constructs.
-const DESKTOP_ONLY_SELECTOR = /\.(?:andromeda-(?:taskbar|drawer|desktop|widget|desk|quick-switch|magic|setup|nudge|clipboard|screen-capture|phone|quick-share|window|focus|icon-plate|themed-icon)|chromeos-(?:tote|calendar|media)|quick-insert)\b/;
+const DESKTOP_ONLY_SELECTOR = /\.(?:andromeda-(?:taskbar|drawer|desktop|widget|desk|quick-switch|magic|setup|nudge|clipboard|screen-capture|phone|quick-share|window|focus|icon-plate|themed-icon|overflow-source)|chromeos-(?:tote|calendar|media)|quick-insert)\b/;
 // GDM uses the ink class on individual buttons and has no secondary bar.
 const DESKTOP_STATUS_BAR_SELECTOR = /\.chromeos-status-bar(?![\w-])|#panel(?:\.[\w-]+)*\.chromeos-status-bar-light\b|\.andromeda-secondary-(?:bar|status)\b/;
 const FALLBACK_SELECTOR = /\.andromeda-static-(?:light|dark)(?![\w-])/;
@@ -1056,11 +1056,11 @@ function desktopIconRules(c, scheme) {
         // Global selectors also reach a frame detached into the resize layer.
         const frame = '.andromeda-desktop-widget-frame.andromeda-desktop-widget-frame';
         const halo = '.andromeda-desktop-widget-frame-halo.andromeda-desktop-widget-frame-halo';
-        const handle = '.andromeda-desktop-resize-handle.andromeda-desktop-resize-handle';
+        const dot = '.andromeda-desktop-resize-dot.andromeda-desktop-resize-dot';
         // St shadows fill transparent actors with a solid silhouette; use a border-only halo.
         css += rule(frame, {'border-color': hex(c.onSurface)});
         css += rule(halo, {'border': '1px solid white'});
-        css += rule(handle, {'background-color': hex(c.onSurface), 'box-shadow': '0 0 0 1px white'});
+        css += rule(dot, {'background-color': hex(c.onSurface), 'box-shadow': '0 0 0 2px white'});
     }
     css += rule(`${windowMenu} .popup-menu-content`, {'background-color': 'transparent', 'color': ink.text});
     css += rule(windowPill, {'background-color': hex(c.surfaceBright), 'color': ink.text});
@@ -2082,18 +2082,8 @@ function extensionRoleRules(c, scheme, light, dark, dotFiles = new Map()) {
             {'-glow-color': hex(scheme.tertiaryPalette.tone(tone - 10))});
     }
     const attention = '.andromeda-taskbar-needs-attention';
-    const attentionIcon = '.andromeda-taskbar-attention-icon';
-    const attentionMark = '.andromeda-taskbar-attention-mark';
-    const halo = scheme.isDark ? c.errorContainer : scheme.errorPalette.tone(80);
     css += rule(windowStyle('.andromeda-taskbar-attention-fill'), {'background-color': hex(c.errorContainer)});
     css += rule(windowStyle(`${windowButton}${attention} ${windowLabel}`), {'color': hex(c.onErrorContainer)});
-    css += rule(`${windowStyle('.andromeda-taskbar-attention-halo')}, ${attentionIcon}, .andromeda-taskbar-light ${attentionIcon}`,
-        {'background-color': hex(halo)});
-    const attentionLine = `.andromeda-taskbar-app${attention} ${indicator}`;
-    css += rule(`${windowStyle(attentionLine)}, ${windowStyle(`${attentionLine}.andromeda-taskbar-minimized`)}, ${attentionMark}, ${attentionMark}.andromeda-taskbar-light`,
-        {'background-color': hex(c.error)});
-    css += rule(`${attentionIcon}, .andromeda-taskbar-light ${attentionIcon}, ${previewPart('.andromeda-taskbar-attention-preview-ring')}`,
-        {'border-color': hex(c.error)});
     css += rule(previewPart(`.andromeda-taskbar-window-card${attention} .andromeda-taskbar-window-title`),
         {'color': hex(scheme.isDark ? c.error : scheme.errorPalette.tone(30))});
     css += rule('.andromeda-taskbar-tooltip .andromeda-taskbar-tooltip-body, ' +
@@ -2569,6 +2559,12 @@ function extensionRoleRules(c, scheme, light, dark, dotFiles = new Map()) {
         css += rule(`${tray}, .andromeda-menus-light ${tray}`,
             {'background-color': panel, 'color': ink.text});
     }
+    const overflowSource = '#panel #panelRight .andromeda-overflow-source';
+    const overflowInk = (selectors, declarations) => rule(selectors.flatMap(selector =>
+        [selector, `.andromeda-menus-light ${selector}`]).join(', '), declarations);
+    css += overflowInk([overflowSource, `${overflowSource} .panel-button`], {'color': ink.text});
+    css += overflowInk([`${overflowSource} .chromeos-notifications-button .system-status-icon`],
+        {'warning-color': hex(c.error)});
     const trayTargets = ['.andromeda-tray-item.andromeda-tray-item', '.andromeda-overflow-item.andromeda-overflow-item',
         '.andromeda-system-tray.andromeda-system-tray .popup-menu-item'];
     for (const target of trayTargets) {
@@ -2903,6 +2899,9 @@ function extensionRoleRules(c, scheme, light, dark, dotFiles = new Map()) {
         css += focusRule([':active', ':checked', ':active:hover', ':checked:hover'].map(state => `${chip}${state}`).join(', '),
             {'color': hex(colors.onSecondary), 'box-shadow': `inset 0 0 0 100px ${hex(colors.secondary)}`});
     }
+    css += overflowInk([`${overflowSource} .andromeda-focus-ring`],
+        {'color': hex(c.primary), '-focus-fill': rgba(c.primary, scheme.isDark ? 0.26 : 0.18)});
+    css += overflowInk([`${overflowSource} .andromeda-focus-ring.andromeda-focus-break`], {'color': hex(c.tertiary)});
     return css;
 }
 

@@ -245,7 +245,8 @@ export async function widgetsMore(ext, check, {wait, paintFrame, poll, shot, pro
             menu.close({animate: false});
             check('widgets: restored Notes row is allocated', await poll(() => row(newer.id).has_allocation()));
             await click(row(newer.id), Clutter.BUTTON_SECONDARY);
-            menu = [...feature._menus].find(value => value.isOpen && value.sourceActor === frame);
+            // On a busy machine the click can arrive after click()'s own wait.
+            await poll(() => (menu = [...feature._menus].find(value => value.isOpen && value.sourceActor === frame)));
             check('widgets: a Notes row right-click puts Delete note first', menu?._getMenuItems()[0].label.text === 'Delete note');
             deleteRow(menu).activate(null);
             check('widgets: the row menu deletes the picked note only', await poll(() => !store.notes.get(newer.id) &&
@@ -257,7 +258,8 @@ export async function widgetsMore(ext, check, {wait, paintFrame, poll, shot, pro
             feature.select(list);
             await paintFrame(); await paintFrame();
             await click(row(older.id), Clutter.BUTTON_SECONDARY);
-            menu = [...feature._menus].find(value => value.isOpen && value.sourceActor === frame);
+            // On a busy machine the click can arrive after click()'s own wait.
+            await poll(() => (menu = [...feature._menus].find(value => value.isOpen && value.sourceActor === frame)));
             check('widgets: right-clicking a row of a selected Notes list offers Delete note for that row',
                 menu?._getMenuItems()[0].label.text === 'Delete note',
                 JSON.stringify({open: !!menu, labels: menu?._getMenuItems().map(item => item.label?.text),
@@ -516,6 +518,8 @@ export async function widgetsMore(ext, check, {wait, paintFrame, poll, shot, pro
             const count = list.checklist.length;
             note._newItem.entry.text = 'Tea';
             await key(Clutter.KEY_Return);
+            // On a busy machine Return can arrive after key()'s own wait.
+            await poll(() => list.checklist.length === count + 1 && note._newItem.entry.text === '');
             check('widgets: checklist Return commits the draft and keeps input ready', list.checklist.length === count + 1 &&
                 list.checklist.at(-1).text === 'Tea' && !list.checklist.at(-1).checked &&
                 note._newItem.entry.text === '' && note._newItem.entry.clutter_text.has_key_focus());

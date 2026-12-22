@@ -367,6 +367,17 @@
       "scaled": true,
       "secs": {"windowCorners": 190, "windowCornersLook": 60}
     },
+    "picture-in-picture": {
+      "globs": ["features/pictureInPicture.js", "lib/pictureInPicture*.js", "lib/windowCorners.js", "tools/picture-in-picture-test.js",
+        "tools/probe/pictureInPicture.js", "tools/probe/picture-in-picture-client.js", "tools/probe/windowCornersFixture.js",
+        "tools/probe/WindowCornersReadback-1.0.gir", "docs/specs/160-picture-in-picture.md"],
+      "css": [],
+      "steps": ["pictureInPicture"],
+      "modes": [],
+      "needs": [],
+      "scaled": true,
+      "secs": {"pictureInPicture": 45}
+    },
     "taskbar-titles": {
       "globs": ["features/dynamicColor.js", "lib/dynamicColorManifest.js", "lib/widgets/imagePalette.js", "tools/dynamic-color-test.js"],
       "css": ["andromeda-taskbar-window", "andromeda-taskbar-indicator"],
@@ -406,7 +417,7 @@
     },
     "taskbar-attention": {
       "globs": ["features/taskbar.js", "features/taskbarPreviews.js", "features/dynamicColor.js",
-        "lib/taskbarGeometry.js", "lib/attentionMotion.js", "tools/attention-motion-test.js",
+        "lib/taskbarGeometry.js", "lib/attentionMotion.js", "lib/gaussian.js", "tools/attention-motion-test.js",
         "schemas/org.gnome.shell.extensions.andromeda.gschema.xml", "prefsPages.js", "lib/settingsIndex.js",
         "docs/specs/152-taskbar-attention.md"],
       "css": ["andromeda-taskbar-attention", "andromeda-taskbar-needs-attention"],
@@ -414,7 +425,7 @@
       "modes": ["taskbar"],
       "needs": [],
       "scaled": true,
-      "secs": {"taskbarAttention": 28}
+      "secs": {"taskbarAttention": 45}
     },
     "taskbar-shortcut-numbers": {
       "globs": ["features/taskbar.js", "features/dynamicColor.js", "lib/taskbarDots.js", "tools/taskbar-dots-test.js",
@@ -548,19 +559,20 @@
         "drawerFolder": 45, "drawerOpenTrace": 14, "drawerWheelScroll": 42, "drawerFilletsUndimmed": 22, "drawerMemory": 40, "drawerMic": 10}
     },
     "drawer-scopes": {
-      "globs": ["features/drawerAnswers.js", "lib/wikipedia.js",
+      "globs": ["features/drawerAnswers.js", "features/drawerAnswerCarousel.js", "lib/carouselMotion.js", "lib/wikipedia.js",
         "lib/drawerPlaces.js", "lib/drawerTime.js", "lib/drawerQuestions.js",
         "features/drawerCalculator.js", "lib/drawerCalculator.js",
         "features/drawerScopes.js", "lib/drawerScopes.js", "lib/drawerCommands.js", "tools/drawer-commands-test.js",
-        "tools/drawer-calculator-test.js", "tools/drawer-scopes-test.js", "tools/probe/probe-ext/steps/drawer-scopes.js"],
+        "tools/carousel-motion-test.js", "tools/drawer-calculator-test.js", "tools/drawer-scopes-test.js",
+        "tools/probe/probe-ext/steps/drawer-scopes.js"],
       "css": ["andromeda-drawer-calculator", "andromeda-drawer-dictionary", "andromeda-drawer-keycap",
         "andromeda-drawer-result", "andromeda-drawer-fill-in", "andromeda-drawer-answer"],
-      "steps": ["drawerAnswers", "drawerCalculator", "drawerClipboardNotes", "drawerShortcuts", "drawerDownloadsDesks", "drawerCommands", "drawerSearchSwitches"],
+      "steps": ["drawerAnswers", "drawerAnswerCarousel", "drawerCalculator", "drawerClipboardNotes", "drawerShortcuts", "drawerDownloadsDesks", "drawerCommands", "drawerSearchSwitches"],
       "modes": ["shots"],
       "needs": [],
       "scaled": true,
       "lanes": ["s1", "s1667", "s2", "lt"],
-      "secs": {"drawerAnswers": 17, "drawerCalculator": 8, "drawerClipboardNotes": 10, "drawerShortcuts": 7, "drawerDownloadsDesks": 15, "drawerCommands": 8, "drawerSearchSwitches": 8}
+      "secs": {"drawerAnswers": 17, "drawerAnswerCarousel": 26, "drawerCalculator": 8, "drawerClipboardNotes": 10, "drawerShortcuts": 7, "drawerDownloadsDesks": 15, "drawerCommands": 8, "drawerSearchSwitches": 8}
     },
     "settings-drawer": {
       "globs": ["lib/settingsIndex.js", "features/appDrawer.js", "features/dynamicColor.js", "lib/adwaitaTint.js",
@@ -706,6 +718,15 @@
       "scaled": true,
       "lanes": ["s1667", "lt"],
       "secs": {"widgets": 105}
+    },
+    "widget-handles": {
+      "globs": ["features/desktop.js", "tools/probe/recentFeatures.js"],
+      "css": ["andromeda-desktop-resize", "andromeda-desktop-widget-frame"],
+      "steps": ["widgetHandles", "widgetRemoval"],
+      "modes": [],
+      "needs": [],
+      "scaled": true,
+      "secs": {"widgetHandles": 5, "widgetRemoval": 15}
     },
     "widget-text": {
       "globs": ["features/widgetPicker.js", "tools/probe/widgetsLocal.js", "tools/probe/widgetsMore.js", "tools/probe/recentFeatures.js"],
@@ -1119,7 +1140,7 @@
       "secs": {"updatePreferences": 8}
     },
     "media": {
-      "globs": ["features/media.js", "lib/textDirection.js", "lib/labelMarquee.js", "lib/widgets/nowPlaying.js", "lib/roundedClip.js", "lib/widgets/imageDecode.js", "lib/widgets/imageData.js",
+      "globs": ["features/media.js", "lib/carouselMotion.js", "lib/textDirection.js", "lib/labelMarquee.js", "lib/widgets/nowPlaying.js", "lib/roundedClip.js", "lib/widgets/imageDecode.js", "lib/widgets/imageData.js",
         "lib/widgets/imagePalette.js", "lib/widgets/imageSizing.js", "tools/probe/probe-ext/wallpaperDecodeGap.js", "tools/probe/probe-ext/mediaArtFixture.js"],
       "css": ["andromeda-media", "chromeos-media", "andromeda-text-align"],
       "steps": ["media", "mediaScroll"],

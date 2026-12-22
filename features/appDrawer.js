@@ -61,9 +61,10 @@ import {smoothWheelScroll} from '../lib/smoothScroll.js';
 import {TouchSwipe} from '../lib/touchSwipe.js';
 import {calculate} from '../lib/drawerCalculator.js';
 import {commandEnter} from '../lib/drawerCommands.js';
+import {DrawerAnswerCarousel} from './drawerAnswerCarousel.js';
 import {DrawerAnswers} from './drawerAnswers.js';
 import {DrawerCalculatorCard} from './drawerCalculator.js';
-import {DrawerDictionary, DrawerDictionaryCard} from './drawerDictionary.js';
+import {DrawerDictionary} from './drawerDictionary.js';
 import {ClipboardScope, CommandScope, DesksScope, DownloadsScope, NotesScope, ShortcutsScope} from './drawerScopes.js';
 import {DrawerTranslate, DrawerTranslateCard} from './drawerTranslate.js';
 import {TranslationVoice} from '../lib/translationVoice.js';
@@ -4453,8 +4454,9 @@ export class AppDrawerFeature {
             return;
         }
         this._ensureSearchData();
-        // The translate card can add a focused button before this render lists it.
-        const focused = [...this._resultButtons, ...this._resultRows.get('translate')?._drawerButtons ?? []]
+        // Cards can change their controls before this render lists the new buttons.
+        const focused = [...this._resultButtons, ...this._resultRows.get('translate')?._drawerButtons ?? [],
+            ...this._resultRows.get('dictionary')?._drawerButtons ?? []]
             .find(button => button === global.stage.key_focus);
         let wasVisible = false;
         if (focused) {
@@ -4534,15 +4536,13 @@ export class AppDrawerFeature {
             const wire = (button, action, close = false) => this._wireButton(button, action, close);
             const current = () => this._enabled && this.isOpen &&
                 this._renderedGeneration === this._generation && this._renderedQuery === query;
-            const dictionary = () => {
-                const definition = this._dictionaryQueryEnabled && this._dictionary.resultFor(
-                    this._answers.dictionaryQuery ?? query, this._appResults.length || settingsMatches.length);
-                return definition && reuse('dictionary', query, () =>
-                    new DrawerDictionaryCard(definition, wire, () => current() && this._dictionaryQueryEnabled));
-            };
+            const definition = !this._calculation && this._dictionaryQueryEnabled && this._dictionary.resultFor(
+                this._answers.dictionaryQuery ?? query, this._appResults.length || settingsMatches.length);
+            const canCopy = () => current() && this._dictionaryQueryEnabled;
             const card = this._calculation ? reuse('calculator', query, () =>
                 new DrawerCalculatorCard(this._calculation, wire, () => current() && !!this._calculation))
-                : this._answers.card(reuse, wire, dictionary, action => this._activateResult(action, true));
+                : this._answers.card(reuse, wire, definition, canCopy, action => this._activateResult(action, true),
+                    (row, render, focus) => this._answerCarouselChanged(row, render, focus));
             if (card) {
                 sections.push({row: card});
                 this._resultButtons.push(...card._drawerButtons);
@@ -4672,8 +4672,10 @@ export class AppDrawerFeature {
         }
         this._syncResultSections(sections, used);
         const focusRow = this._resultRows.get(focusKey);
-        const focusButton = (focusAction ? focusRow?._drawerButtons?.find(button => button._drawerActionName === focusAction)
-            : focusRow?._drawerButtons?.[focusIndex]) ?? focusRow;
+        const liveFocus = global.stage.key_focus;
+        const focusButton = (focusRow?._drawerButtons?.includes(liveFocus) ? liveFocus
+            : focusAction ? focusRow?._drawerButtons?.find(button => button._drawerActionName === focusAction)
+                : focusRow?._drawerButtons?.[focusIndex]) ?? focusRow;
         if (focusButton?.can_focus && focusButton !== global.stage.key_focus)
             focusButton.grab_key_focus();
         this._searchLayout = this._resultChildren(this._results).map(actor => ({actor,
@@ -4686,10 +4688,30 @@ export class AppDrawerFeature {
         }
         this._renderedGeneration = this._generation;
         if (focusButton && focusButton === global.stage.key_focus &&
-            (wasVisible || focusButton === this._resultRevealButton))
+            (wasVisible || focusButton === this._resultRevealButton || focusButton === liveFocus && liveFocus !== focused))
             this._queueResultReveal(focusButton);
         else
             this._cancelResultReveal();
+    }
+
+    _answerCarouselChanged(row, render, focus) {
+        if (render) {
+            if (focus)
+                this._resultRevealButton = focus;
+            this._queueResultsRender();
+            return;
+        }
+        if (!row.mapped || this._resultRows.get('dictionary') !== row)
+            return;
+        if (this._searchTimeline)
+            this._queueSearchLayout();
+        const button = global.stage.key_focus;
+        if (!button || !this._results.contains(button) || this._resultRevealButton === button)
+            return;
+        const {top, bottom} = this._buttonScrollBounds(button);
+        const {value, page_size: pageSize} = this._scroll.vadjustment;
+        if (row.contains(button) || (top < bottom && top >= value && bottom <= value + pageSize))
+            this._queueResultReveal(button);
     }
 
     _buildResultRow(signature, create, identity = null) {
@@ -5155,10 +5177,16 @@ export class AppDrawerFeature {
     _buttonScrollBounds(button, content = this._content) {
         // Use the stored allocations, even if relayout is pending.
         const box = button.allocation;
-        let top = box.y1;
-        for (let parent = button.get_parent(); parent && parent !== content; parent = parent.get_parent())
+        let top = box.y1, bottom = box.y2;
+        for (let parent = button.get_parent(); parent && parent !== content; parent = parent.get_parent()) {
+            if (parent instanceof DrawerAnswerCarousel) {
+                top = Math.max(top, 0);
+                bottom = Math.min(bottom, parent.allocation.get_height());
+            }
             top += parent.allocation.y1;
-        return {top, bottom: top + box.y2 - box.y1};
+            bottom += parent.allocation.y1;
+        }
+        return {top, bottom};
     }
 
     _scrollToButton(button, showTitle = false) {
@@ -5301,6 +5329,11 @@ export class AppDrawerFeature {
     }
 
     _firstSearchResult() {
+        const answerRow = this._resultRows.get('dictionary');
+        const carousel = answerRow instanceof DrawerAnswerCarousel ? answerRow : null;
+        // Going to the article is a choice; an untouched definition keeps its usual rank.
+        if (carousel?.selectedIndex === 1)
+            return carousel;
         const command = this._resultRows.get('command');
         const enter = command && commandEnter(this._renderedQuery);
         if (enter === 'always')
@@ -5325,9 +5358,10 @@ export class AppDrawerFeature {
         const {header, group} = this._resultSections.get('web') ?? {};
         const launchers = this._resultSections.get('launchers')?.group;
         const wikipediaPrompt = this._resultRows.get('wikipedia-prompt');
-        return this._resultButtons.find(button =>
+        const first = this._resultButtons.find(button =>
             button !== command && button !== header && !group?.contains(button) &&
             !launchers?.contains(button) && !wikipediaPrompt?.contains(button));
+        return first && carousel?.contains(first) ? carousel : first;
     }
 
     async _activateFirst() {
@@ -5404,11 +5438,20 @@ export class AppDrawerFeature {
                 return Clutter.EVENT_STOP;
         }
         const folder = this._folderView;
+        const answerRow = this._resultRows.get('dictionary');
+        const carousel = answerRow instanceof DrawerAnswerCarousel &&
+            this._renderedGeneration === this._generation ? answerRow : null;
         if (type === Clutter.EventType.SCROLL) {
             if (folder) {
                 const actor = global.stage.get_event_actor(event);
                 return actor && folder.panel.contains(actor) ? Clutter.EVENT_PROPAGATE : Clutter.EVENT_STOP;
             }
+            // Route before the ScrollView's capture handler takes touchpad input.
+            // A gesture that began in the carousel owns its axis until it ends.
+            const actor = carousel && global.stage.get_event_actor(event);
+            if (carousel && !this._scrollSequence && (carousel.scrolling || actor && carousel.contains(actor)) &&
+                carousel.handleScroll(event) === Clutter.EVENT_STOP)
+                return Clutter.EVENT_STOP;
             return this.handleScroll(event);
         }
         if (type === Clutter.EventType.BUTTON_PRESS || type === Clutter.EventType.TOUCH_BEGIN) {
@@ -5514,6 +5557,7 @@ export class AppDrawerFeature {
         const buttons = this._terms.length ? (currentResults ? this._resultButtons : []) :
             [...recent, ...this._gridButtons];
         const index = buttons.indexOf(focus);
+        const inCarousel = index >= 0 && carousel?.contains(focus);
         if (key === Clutter.KEY_Menu || key === Clutter.KEY_F10 && event.get_state() & Clutter.ModifierType.SHIFT_MASK) {
             if (focus === this._gridFocus && !this._terms.length) {
                 this._openGridMenu(this._gridMenuKeyboardAnchor(), true);
@@ -5610,9 +5654,15 @@ export class AppDrawerFeature {
             }
         }
         if (arrows.includes(key) && (!inEntry || key === Clutter.KEY_Up || key === Clutter.KEY_Down)) {
+            if (inCarousel && carousel.moveFocus(key, focus))
+                return Clutter.EVENT_STOP;
             let next;
             if (inEntry || focus === this._gridFocus)
                 next = key === Clutter.KEY_Up ? -1 : 0;
+            else if (inCarousel && key === Clutter.KEY_Up)
+                next = buttons.indexOf(carousel._drawerButtons[0]) - 1;
+            else if (inCarousel && key === Clutter.KEY_Down)
+                next = buttons.indexOf(carousel._drawerButtons.at(-1)) + 1;
             else {
                 const vertical = !this._terms.length && [Clutter.KEY_Up, Clutter.KEY_Down].includes(key);
                 const step = vertical ? this._columns : 1;

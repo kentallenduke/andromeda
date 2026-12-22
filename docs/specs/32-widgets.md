@@ -2019,3 +2019,48 @@ Probe: `widgets: a scrolled Notes list keeps its place when a note changes` (wid
 Known limit: an image note above the visible rows that finishes decoding while the list is scrolled
 grows its row by the 96 dp strip, so the rows being read shift down once. It needs a scroll during
 the decode (well under a second); reserving the strip while decoding would fix it if it is ever seen.
+
+## Rev 50 (2026-12-22): Bigger resize handles
+
+User, on a 4K monitor: "these drag handles needs to be bigger as they're hard to see". Of five drawn sizes
+the user picked B, a 16 dp dot. This replaces the 8 dp size in spec 31 and the "existing paint" note for dark mode above.
+
+- **Dot:** 16 dp circle, centered on the ring line at the middle of each edge, as before.
+- **Outline:** 2 dp around the dot. Light: `onSurface` dot, white outline. Dark (and the stylesheet default):
+  white dot, `#1b1c22` outline, so it shows on a pale wallpaper. The selection ring and its halo don't change.
+- **Grab area:** 24 dp, centered on the dot. The handle actor is the transparent 24 dp target; the dot is its
+  non-reactive child (`andromeda-desktop-resize-dot`). The handle keeps its class, edge class and signals.
+- The dot and outline reach 6 dp past the widget's cell, inside the 8 dp card inset of a neighbor, so they
+  never cover a neighbor's card. A neighbor stacked above may take the outermost 8 dp of the grab area.
+- Applies at every scale through `unit()` for the allocation and CSS px for the paint.
+- Checks: `tools/desktop-test.js` handle geometry (24 dp target, centered on the ring edge); probe `widgetHandles`
+  at `PROBE_SCALE=1|1.6666667|2`: sizes, centers and picking for all four handles, then a press beside the dot that
+  widens the clock by one column. The `widgets` step's own handle drag runs at the shell's current scale (1 when it runs alone).
+
+## Rev 51 (2026-12-22): Removing a widget while its menu opens
+
+A widget removed in the frame its menu opens logged `Gjs-CRITICAL ... already disposed` and a spurious allocation:
+destroying the still-parented item laid it out again after its children were disposed (`_render` ->
+`DesktopItem.vfunc_allocate`). `_render` already detaches items first on a scale or monitor change; every other place
+that destroys a `DesktopItem` on its own now does the same: items no longer placed, items whose content changed,
+`_changed(item)`, and finished or cleared removals. Disabling the feature destroys the whole layer and is unchanged.
+Probe: `widgetRemoval` removes a widget through each path, with keyboard focus and while its menu opens.
+
+## Rev 52 (2026-12-22): Widget probe timing
+
+Three checks of the `widgets` step failed now and then on a busy machine. Each was reproduced; none is a widget bug:
+- **Timer Reset** and the preset checks after it: the shell stalled between the probe's press and release, past the
+  400 ms long press, so the click became a drag. The step now waits for a quiet main loop after the "Timer finished" banner.
+- **Checklist Return:** checked before the key arrived. The item was saved right after. The step now polls.
+- **Choose toggles checks:** measured before the rows had a layout, one frame early. The step now waits for their allocation.
+
+Known limit: a real tap on a widget button also becomes a drag if the shell stalls for 400 ms while the button is held.
+
+## Rev 53 (2026-12-22): Picker probe timing
+
+Two more checks of the `widgets` step failed once each, in the same slow run:
+- **Long press lifts Forecast:** the probe allowed 4 s. A forced 4.5 s stall during the lift gives the same failure, and
+  the preview lifts within 0.6 s after the stall. Without a forced stall, 40 of 40 holds in fresh shells lifted in under 1 s.
+  The original run did not record its stalls, so this is the likely cause, not a proven one. The step now allows 15 s and
+  records whether the drag had started, which tells a refused drag from a slow one.
+- **Opposite arrow returns to the first preview:** took 3.3 s against a 1 s limit. Both arrow checks now allow 5 s.

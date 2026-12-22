@@ -10,6 +10,7 @@ import stat
 import subprocess
 import sys
 import time
+from datetime import datetime, timezone
 from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -215,6 +216,7 @@ def test_events_and_privacy():
                 report = json.loads(raw_json)
                 assert set(report.keys()) == {
                     'v', 'agent', 'event', 'session', 'cwd', 'title', 'background', 'question', 'pid', 'start', 'ancestors', 'at',
+                    'parent', 'worktrees',
                 }
                 assert report['v'] == 1
                 assert report['agent'] == agent
@@ -227,6 +229,7 @@ def test_events_and_privacy():
                 assert report['start'] == 456789
                 assert report['ancestors'] == [300, 200]
                 assert report['at'] == 900
+                assert report['parent'] == 0 and report['worktrees'] == []
 
         # A last message that ends with a question waits for the user. Only the answer yes or no is sent.
         for message, asks in [('Do you want me to run it?', True), ('Done.\n\n**Ship it?**\n', True), ('Which one ("a" or "b?")', True),
@@ -412,7 +415,7 @@ def test_agy_events_and_transcript():
     assert build('SessionStart') == {
         'v': 1, 'agent': 'agy', 'event': 'SessionStart', 'session': 'agy-1', 'cwd': '/tmp/project',
         'title': None, 'background': False, 'question': False, 'pid': 400, 'start': 456789,
-        'ancestors': [300], 'at': 900,
+        'ancestors': [300], 'at': 900, 'parent': 0, 'worktrees': [],
     }
     for value in (0, 0.0):
         assert build('PreInvocation', invocationNum=value)['event'] == 'UserPromptSubmit'
@@ -509,7 +512,8 @@ def test_agy_process_and_fork():
         for args in (['--prompt-interactive=x', '-p', 'y'], ['--model', 'x', '--prompt', 'y']):
             assert reporter._agy_print_mode(args), f'{args}: print mode'
 
-        make_proc_tree(proc, agent_comm='agy', agent_cmdline=['/fixture/bin/agy'])
+        make_proc_tree(proc, agent_comm='agy', tty_nr=0, agent_cmdline=['/fixture/bin/agy', '-p', 'fixture'])
+        write_stat(proc, 300, 'claude', 200, 34816, 234567)
         log = root / 'gdbus.log'
         runtime = root / 'runtime'
         marker = runtime / 'andromeda' / 'agents' / 'agy-1'
@@ -527,8 +531,169 @@ def test_agy_process_and_fork():
         [call] = read_calls(log)
         assert finished_before_delivery, 'the reporter returns before the two-second gdbus call'
         sent = json.loads(unquote_gvariant_string(call[-1]))
-        assert (sent['agent'], sent['event'], sent['session']) == ('agy', 'UserPromptSubmit', 'agy-1')
+        assert (sent['agent'], sent['event'], sent['session'], sent['parent']) == ('agy', 'UserPromptSubmit', 'agy-1', 300)
         assert marker.exists(), 'agy leaves another agent\'s waiting marker alone'
+
+
+def test_child_processes():
+    reporter = load_reporter()
+    with TemporaryDirectory(prefix='andromeda-agents-child-') as tmp:
+        proc = Path(tmp)
+        for agent, wanted, args in (('codex', None, ['codex', 'exec']), ('agy', 'agy', ['agy', '-p', 'fixture'])):
+            make_proc_tree(proc, agent_comm=agent, tty_nr=0, agent_cmdline=args)
+            write_stat(proc, 300, 'claude', 200, 0, 234567)
+            assert reporter.find_agent_process(proc, wanted) is None, 'terminal-less Claude cannot be the parent'
+            write_stat(proc, 200, 'node', 100, 34816, 123456, ['node', '/fixture/bin/claude'])
+            write_stat(proc, 100, 'claude', 1, 34816, 100000)
+            assert reporter.find_agent_process(proc, wanted) == (agent, 400, 456789, [300, 200, 100], 900, 200)
+
+        for tty in (0, 34816):
+            make_proc_tree(proc, agent_comm='claude', tty_nr=tty, agent_cmdline=['claude', '-p', 'fixture'])
+            write_stat(proc, 300, 'claude', 200, 34816, 234567)
+            assert reporter.find_agent_process(proc) is None, 'a Claude print hook is dropped'
+
+
+def test_open_worktrees():
+    reporter = load_reporter()
+    with TemporaryDirectory(prefix='andromeda-agents-worktrees-') as tmp:
+        root = Path(tmp)
+        projects = root / 'projects'
+        repo = projects / 'repo'
+        repo.mkdir(parents=True)
+        env = {**os.environ, 'GIT_CONFIG_GLOBAL': '/dev/null', 'GIT_CONFIG_NOSYSTEM': '1',
+               'GIT_AUTHOR_NAME': 'Fixture', 'GIT_AUTHOR_EMAIL': 'fixture@example.com',
+               'GIT_COMMITTER_NAME': 'Fixture', 'GIT_COMMITTER_EMAIL': 'fixture@example.com'}
+
+        def git(*args):
+            subprocess.run(['git', '-C', str(repo), *args], env=env, check=True, capture_output=True, timeout=5)
+
+        epoch = 1_800_000_000
+        git('init', '-q')
+        git('commit', '--allow-empty', '-qm', 'Fixture')
+
+        def add(name, when, folder=root):
+            path = folder / name
+            git('worktree', 'add', '--detach', str(path))
+            os.utime(repo / '.git' / 'worktrees' / name / 'commondir', (epoch + when, epoch + when))
+            return path
+
+        own = add('own', 9)
+        entered = add('entered', 22)
+        other = add('other-session', 40)
+        removed = add('removed', 11, projects)
+        git('worktree', 'remove', str(removed))
+        subdir = own / 'subdir'
+        subdir.mkdir()
+
+        transcript = root / 'private-transcript.jsonl'
+
+        def stamp(when):
+            return datetime.fromtimestamp(epoch + when, timezone.utc).isoformat().replace('+00:00', 'Z')
+
+        def call(tool_id, when, cwd, name='Bash', kind='assistant'):
+            tool_input = {'name': 'entered'} if name == 'EnterWorktree' else {'command': 'git worktree add "$PRIVATE"'}
+            return {'type': kind, 'timestamp': stamp(when), 'cwd': str(cwd), 'message': {'content': [
+                {'type': 'tool_use', 'id': tool_id, 'name': name, 'input': tool_input},
+            ]}}
+
+        def result(tool_id, when):
+            return {'type': 'user', 'timestamp': stamp(when), 'message': {'content': [
+                {'type': 'tool_result', 'tool_use_id': tool_id},
+            ]}}
+
+        def write(*entries, compact=True):
+            separators = (',', ':') if compact else None
+            transcript.write_text('\n'.join(json.dumps(entry, separators=separators) for entry in entries), encoding='utf-8')
+
+        # The cwd can be a repo's parent, a now-deleted worktree there, or below a linked worktree's .git file.
+        write(call('bash', 10, projects), result('bash', 11), call('duplicate', 10, removed), result('duplicate', 11),
+              call('enter', 18, subdir, 'EnterWorktree'), result('enter', 20), call('ignore', 40, repo, kind='user'))
+        open_trees = reporter._open_worktrees(str(transcript))
+        assert sorted(open_trees) == sorted(map(str, (own, entered))), 'report both tool kinds and each worktree once'
+        data = {'hook_event_name': 'Stop', 'session_id': 'trees', 'cwd': str(repo)}
+        baseline = json.loads(reporter._build_payload(data, 'claude', 400, 456789, [300], 900)[2])
+        report = {**data, 'transcript_path': str(transcript)}
+        assert json.loads(reporter._build_payload(report, 'claude', 400, 456789, [300], 900)[2]) == {**baseline, 'worktrees': open_trees}
+        assert json.loads(reporter._build_payload(report, 'codex', 400, 456789, [300], 900)[2])['worktrees'] == []
+        assert json.loads(reporter._build_payload({**report, 'hook_event_name': 'UserPromptSubmit'},
+                                                   'claude', 400, 456789, [300], 900)[2])['worktrees'] == []
+
+        write(call('deleted-cwd', 10, removed), result('deleted-cwd', 11))
+        assert reporter._open_worktrees(str(transcript)) == [str(own)], 'try the parent of a deleted cwd'
+        if os.geteuid() != 0:
+            unreadable = projects / 'unreadable'
+            unreadable.mkdir()
+            unreadable.chmod(0)
+            try:
+                assert reporter._open_worktrees(str(transcript)) == [str(own)], 'skip an unreadable sibling folder'
+            finally:
+                unreadable.chmod(0o700)
+        write(result('missing-result', 11), call('missing-result', 18, repo))
+        assert sorted(reporter._open_worktrees(str(transcript))) == sorted(map(str, (entered, other))), \
+            'a result before the call leaves the range open-ended'
+        write(call('closed-result', 18, repo), result('closed-result', 20))
+        assert reporter._open_worktrees(str(transcript)) == [str(entered)], 'the result bounds the creation time'
+
+        decoy = result('another-tool', 18)
+        decoy['tool_use_id'] = 'spaced'
+        write(call('spaced', 18, repo, 'EnterWorktree'), decoy, result('spaced', 20), compact=False)
+        assert reporter._open_worktrees(str(transcript)) == [str(entered)], 'a spaced tool result excludes the later foreign worktree'
+
+        admin = repo / '.git' / 'worktrees' / 'incomplete'
+        admin.mkdir()
+        assert reporter._open_worktrees(str(transcript)) == [str(entered)], 'skip an admin directory without commondir'
+        commondir = admin / 'commondir'
+        commondir.write_text('../..\n', encoding='utf-8')
+        os.utime(commondir, (epoch + 20, epoch + 20))
+        assert reporter._open_worktrees(str(transcript)) == [str(entered)], 'skip an admin directory without gitdir'
+
+        valid_lines = transcript.read_text(encoding='utf-8')
+        bad_line = '{"worktree add"\n'
+        transcript.write_text(bad_line + valid_lines, encoding='utf-8')
+        assert reporter._open_worktrees(str(transcript)) == [str(entered)], 'skip a malformed candidate line'
+        odd_line = json.dumps({**call('odd', 18, repo), 'message': None, 'note': 'worktree add'})
+        transcript.write_text(odd_line + '\n' + valid_lines, encoding='utf-8')
+        assert reporter._open_worktrees(str(transcript)) == [str(entered)], 'skip an odd candidate line'
+        transcript.write_text(valid_lines, encoding='utf-8')
+
+        symlink = root / 'link.jsonl'
+        symlink.symlink_to(transcript)
+        pipe = root / 'pipe.jsonl'
+        os.mkfifo(pipe)
+        folder = root / 'folder.jsonl'
+        folder.mkdir()
+        large = root / 'large.jsonl'
+        with large.open('wb') as stream:
+            stream.write(transcript.read_bytes() + b'\n')
+            stream.truncate(reporter.MAX_WORKTREE_TRANSCRIPT_BYTES + 1)
+        for path in (None, [], transcript.name, root / 'missing.jsonl', symlink, pipe, folder, large, root / 'wrong.json'):
+            assert reporter._open_worktrees(str(path) if isinstance(path, Path) else path) == [], path
+        (entered / '.git').unlink()
+        assert reporter._open_worktrees(str(transcript)) == [], 'a stale admin directory does not count'
+        transcript.write_text(bad_line, encoding='utf-8')
+        assert reporter._open_worktrees(str(transcript)) == [], 'bad candidate line fails closed'
+        write(call('unrelated', 18, repo, 'Read'))
+        assert reporter._open_worktrees(str(transcript)) == [], 'text in another tool call is ignored'
+
+        name = 'x' * (200 - len(str(root)) - 1)
+        longest = add(name, 55)
+        add(name + 'x', 55)
+        write(call('bounds', 55, repo), result('bounds', 55))
+        assert reporter._open_worktrees(str(transcript)) == [str(longest)], 'skip paths over 200 characters'
+        candidates = {str(add(f'bounded-{index}', 55)) for index in range(8)} | {str(longest)}
+        open_trees = reporter._open_worktrees(str(transcript))
+        assert len(open_trees) == len(set(open_trees)) == 8 and set(open_trees) < candidates, 'include eight valid paths'
+
+
+def test_worktree_report_size():
+    reporter = load_reporter()
+    paths = [f'/{index}/' + '😀' * 197 for index in range(8)]
+    reporter._open_worktrees = lambda path: paths.copy()
+    data = {'hook_event_name': 'Stop', 'session_id': '😀' * 200, 'cwd': '/' + '😀' * 1023, 'session_title': '😀' * 200}
+    _, _, payload = reporter._build_payload(data, 'claude', 400, 456789, [2 ** 31 - 1] * 64, 900)
+    worktrees = json.loads(payload)['worktrees']
+    assert len(payload.encode('utf-8')) <= reporter.MAX_REPORT_BYTES
+    assert 0 < len(worktrees) < 8 and worktrees == paths[:len(worktrees)], 'omit whole paths to fit the byte limit'
 
 
 def main():
@@ -538,7 +703,10 @@ def main():
     test_filters_and_error_resilience()
     test_agy_events_and_transcript()
     test_agy_process_and_fork()
-    print('Agents reporter: all three agents, event mapping, privacy, transcript tail, markers, filtering, fork and silence PASS')
+    test_child_processes()
+    test_open_worktrees()
+    test_worktree_report_size()
+    print('Agents reporter: all three agents, child processes, worktrees, event mapping, privacy, transcript tail, markers, filtering, fork and silence PASS')
 
 
 if __name__ == '__main__':

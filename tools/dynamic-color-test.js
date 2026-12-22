@@ -1107,10 +1107,42 @@ function assertTaskbarLabels(sheet, light, colors, tag) {
     assert(computed(actor(titledRingClass, overflow), sheet).color === colors.accent,
         `${tag}: a titled launch in the overflow uses the focused line color`);
 }
+
+function assertTaskbarAttentionStyles(sheet, light, colors, tag) {
+    const variant = light ? ' andromeda-taskbar-light' : '';
+    const attention = 'andromeda-taskbar-needs-attention';
+    const bar = actor(`andromeda-taskbar${variant}`);
+    const overflowMenu = actor(`andromeda-taskbar-overflow-menu${variant}`);
+    const title = actor(`andromeda-taskbar-app andromeda-taskbar-window ${attention}`, bar);
+    for (const button of [title, actor(`andromeda-taskbar-app ${attention}`, bar),
+        actor(`andromeda-taskbar-app andromeda-taskbar-overflow ${attention}`, bar),
+        actor(`andromeda-taskbar-app ${attention}`, overflowMenu)]) {
+        const line = actor('andromeda-taskbar-indicator', button);
+        assert(computed(line, sheet)['background-color'] === '#dc3a30', `${tag}: attention line is fixed red`);
+        line.classes.add('andromeda-taskbar-minimized');
+        assert(computed(line, sheet)['background-color'] === '#dc3a30', `${tag}: minimized attention line is fixed red`);
+    }
+    assert(computed(actor('andromeda-taskbar-attention-fill', title), sheet)['background-color'] === colors.fill &&
+        computed(actor('andromeda-taskbar-window-label', title), sheet).color === colors.label,
+    `${tag}: attention window fill and label use error container colors`);
+    const mark = actor(`andromeda-taskbar-attention-mark${variant}`);
+    assert(computed(mark, sheet)['background-color'] === '#dc3a30', `${tag}: attention edge mark is fixed red`);
+    const previews = actor(`andromeda-taskbar-previews${variant}`);
+    const card = actor(`andromeda-taskbar-window-card ${attention}`, previews);
+    const ring = computed(actor('andromeda-taskbar-attention-preview-ring', card), sheet);
+    assert((ring['border-color'] || ring.border) === '2px solid #dc3a30' &&
+        computed(actor('andromeda-taskbar-window-title', card), sheet).color === colors.previewTitle,
+    `${tag}: the preview keeps its fixed red ring and themed title`);
+}
+
 assertTaskbarLabels(fallbackRules, false, {surface: '#222129', label: '#cac5ce', active: '#e8def8', fill: '#4a4458',
     outline: '#939099', accent: '-st-accent-color', icon: '#e2bada'}, 'static dark');
 assertTaskbarLabels(fallbackRules, true, {surface: '#eeecf4', label: '#49494f', active: '#1d192b', fill: '#e8def8',
     outline: '#79767f', accent: '-st-accent-color', icon: '#795474'}, 'static light');
+assertTaskbarAttentionStyles(fallbackRules, false,
+    {fill: '#8c1d18', label: '#f9dedc', previewTitle: '#f2b8b5'}, 'static dark');
+assertTaskbarAttentionStyles(fallbackRules, true,
+    {fill: '#f9dedc', label: '#410e0b', previewTitle: '#8c1d18'}, 'static light');
 
 assertWindowButtonStyles(fallbackRules, false, {primary: '#d0bcff', onPrimary: '#381e72',
     hover: '#c4aff4', pressed: '#bea9ee', secondary: '#ccc2dc'});
@@ -1769,6 +1801,9 @@ for (const wallpaper of [seed, 0xff4285f4, 0xfffbbc04, 0xff6750a4, 0xff993333, 0
                     label: hex(roles.onSurfaceVariant), active: hex(roles.onSecondaryContainer),
                     fill: hex(roles.secondaryContainer), outline: hex(roles.outline), accent: hex(roles.primary),
                     icon: hex(roles.tertiary)}, tag);
+            assertTaskbarAttentionStyles([...fallbackRules, ...sheet], !scheme.isDark,
+                {fill: hex(roles.errorContainer), label: hex(roles.onErrorContainer),
+                    previewTitle: hex(scheme.isDark ? roles.error : scheme.errorPalette.tone(30))}, tag);
             const menu = actor('andromeda-owned-menu');
             const split = actor('quick-toggle-has-menu chromeos-qs-dual', menu);
             const grid = actor('quick-settings-grid', actor('andromeda-runtime', menu));

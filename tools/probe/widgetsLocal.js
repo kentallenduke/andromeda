@@ -278,12 +278,17 @@ export async function widgetsLocal(ext, check, {wait, paintFrame, poll, shot, pr
         try {
             await poll(() => chooser?.state === 0, 2000, 20); // ModalDialog.State.OPENED
             await wait(300);
-            const boxes = [];
+            let boxes = [];
             const find = actor => {
                 if (actor.has_style_class_name?.('check-box')) boxes.push(actor);
                 actor.get_children().forEach(find);
             };
-            if (chooser) find(chooser.contentLayout);
+            // Rows waiting for a layout report their natural width, which puts the checks outside them.
+            await poll(() => {
+                boxes = [];
+                if (chooser) find(chooser.contentLayout);
+                return boxes.length > 0 && boxes.every(box => box.get_parent().has_allocation() && box._box.has_allocation());
+            }, 2000, 20);
             const offsets = boxes.slice(0, 4).map(box => {
                 const row = box.get_parent(), bin = box._box;
                 const [, ry] = row.get_transformed_position(), [rw, rh] = row.get_transformed_size();

@@ -264,3 +264,84 @@ eight (glass-r13 board) and the go to wire it in. Until now a finish made no sou
     the new tab, so its finish counts as on screen while that tab shows and stays silent (also for needs you, before Rev 14).
   - After Clear finished, a second `Stop` with no new work in between makes a new card and chimes again; Claude sends one
     `Stop` per turn.
+
+## Rev 15 — Finished means finished; Codex and agy started by Claude show up (2026-12-22)
+User: "the finished state for agents (claude) is finishing too quickly. It should say finished when it deletes its worktrees and nothing is running. If it's asking a
+question, do the question one as usual. If it passes to codex, the codex session should be picked up", then "same thing goes with agy, if claude starts an agy instance it
+should show up". A fix of what the feature already claims to show, so inside the freeze.
+
+**Checked (2026-12-22, Claude Code 2.1.356, Codex 0.177.3, agy 1.6.2).**
+- Claude's `Stop` lists running commands and monitors in `background_tasks`, and `~/.claude/sessions/<pid>.json` says `busy` while a background agent runs and `shell` while a
+  command or monitor does. So running work already kept a session from finishing. The early finishes are turns that end with nothing running while the session's worktrees are open.
+- `codex exec` runs the plugin's `SessionStart`, `UserPromptSubmit`, `Stop` and `SessionEnd` hooks with the session bus in their environment; `agy -p` runs `SessionStart`, `PreInvocation`
+  and `Stop`. Started by Claude's Bash tool they have no controlling terminal (tty 0), which is why the reporter drops them, and Claude, with its terminal, is one of their ancestors.
+- Matching the creation time of a worktree's admin folder with the session's own `worktree add` calls found exactly the right worktrees for 90 sessions, in 2 to 6 ms each. Reading
+  the path out of the command would miss about one in nine (`$W`, loops).
+
+**Open worktrees (Claude Code only).** On `Stop` the reporter counts the linked git worktrees this session created that still exist, and sends their folders, `worktrees`.
+- From the transcript (`transcript_path`: absolute, `.jsonl`, a regular file, not a symlink, at most 256 MiB) take each `Bash` tool call whose command has `worktree add`, and each `EnterWorktree` call:
+  its time window is the call's timestamp - 1 s to its result's timestamp + 2 s, or open-ended without a result. No such call: none, and nothing else is read.
+- Repositories: for the folders those calls ran in (`cwd` on their lines), the repository around each and the ones directly inside it.
+- A worktree counts when the mtime of `<repo>/.git/worktrees/<name>/commondir` (git writes it once) falls in a window and the path in its `gitdir` file exists.
+- An unreadable item is skipped; any other failure gives none. No command and nothing else from the transcript leaves the hook; the folders go only to the Shell, as `cwd` does.
+
+**States.** `Stop`: a question gives waiting, as before; else background work gives working, as before; else open worktrees give **idle with detail `worktrees`**; else finished. Idle
+means no check, no sound and no place in the chip. The card says `1 worktree still open` or `${count} worktrees still open`. The session keeps the count of its last `Stop`, so
+the lost-report check (`claudeSettled`) ends a background state the same way: worktrees open gives idle, none gives finished.
+
+**Removed by someone else.** Another session often merges the work and removes the worktrees. So `worktrees` is the list of their folders (at most 8, 200 characters each), not only their number, and each `_prune()` drops the ones
+whose `.git` file is gone. When an idle session has none left it becomes finished: the check shows, without a sound. No timer and no file monitor: the removing session's own reports and opening the popup run the check.
+A `Stop` that arrives after the removal is checked as soon as it is applied.
+
+**Codex and agy started by Claude.** When the nearest `codex` or `agy` has no controlling terminal, the reporter looks further up for a `claude` that has one. Found: it reports as usual, with `parent`
+= that Claude's pid, also for agy's print mode. Not found: exit, as before. A `claude -p` never reports, and print mode with a terminal of its own stays out.
+- (Rev 16 groups it in its Claude's card.) It gets a card and counts as working like any other session. Its title is its folder's name; Show and the desk are its Claude's window and tab. A prompt from it never binds a window.
+- It never needs you, never says finished and makes no sound: its Claude carries on from there. `UserPromptSubmit` gives working and `SessionEnd` removes it. All its other events change nothing.
+- 3 s after its own `Stop`, `StopFailure` or `Interrupt` a check removes it if its process is gone (agy has no `SessionEnd`); each run has its own 3 s, on one shared timer. It isn't removed on `Stop` itself, because a `Stop` hook such as the agy harness's test gate
+  can send the agent back to work. The usual `/proc` checks cover a run that was killed.
+
+**Wire.** `parent` (pid, 0 for none) and `worktrees` (an empty list for none) join the report; a report without them counts as none. `hooks.json` doesn't change, so the plugin version stays and Codex asks for nothing.
+
+**Checks.** `tools/agents-report-test.py`: child Codex and child agy print mode under Claude with and without a terminal, `claude -p` under Claude, worktree counting with real `git worktree add`/`remove` in a
+temporary repository (own, another session's, removed, `cwd` above the repository, hostile transcript paths). `tools/agent-sessions-test.js`: the states above, old reports, child events. Probe `agents`: the
+card text with no chip, then finished; a child card with Show going to the parent's window, no finish at its end.
+
+**Known limits.**
+- A worktree made by a script the session ran, by a subagent, or before `/clear` isn't known to be the session's. Two sessions adding worktrees in the same seconds can both count them.
+- A scheduled wakeup (`/loop`, a cron) isn't running work, so a session waiting for one can say finished.
+- Codex work that goes through the Codex plugin's shared app server (`/codex:rescue`) has no Claude among its ancestors once the server is detached, so it doesn't show.
+- `kill`ed agy runs without a `Stop` leave within 60 s, or with the next report.
+
+## Rev 16 — Codex and agy runs grouped in their Claude's card (2026-12-22, the user lifted the feature freeze for this one item)
+User: "if there's a claude session that opens up an agy and codex section, its card is a group that can collapse and expand?", then picked version A, "Rows in the card".
+Replaces the separate cards of Rev 15; the reporter and the wire don't change.
+
+**The group.** A run whose `parent` is the pid of a known Claude Code session has no card of its own: it is a row in that session's card, newest last. If that Claude isn't known (it started before the
+add-on, or has ended), the run keeps its own card as in Rev 15.
+- The group is one item everywhere: one card, one in the chip's count, one of the six cards. It has Claude's state, icon, tint and place in the order. A waiting Claude stays waiting while a run goes on.
+  Only if Claude is idle or finished while a run still goes on does the group count, sort and read as working; it never shows a check then.
+- The group finishes when its last run leaves and Claude had already finished: only then come the message, the check and the finish sound, through the usual gates.
+- Status line while the group is working: `Working with ${name}` for one run (`Codex`, `Antigravity`), `Working with ${count} agents` for more. The other states keep their own text.
+- A card with runs has no dismiss button and ignores Delete (Rev 10's rule: something is working). Clear finished leaves it.
+
+**The arrow.** Only on a card with runs: a 32 px round button at the end of the row, after the time or Show, `andromeda-expand-more-symbolic` 18 px on the plate's fill, the card's own hover and focus looks. A click
+opens or closes the group and never opens the terminal; a click anywhere else on the card does what it did.
+- Closed at first. Open or closed is remembered per Claude session while it is known, also after its runs end and new ones start. It never opens or closes by itself. When the last run ends the arrow and rows go.
+- The arrow turns 180 degrees and the rows are uncovered over 200 ms with STANDARD; at once with animations off or reduced motion.
+- Keyboard: Tab goes from the card to the arrow and on, Shift+Tab back; Enter and Space work the arrow. Name `Show agents started by ${title}` / `Hide agents started by ${title}`, with the accessible
+  expanded state. If the arrow had the focus when it goes, the card takes it.
+
+**The rows.** Under a 1 px line across the card (black at 12% light, white at 10% dark), each 42 px high at the default text size and growing with Large Text: a 28 px plate with the agent's 14 px icon and the working ring,
+18 px from the card's start edge; the agent's name (9.75 pt, 600) and the folder's name (9 pt, secondary, ellipsized) on one line; the time at the end. The last row has 5 px more below it. Rows aren't buttons.
+The card's accessible name adds the status line only; an open row's text can be read on its own. All of it mirrors right to left.
+
+**Height.** The list grows with an open group up to a fixed cap: the height of six closed cards and their five gaps, also when there are fewer cards (a missing card counts as the tallest one there). Only content taller
+than that, or than a short work area allows, scrolls and gets the room for the scroll bar, whether from more cards or from open groups; otherwise the cards keep their width when a group opens. Opening a
+group near the end scrolls its rows into view.
+
+**Checks.** `tools/agent-sessions-test.js`: grouping, unknown parent, order, chip count and state for each Claude state, status text. Probe `agents`: closed and open card, the arrow by click and keyboard, a click on the arrow doesn't
+activate the terminal, two runs ending one by one, remembered state, the cap with an open group, a run without a known Claude, no dismiss; at scale 1, 1.667, 2 and Large Text, with shots in light and dark.
+
+**Known limits.**
+- With two or more runs the closed card says only how many; the names don't fit beside the time and the arrow.
+- A closed card doesn't show how long each run has been going.

@@ -5,7 +5,7 @@ import Shell from 'gi://Shell';
 import St from 'gi://St';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
-import {allocatedBounds, bouncerKeyboardDevice, disableFeatures, featureReady, mode, paintFrame, paintsActor, poll,
+import {allocatedBounds, bouncerKeyboardDevice, disableFeatures, featureReady, mode, motionPreferenceSettled, paintFrame, paintsActor, poll,
     probeDesktop, probeScale, shellErrorsSince, shellLogOffset, shot, spawnTaskbarWindow, wait} from '../common.js';
 import {tapKey} from '../interactionPerf.js';
 
@@ -410,6 +410,268 @@ export async function drawerAnswers(ext, check) {
                 state._weatherCache = originalWeatherCache;
                 drawer._webSuggestionsClient = originalWeb;
             }
+        }
+    });
+}
+
+export async function drawerAnswerCarousel(ext, check) {
+    await withSearch(ext, check, 'drawerAnswerCarousel', async ({drawer, settings, iface, save, search, shots, until}) => {
+        const {DrawerAnswerCarousel} = await import(`file://${ext.path}/features/drawerAnswerCarousel.js`);
+        const state = drawer._answers;
+        const originalWiki = state._wikipedia;
+        const originalWeb = drawer._webSuggestionsClient;
+        const originalLaunch = Gio.AppInfo.launch_default_for_uri;
+        const requests = [], photos = [], webRequests = [], launches = [];
+        const article = {title: 'Chicken', description: 'Domesticated subspecies of red junglefowl',
+            text: 'The chicken is the domesticated subspecies of the red junglefowl.',
+            thumbnail: 'https://upload.wikimedia.org/example.png', url: 'https://en.wikipedia.org/wiki/Chicken'};
+        const png = GLib.base64_decode('iVBORw0KGgoAAAANSUhEUgAAAKAAAABkAQMAAAA7eKnMAAAABlBMVEUwK1F3cazcRxERAAAAKklEQVR42mNgAALG/3DQwAADo4KjgiQKglijgqOCo4KDT3C0sBoVpJIgAN56xgklDjAQAAAAAElFTkSuQmCC');
+        const photoBytes = new GLib.Bytes(png);
+        const suggestions = Array.from({length: 12}, (_, i) => `Chicken search suggestion ${i + 1}`);
+        const pointer = global.stage.context.get_backend().get_default_seat()
+            .create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
+        const [pointerX, pointerY] = global.get_pointer();
+        const keyboard = bouncerKeyboardDevice();
+        const natural = new Gio.Settings({schema_id: 'org.gnome.desktop.peripherals.touchpad'})
+            .get_boolean('natural-scroll') ? 1 : -1;
+        const now = () => GLib.get_monotonic_time();
+        const finger = (dx, dy, flags = Clutter.ScrollFinishFlags.NONE) =>
+            pointer.notify_scroll_continuous(now(), dx * natural, dy * natural, Clutter.ScrollSource.FINGER, flags);
+        const pointAt = async (target, pick = target) => {
+            await until('pointer target allocated', () => target.has_allocation());
+            drawer._scrollToButton(target);
+            await paintFrame();
+            const {x, y, width, height} = allocatedBounds(target);
+            pointer.notify_absolute_motion(now(), Math.round(x + width / 2), Math.round(y + height / 2));
+            await until('pointer on carousel target', () => {
+                const [px, py] = global.get_pointer();
+                const actor = global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE, px, py);
+                return actor && pick.contains(actor) && Math.abs(px - x - width / 2) <= 1 &&
+                    Math.abs(py - y - height / 2) <= 1;
+            });
+        };
+        const click = async (target, pick) => {
+            await pointAt(target, pick);
+            pointer.notify_button(now(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.PRESSED);
+            await wait(35);
+            pointer.notify_button(now(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.RELEASED);
+        };
+        const row = () => drawer._resultRows.get('dictionary');
+        const wiki = () => row()._items[1].card;
+        const definition = () => row()._items[0].card;
+        const edge = () => row()._drawerButtons.at(-1);
+        const texts = actor => searchLabels(actor).map(label => label.text);
+        const allButtons = () => drawer._resultButtons.filter(button => row().contains(button));
+        const searchDefinition = async (query = 'chickens') => {
+            await search(query);
+            await drawer._dictionarySearch;
+            await until('definition carousel allocated', () =>
+                row() instanceof DrawerAnswerCarousel && row().has_allocation() && !drawer._resultsRenderId);
+            check('drawerAnswerCarousel: a new search starts on the definition',
+                row().selectedIndex === 0 && row()._position === 0);
+        };
+        const settle = async (index, label) => {
+            await until(label, () => row()?.selectedIndex === index && row()._position === index &&
+                !row()._timeline && !row().scrolling && !drawer._resultsRenderId);
+            await paintFrame();
+        };
+        const key = symbol => tapKey(keyboard, symbol);
+        const forward = () => row().rtl ? Clutter.KEY_Left : Clutter.KEY_Right;
+        const back = () => row().rtl ? Clutter.KEY_Right : Clutter.KEY_Left;
+        const resolveArticle = async request => {
+            request.resolve(article);
+            await until('article and footer visible', () => wiki().mapped &&
+                texts(wiki()).includes(article.text) && texts(wiki()).includes('Wikipedia · CC BY-SA 4.0'));
+            await until('thumbnail requested', () => photos.length > 0);
+            photos.shift().resolve(photoBytes);
+            const photo = wiki().child.first_child.last_child;
+            await until('photo paints in article', () => photo.has_allocation() && paintsActor(photo) &&
+                photo.first_child.content);
+        };
+        try {
+            await motionPreferenceSettled(ext);
+            save(iface, 'enable-animations');
+            iface.set_boolean('enable-animations', true);
+            const motion = new Gio.Settings({schema_id: 'org.gnome.desktop.a11y.interface'});
+            save(motion, 'reduced-motion');
+            motion.set_string('reduced-motion', 'no-preference');
+            state._wikipedia = {
+                search(topic, token) {
+                    return new Promise(resolve => requests.push({topic, token, resolve}));
+                },
+                thumbnail(url, token) {
+                    return new Promise(resolve => photos.push({url, token, resolve}));
+                },
+                destroy() {},
+            };
+            drawer._webSuggestionsClient = {
+                search: () => new Promise(resolve => webRequests.push(resolve)),
+                destroy() {},
+            };
+            Gio.AppInfo.launch_default_for_uri = url => {
+                launches.push(url);
+                return true;
+            };
+            settings.set_boolean('drawer-dictionary', true);
+            await search('chickens');
+            await until('switch off gives the plain dictionary card', () =>
+                row() && !(row() instanceof DrawerAnswerCarousel) && row()._drawerButtons.length === 2);
+            check('drawerAnswerCarousel: plain card makes no request', !requests.length);
+
+            settings.set_boolean('drawer-web-suggestions', true);
+            settings.set_boolean('drawer-wikipedia', true);
+            await searchDefinition();
+            let carousel = row();
+            const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+            const definitionHeight = carousel.allocation.get_height();
+            const [first, second] = carousel._items;
+            check('drawerAnswerCarousel: visible 56 px Wikipedia edge, 8 px gap and no hidden article controls',
+                edge().mapped && edge().accessible_name === 'Show Wikipedia article' &&
+                Math.abs(second.allocation.get_width() - 56 * scale) <= 1 &&
+                Math.abs(first.allocation.get_width() + second.allocation.get_width() + 8 * scale -
+                    carousel.allocation.get_width()) <= 1 &&
+                !wiki().mapped && !wiki().can_focus && allButtons().length === 3);
+            await shots('answer-carousel-definition', definition);
+            // The color schemes in the shots reload the search providers, which restarts the search.
+            await searchDefinition('chicken');
+            carousel = row();
+            await wait(550);
+            check('drawerAnswerCarousel: visible edge sends nothing', !requests.length && !drawer._resultRows.has('wikipedia-prompt'));
+            await click(edge());
+            await settle(1, 'edge click selects Wikipedia');
+            check('drawerAnswerCarousel: one request uses the dictionary headword',
+                requests.length === 1 && requests[0].topic === 'chicken');
+            check('drawerAnswerCarousel: loading holds definition height',
+                texts(wiki()).includes('Looking on Wikipedia…') && carousel.allocation.get_height() === definitionHeight);
+            requests[0].resolve(null);
+            await until('failure in the selected card', () => texts(wiki()).includes("Couldn't get an article from Wikipedia"));
+
+            wiki().grab_key_focus();
+            key(back());
+            await settle(0, 'Left selects the definition');
+            check('drawerAnswerCarousel: Left transfers focus to the definition', definition().has_key_focus());
+            definition()._drawerButtons.at(-1).grab_key_focus();
+            key(forward());
+            await settle(1, 'Right past Copy selects Wikipedia again');
+            check('drawerAnswerCarousel: Right transfers focus and retries the failed headword',
+                requests.length === 2 && requests[1].topic === 'chicken' && wiki().has_key_focus());
+            webRequests.at(-1)(suggestions);
+            await until('late web suggestions rendered', () =>
+                drawer._resultRows.has(`web-suggestion:${suggestions.at(-1)}`) && !drawer._resultsRenderId);
+            check('drawerAnswerCarousel: provider render keeps selection, focus and request',
+                row() === carousel && row().selectedIndex === 1 && wiki().has_key_focus() && requests.length === 2);
+            await resolveArticle(requests[1]);
+            await until('article height settled', () => !carousel._heightTimeline && row().has_allocation());
+            check('drawerAnswerCarousel: article and next result follow its height and keep focus',
+                carousel.allocation.get_height() === wiki().allocation.get_height() &&
+                drawer._resultSections.get('web').header.allocation.y1 >= carousel.allocation.y2 &&
+                wiki().has_key_focus() && allButtons().length === 4);
+            await shots('answer-carousel-article', wiki);
+
+            key(Clutter.KEY_Down);
+            await until('Down leaves the carousel', () => drawer._resultSections.get('web').header.has_key_focus());
+            wiki().grab_key_focus();
+            key(Clutter.KEY_Up);
+            await until('Up returns to search', () => drawer._entry.clutter_text.has_key_focus());
+            await searchDefinition('what is a chicken');
+            await until('web fixture pending', () => !!drawer._webCancellable);
+            webRequests.at(-1)(suggestions);
+            await until('results can scroll vertically', () =>
+                drawer._scroll.vadjustment.upper > drawer._scroll.vadjustment.page_size);
+            await pointAt(edge());
+            drawer._entry.grab_key_focus();
+            const adjustment = drawer._scroll.vadjustment;
+            // At the very top this direction can pull the drawer closed, as over any other result.
+            adjustment.value = 4;
+            await paintFrame();
+            const start = adjustment.value;
+            finger(0, 35);
+            await until('a vertical gesture over the carousel reaches the drawer swipe', () => !!drawer._scrollSequence);
+            finger(40, 15);
+            finger(0, 0, Clutter.ScrollFinishFlags.VERTICAL);
+            await until('vertical scroll moved the results', () => adjustment.value > start);
+            check('drawerAnswerCarousel: vertical gesture stays vertical through horizontal wobble',
+                row()._position === 0 && requests.length === 2);
+            adjustment.value = 0;
+            await pointAt(edge());
+            const direction = row().rtl ? -1 : 1;
+            finger(direction * 100, 0);
+            const midSlide = await poll(() => Math.abs(row()._position - 0.5) < 0.01 && row().scrolling, 1000);
+            check('drawerAnswerCarousel: horizontal input follows the finger without a request',
+                midSlide && row().selectedIndex === 0 && requests.length === 2,
+                {position: row()._position, requests: requests.length});
+            if (midSlide) {
+                const sliding = row(), position = row()._position;
+                drawer._flushResults();
+                check('drawerAnswerCarousel: render keeps the same card and finger position mid-slide',
+                    row() === sliding && row()._position === position && row().scrolling);
+                if (mode === 'shots') {
+                    // Keep the live gesture in place until the frame is captured.
+                    const hold = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 35, () => {
+                        finger(0, 0.2);
+                        return GLib.SOURCE_CONTINUE;
+                    });
+                    try {
+                        await paintFrame();
+                        await shot(`drawer-answer-carousel-mid-slide-s${GLib.getenv('PROBE_SCALE') || 1}-text${GLib.getenv('PROBE_TEXT_SCALE') || 1}`, drawer._panel);
+                    } finally {
+                        GLib.source_remove(hold);
+                    }
+                }
+            }
+            await wait(300);
+            check('drawerAnswerCarousel: resting fingers choose nothing before release',
+                row().selectedIndex === 0 && row().scrolling && requests.length === 2);
+            if (row()._position === 0)
+                finger(direction * 100, 0);
+            finger(direction * 70, 0);
+            finger(0, 0, Clutter.ScrollFinishFlags.HORIZONTAL);
+            await settle(1, 'horizontal gesture settles on Wikipedia');
+            check('drawerAnswerCarousel: swipe sends one request on release', requests.length === 3 && requests[2].topic === 'chicken');
+            await searchDefinition();
+            check('drawerAnswerCarousel: new search cancels the previous lookup', requests[2].token.is_cancelled());
+            requests[2].resolve(article);
+            const closing = row();
+            edge()._drawerActivate();
+            const closingRequest = requests.at(-1);
+            drawer.close(false);
+            check('drawerAnswerCarousel: close cancels the lookup, scroll and slide',
+                closingRequest !== requests[2] && closingRequest.token.is_cancelled() &&
+                !closing._timeline && !closing._scrollTimeout && !state._query && !row());
+            closingRequest.resolve(article);
+
+            for (const source of ['Open in Wikipedia', 'body', 'footer', 'Enter from search']) {
+                await searchDefinition();
+                edge()._drawerActivate();
+                await settle(1, 'Wikipedia selected for launch');
+                const request = requests.at(-1);
+                await resolveArticle(request);
+                const count = launches.length;
+                if (source === 'Enter from search') {
+                    drawer._entry.grab_key_focus();
+                    key(Clutter.KEY_Return);
+                } else if (source === 'Open in Wikipedia') {
+                    await click(wiki()._drawerButtons.find(button => button.accessible_name === source));
+                } else {
+                    const text = source === 'body' ? article.text : 'Wikipedia · CC BY-SA 4.0';
+                    await click(searchLabels(wiki()).find(label => label.text === text), wiki());
+                }
+                await until(`${source} closes the drawer and opens Wikipedia`, () => !drawer.isOpen && launches.length > count);
+                check(`drawerAnswerCarousel: ${source} launches the exact article once`,
+                    launches.length === count + 1 && launches.at(-1) === article.url);
+            }
+        } finally {
+            drawer.close(false);
+            for (const request of requests)
+                request.resolve(null);
+            for (const photo of photos)
+                photo.resolve(null);
+            for (const reply of webRequests)
+                reply([]);
+            pointer.notify_absolute_motion(now(), pointerX, pointerY);
+            Gio.AppInfo.launch_default_for_uri = originalLaunch;
+            state._wikipedia = originalWiki;
+            drawer._webSuggestionsClient = originalWeb;
         }
     });
 }

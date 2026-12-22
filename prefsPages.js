@@ -358,6 +358,8 @@ export class PreferencesPages {
                 'Drop a dragged window on a layout at the top of the screen'),
             this._switch(settings, 'window-tiling-snap-assist', 'Window suggestions',
                 'After you snap a window to one side, pick another window for the other side'),
+            this._switch(settings, 'picture-in-picture-enabled', 'Picture-in-Picture',
+                'Keep floating videos on top and on every desk, and resize them with two fingers'),
             this._choice(settings, 'window-tiling-divider-placeholder', 'Resize placeholder',
                 'Show app icons over side-by-side windows while you drag the divider between them',
                 [['auto', 'Automatic'], ['always', 'Always'], ['never', 'Never']]),
@@ -375,7 +377,7 @@ export class PreferencesPages {
                 settings.set_boolean('drawer-web-suggestions-asked', true);
         });
         const wikipedia = this._switch(settings, 'drawer-wikipedia', 'Wikipedia in search',
-            'Answers "who is" and "what is" questions. The question is sent to Wikipedia.');
+            'Answers "who is" and "what is" questions and adds an article beside definitions. What it looks up is sent to Wikipedia.');
         wikipedia.connect('notify::active', () => {
             if (!this._uninstalling)
                 settings.set_boolean('drawer-wikipedia-asked', true);

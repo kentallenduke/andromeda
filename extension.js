@@ -159,6 +159,7 @@ const FEATURES = [
     ['redundant-apps', ['redundantApps.js', 'RedundantAppsFeature'], ['user']],
     ['window-tiling', ['windowTiling.js', 'WindowTilingFeature'], ['user']],
     ['window-corners', ['windowCorners.js', 'WindowCornersFeature'], ['user']],
+    ['picture-in-picture', ['pictureInPicture.js', 'PictureInPictureFeature'], ['user', 'unlock-dialog']],
     ['window-menu', ['windowMenu.js', 'WindowMenuFeature'], ['user']],
     ['desks', ['desks.js', 'DesksFeature'], ['user']],
     ['desk-switcher', ['deskSwitcher.js', 'DeskSwitcherFeature'], ['user']],

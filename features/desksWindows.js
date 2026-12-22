@@ -284,10 +284,12 @@ export class DesksWindows {
             }
             this._layoutStrategy = new DeskLayoutStrategy(feature, this);
             const workspace = this._container.get_parent();
+            const half = overview._isHalfWorkspace(workspace);
             const tiling = feature._feature._extension._features?.get('window-tiling');
             // Read frame/header/clone bounds once per layout. Allocation or focus
             // changes during the transition must never change packing inputs.
-            const items = this._sortedWindows.filter(preview => preview.metaWindow !== anchor).map(preview => {
+            const items = this._sortedWindows.filter(({metaWindow}) =>
+                metaWindow !== anchor && (!half || !overview._half.skipTiling(metaWindow))).map(preview => {
                 const window = preview.metaWindow;
                 const {x, y, width, height} = window.get_frame_rect();
                 const minimized = window.minimized;
@@ -297,7 +299,7 @@ export class DesksWindows {
             });
             const {items: inputs, keepWithNext} = orderTiledWindows(items);
             const windows = inputs.map(({preview}) => preview);
-            return {windows, inputs, keepWithNext, packBounds: overview.packBounds(workspace), half: overview._isHalfWorkspace(workspace)};
+            return {windows, inputs, keepWithNext, packBounds: overview.packBounds(workspace), half};
         });
         // WorkspaceLayout._getWindowSlots truncates the live box and adjusts it
         // for measured chrome. Packing already includes the constant strip/ring;

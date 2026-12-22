@@ -130,7 +130,8 @@ import {
     untrustedLauncher,
 } from './steps/desktop.js';
 import {keepDisplayOn} from './steps/display-awake.js';
-import {drawerAnswers, drawerCalculator, drawerClipboardNotes, drawerCommands, drawerDownloadsDesks, drawerSearchSwitches, drawerShortcuts}
+import {drawerAnswerCarousel, drawerAnswers, drawerCalculator, drawerClipboardNotes, drawerCommands, drawerDownloadsDesks,
+    drawerSearchSwitches, drawerShortcuts}
     from './steps/drawer-scopes.js';
 import {dictationIntro, drawerMic, drawerMicDetect, drawerTranslate, drawerTranslateVoice} from './steps/drawer-voice.js';
 import {
@@ -1436,6 +1437,8 @@ function retainVirtualDevices() {
 async function taskbarAttention(ext, check) {
     if (!['keyfile', 'memory'].includes(GLib.getenv('GSETTINGS_BACKEND')))
         throw new Error('taskbarAttention requires isolated settings');
+    const {ATTENTION_GLOW_HOLD} = await import(`file://${ext.path}/lib/attentionMotion.js`);
+    const holdOpacity = Math.round(255 * ATTENTION_GLOW_HOLD);
     const settings = ext.stateObj._settings;
     const desktop = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
     const keys = ['taskbar-attention', 'taskbar-always-show', 'taskbar-window-titles', 'taskbar-position', 'bar-size'];
@@ -1489,31 +1492,86 @@ async function taskbarAttention(ext, check) {
         check('taskbarAttention: visible button hops and describes the request', await poll(() =>
             hasAttention(button()) && button().get_accessible().get_description() === 'Needs attention' &&
             button()._attentionTimeline));
-        const repeatArmed = () => button()._attentionRepeatId > 0 && !button()._attentionTimeline;
-        const fireRepeat = () => {
-            const target = button();
-            const id = target._attentionRepeatId;
-            if (!id)
+        check('taskbarAttention: the running line paints in fixed red', await poll(() => {
+            const line = button()._indicator;
+            if (!line.mapped)
                 return false;
-            target._attentionRepeatId = 0;
-            GLib.source_remove(id);
+            const {red, green, blue, alpha} = line.get_theme_node().get_background_color();
+            return red === 0xdc && green === 0x3a && blue === 0x30 && alpha === 255;
+        }));
+        const glowCentered = () => {
+            const target = button();
+            if (!target)
+                return false;
+            const {_attentionFill: glow, _iconPlate: plate} = target;
+            if (!glow.mapped || !glow.has_allocation() || !plate.has_allocation())
+                return false;
+            const a = allocatedBounds(glow);
+            const b = allocatedBounds(plate);
+            return a.width > b.width && a.height > b.height &&
+                Math.abs(a.x + a.width / 2 - b.x - b.width / 2) <= 1 &&
+                Math.abs(a.y + a.height / 2 - b.y - b.height / 2) <= 1;
+        };
+        check('taskbarAttention: the glow is centered on the normal plate', await poll(glowCentered));
+        const repeatArmed = () => !button()._attentionTimeline && button()._attentionGlowTimeline?.is_playing();
+        const fireRepeat = () => {
+            if (!repeatArmed())
+                return false;
+            const target = button();
             target._bar._repeatAttention(target);
             return true;
         };
-        check('taskbarAttention: the first run ends with a repeat pause', await poll(repeatArmed, 5000));
-        check('taskbarAttention: the pause leads to another run with the fill held',
-            fireRepeat() && button()._attentionTimeline && button()._attentionFill.opacity === 255);
+        check('taskbarAttention: the first run ends with a repeat pause', await poll(repeatArmed, 6000));
+        check('taskbarAttention: the resting glow is clipped at the monitor bottom and extends inward', await poll(() => {
+            const content = bar()._content;
+            const glow = button()._attentionFill;
+            if (!repeatArmed() || !content.has_clip || !content.has_allocation() || !glow.has_allocation())
+                return false;
+            const [, clipY, , clipHeight] = content.get_clip();
+            const clipTop = allocatedBounds(content).y + clipY;
+            const halo = allocatedBounds(glow);
+            const bottom = y + height;
+            return Math.abs(clipTop + clipHeight - bottom) < 0.5 && halo.bottom > bottom &&
+                halo.y >= clipTop && halo.y < bar()._restingRect.y;
+        }));
+        const pauseGlow = button()._attentionGlowTimeline;
+        const pauseOpacity = button()._attentionFill.opacity;
+        check('taskbarAttention: the glow pulses during the pause', await poll(() =>
+            repeatArmed() && pauseGlow?.is_playing() && Math.abs(button()._attentionFill.opacity - pauseOpacity) >= 2));
+        const repeatOpacity = button()._attentionFill.opacity;
+        check('taskbarAttention: the pause leads to another run without an opacity jump',
+            fireRepeat() && button()._attentionTimeline && !button()._attentionGlowTimeline && !pauseGlow?.is_playing() &&
+            button()._attentionFill.opacity === repeatOpacity && repeatOpacity >= Math.round(255 * 0.40));
+        const run = button()._attentionTimeline;
+        const pulsing = opacity => button()._attentionTimeline === run &&
+            Math.abs(button()._attentionFill.opacity - opacity) >= 2;
         button().popupMenu();
         const menu = button()._menu;
-        check('taskbarAttention: the open menu skips a due repeat',
-            await poll(repeatArmed, 5000) && menu.isOpen && fireRepeat() &&
-            !button()._attentionTimeline && !button()._attentionRepeatId);
+        const pulsedWithMenu = run && menu.isOpen && button()._attentionFill.opacity === repeatOpacity &&
+            await poll(() => menu.isOpen && pulsing(repeatOpacity), 750);
+        const closeOpacity = button()._attentionFill.opacity;
         menu.close({animate: false});
-        check('taskbarAttention: closing the menu arms a fresh pause', await poll(repeatArmed));
+        check('taskbarAttention: opening and closing the menu leaves the run and its pulse going',
+            pulsedWithMenu && button()._attentionFill.opacity === closeOpacity &&
+            await poll(() => !menu.isOpen && pulsing(closeOpacity), 750));
+        const glowHeld = () => !button()._attentionTimeline && !button()._attentionGlowTimeline &&
+            !button()._attentionRepeatId && button()._attentionFill.opacity === holdOpacity;
+        button().popupMenu();
+        check('taskbarAttention: a run ending with the menu open leaves the glow held with no pause',
+            menu.isOpen && button()._attentionTimeline === run && await poll(glowHeld, 6000));
+        menu.close({animate: false});
+        check('taskbarAttention: closing the menu after a run arms a fresh pause', await poll(repeatArmed));
+        const pausedGlow = button()._attentionGlowTimeline;
+        button().popupMenu();
+        const pausedByMenu = menu.isOpen && pausedGlow && !pausedGlow.is_playing() && glowHeld();
+        menu.close({animate: false});
+        check('taskbarAttention: the menu cancels a pause and closing it arms a fresh one',
+            pausedByMenu && await poll(() => repeatArmed() && button()._attentionGlowTimeline !== pausedGlow));
         button().emit('clicked', Clutter.BUTTON_PRIMARY);
         check('taskbarAttention: click focuses the waiting window and clears the state', await poll(() =>
             global.display.focus_window === waiting && !hasAttention(button()) &&
-            !button().get_accessible().get_description() && !button()._attentionTimeline && !button()._attentionRepeatId));
+            !button().get_accessible().get_description() && !button()._attentionTimeline && !button()._attentionRepeatId &&
+            !button()._attentionGlowTimeline));
 
         Main.activateWindow(cover);
         if (!await poll(() => global.display.focus_window === cover && windowMotionDone(cover), 5000))
@@ -1527,62 +1585,171 @@ async function taskbarAttention(ext, check) {
         waiting.unset_demands_attention();
         check('taskbarAttention: the preview ring clears live', !card(waiting)?._attentionRing.visible);
         previews.dismiss();
+        settings.set_string('bar-size', 'compact');
+        waiting.set_demands_attention();
+        check('taskbarAttention: the glow is centered on the offset compact plate', await poll(() =>
+            bar()?._plateOffset.y < 0 && glowCentered(), 2000));
+        waiting.unset_demands_attention();
+        const jumpRunning = () => bar()._attentionJump?.window === waiting && bar()._attentionJumpTimeline;
+        const jumpIdle = () => !bar()._attentionJump && !bar()._attentionJumpTimeline && !bar()._attentionJumpUnredirect;
+        const jumpPaused = () => jumpIdle() && bar()._attentionJumpRepeatId > 0;
+        const fireJumpRepeat = () => {
+            const target = bar();
+            if (!target._attentionJumpRepeatId)
+                return false;
+            GLib.source_remove(target._attentionJumpRepeatId);
+            target._repeatAttentionJump();
+            return true;
+        };
+        const jumpPlateVisible = edge => {
+            const clip = bar()._attentionJump?.actor;
+            const visual = clip?.get_first_child();
+            const glow = visual?.get_first_child();
+            const icon = visual?.get_last_child();
+            if (!icon?.mapped || !icon.has_allocation() || !glow.has_allocation())
+                return false;
+            const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+            const monitor = bar()._monitor;
+            const plate = allocatedBounds(icon);
+            const gap = edge === 'bottom' ? monitor.y + monitor.height - plate.bottom
+                : edge === 'left' ? plate.x - monitor.x : monitor.x + monitor.width - plate.right;
+            if (Math.abs(gap - 20 * scale) > 2 * scale)
+                return false;
+            const cx = Math.round(plate.x + plate.width / 2);
+            const cy = Math.round(plate.y + plate.height / 2);
+            const pick = (px, py) => global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE, px, py);
+            const offPlate = edge === 'bottom' ? pick(cx + plate.width / 2 + 2 * scale, cy)
+                : pick(cx, cy + plate.height / 2 + 2 * scale);
+            const diameter = bar()._sizes.iconPlate * scale;
+            const halo = allocatedBounds(glow);
+            const clipBounds = allocatedBounds(clip);
+            const haloFits = edge === 'bottom' ? halo.x >= clipBounds.x && halo.right <= clipBounds.right && halo.y >= clipBounds.y
+                : halo.y >= clipBounds.y && halo.bottom <= clipBounds.bottom &&
+                    (edge === 'left' ? halo.right <= clipBounds.right : halo.x >= clipBounds.x);
+            return plate.width === diameter && plate.height === diameter &&
+                glow.opacity === Math.round(255 * 0.95) && halo.width > diameter && halo.height > diameter && haloFits &&
+                pick(cx, cy) === icon && (!offPlate || !clip.contains(offPlate));
+        };
+        const stashed = () => bar()._hidden && !bar().visible && !taskbar._rebuildLater &&
+            global.display.focus_window === cover;
         settings.set_boolean('taskbar-always-show', false);
-        for (const [edge, size, color, markLength, markThickness] of [
-            ['bottom', 'normal', 'prefer-dark', 28, 4],
-            ['left', 'compact', 'prefer-light', 24, 3],
-            ['right', 'compact', 'prefer-dark', 24, 3],
+        for (const [edge, size, color] of [
+            ['bottom', 'normal', 'prefer-dark'],
+            ['left', 'compact', 'prefer-light'],
+            ['right', 'compact', 'prefer-dark'],
         ]) {
             settings.set_string('taskbar-position', edge);
             settings.set_string('bar-size', size);
             desktop.set_string('color-scheme', color);
             await ext.stateObj._features.get('dynamic-color')?.whenIdle();
             await motionPreferenceSettled(ext);
-            const stashed = () => bar()?._edgeName === edge && bar()._hidden && !bar().visible &&
-                !taskbar._rebuildLater && global.display.focus_window === cover;
-            if (!await poll(stashed, 5000))
+            if (!await poll(() => bar()._edgeName === edge && !bar()._alwaysShow && stashed(), 5000))
                 throw new Error(`The ${edge} taskbar did not stash`);
             waiting.set_demands_attention();
-            check(`taskbarAttention: ${edge} jump leaves the bar stashed`, await poll(() =>
-                stashed() && bar()._attentionJump?.window === waiting && !!bar()._attentionJumpTimeline));
-            check(`taskbarAttention: ${edge} jump leaves a scaled passive mark`, await poll(() => {
-                const mark = bar()._attentionMark;
-                const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
-                return stashed() && !bar()._attentionJump && mark?.mapped && mark.opacity === 255 &&
-                    mark.reactive === false &&
-                    Main.layoutManager._trackedActors.some(data => data.actor === mark && data.trackFullscreen) &&
-                    mark.width === (edge === 'bottom' ? markLength : markThickness) * scale &&
-                    mark.height === (edge === 'bottom' ? markThickness : markLength) * scale;
-            }, 4500));
+            check(`taskbarAttention: ${edge} jump leaves the bar stashed, with only the plate clickable`, await poll(() =>
+                stashed() && jumpRunning() && !bar()._attentionMark && jumpPlateVisible(edge), 2500));
+            if (edge === 'bottom') {
+                check('taskbarAttention: the stashed run ends with a pause and no mark',
+                    await poll(() => stashed() && jumpPaused() && !bar()._attentionMark, 4000));
+                check('taskbarAttention: the stashed pause leads to another jump', fireJumpRepeat() && jumpRunning());
+                const paused = await poll(jumpPaused, 4000);
+                waiting.unset_demands_attention();
+                check('taskbarAttention: clearing the stashed request cancels its pending repeat',
+                    paused && jumpIdle() && !bar()._attentionJumpRepeatId);
+                waiting.set_demands_attention();
+                const running = jumpRunning();
+                globalThis._probePointer.notify_absolute_motion(GLib.get_monotonic_time(), x + 16, y + height - 1);
+                check('taskbarAttention: reveal cancels the lone icon and starts a pulsing button pause', running &&
+                    await poll(() => button().mapped && !bar()._hidden && jumpIdle() &&
+                        !bar()._attentionJumpRepeatId && repeatArmed()));
+                check('taskbarAttention: a revealed auto-hide button repeats', fireRepeat() && button()._attentionTimeline);
+                globalThis._probePointer.notify_absolute_motion(GLib.get_monotonic_time(), x + width / 2, y + height / 2);
+            }
             waiting.unset_demands_attention();
-            check(`taskbarAttention: ${edge} mark clears with the window flag`, !bar()._attentionMark);
         }
 
+        settings.set_boolean('taskbar-always-show', true);
+        settings.set_string('taskbar-position', 'bottom');
+        if (!await poll(() => bar()._alwaysShow && bar()._edgeName === 'bottom' &&
+            button()?.mapped && button()._iconPlate.has_allocation() && !taskbar._rebuildLater, 5000))
+            throw new Error('The taskbar attention always-shown bar did not settle');
+        const restingPlate = allocatedBounds(button()._iconPlate);
+        const restingCenter = restingPlate.x + restingPlate.width / 2;
         cover.make_fullscreen();
-        if (!await poll(() => bar()._monitor.inFullscreen, 5000))
-            throw new Error('The taskbar attention cover did not enter fullscreen');
+        const slides = ext.stateObj._features.get('fullscreen-bar-slide');
+        if (!await poll(() => bar()._monitor.inFullscreen && !slides?.isSliding(bar().monitorIndex), 5000))
+            throw new Error('The taskbar attention cover did not settle in fullscreen');
         waiting.set_demands_attention();
-        check('taskbarAttention: fullscreen queues the request without painting', hasAttention(button()) &&
-            bar()._attentionFullscreen.has(waiting) && !bar()._attentionJump && !bar()._attentionMark &&
-            !button()._attentionTimeline);
-        cover.unmake_fullscreen();
-        check('taskbarAttention: fullscreen exit plays the queued jump',
-            await poll(() => !bar()._monitor.inFullscreen && bar()._attentionJump?.window === waiting, 5000));
+        check('taskbarAttention: the lone icon jumps over fullscreen from its resting slot with unredirect held',
+            await poll(() => {
+                if (!jumpRunning() || !bar()._attentionJumpUnredirect || !jumpPlateVisible('bottom'))
+                    return false;
+                const {actor} = bar()._attentionJump;
+                const siblings = Main.uiGroup.get_children();
+                const plate = allocatedBounds(actor.get_first_child().get_last_child());
+                return siblings.indexOf(actor) > siblings.indexOf(global.window_group) &&
+                    Math.abs(plate.x + plate.width / 2 - restingCenter) <= 1 &&
+                    hasAttention(button()) && !bar().visible && !bar()._attentionMark;
+            }, 2500));
+        check('taskbarAttention: fullscreen releases unredirect between runs', await poll(jumpPaused, 4000));
+        check('taskbarAttention: fullscreen repeats with a new unredirect hold',
+            fireJumpRepeat() && jumpRunning() && bar()._attentionJumpUnredirect);
         waiting.unset_demands_attention();
+        check('taskbarAttention: clearing mid-run releases fullscreen unredirect and removes the repeat',
+            jumpIdle() && !bar()._attentionJumpRepeatId);
+
+        waiting.set_demands_attention();
+        desktop.set_boolean('enable-animations', false);
+        check('taskbarAttention: disabling animations ends the fullscreen jump without an edge mark',
+            await poll(() => !St.Settings.get().enable_animations && jumpIdle() &&
+                !bar()._attentionJumpRepeatId && !bar()._attentionMark, 5000));
+        desktop.set_boolean('enable-animations', true);
+        check('taskbarAttention: turning animations back on starts with a fullscreen pause',
+            await poll(jumpPaused, 5000));
+        fireJumpRepeat();
+        cover.unmake_fullscreen();
+        check('taskbarAttention: leaving fullscreen cancels the jump and starts a fresh button pause after the slide',
+            await poll(() => !bar()._monitor.inFullscreen && !slides?.isTaskbarSlidingIn(bar()) &&
+                jumpIdle() && !bar()._attentionJumpRepeatId && repeatArmed(), 5000));
+        check('taskbarAttention: the button hops after the fullscreen exit pause', fireRepeat() && button()._attentionTimeline);
+        waiting.unset_demands_attention();
+
         desktop.set_boolean('enable-animations', false);
         if (!await poll(() => !St.Settings.get().enable_animations, 5000))
             throw new Error('The taskbar attention animation setting did not settle');
         waiting.set_demands_attention();
-        check('taskbarAttention: animations off shows the stashed mark immediately',
-            bar()._attentionMark?.opacity === 255 && !bar()._attentionJump && !button()._attentionTimeline);
+        check('taskbarAttention: animations off leaves the shown bar held without an edge mark',
+            hasAttention(button()) && jumpIdle() && !bar()._attentionMark && !button()._attentionTimeline);
+        settings.set_boolean('taskbar-always-show', false);
+        check('taskbarAttention: animations off shows the passive compact mark on the stashed bar', await poll(() => {
+            const mark = bar()._attentionMark;
+            const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+            return stashed() && jumpIdle() && !bar()._attentionJumpRepeatId && mark?.mapped && mark.opacity === 255 &&
+                !mark.reactive && mark.width === 24 * scale && mark.height === 3 * scale &&
+                Main.layoutManager._trackedActors.some(data => data.actor === mark && data.trackFullscreen);
+        }, 5000));
         waiting.unset_demands_attention();
+        check('taskbarAttention: clearing the reduced-motion request removes the mark', !bar()._attentionMark);
         desktop.set_boolean('enable-animations', true);
 
-        settings.set_boolean('taskbar-always-show', true);
-        settings.set_string('taskbar-position', 'bottom');
         settings.set_boolean('taskbar-window-titles', true);
         const titleButton = window => bar()._windowButtons.get(window.get_stable_sequence());
-        if (!await poll(() => St.Settings.get().enable_animations && titleButton(waiting)?.mapped &&
+        if (!await poll(() => St.Settings.get().enable_animations && stashed() &&
+            titleButton(waiting)?._slot.visible && titleButton(sibling)?._slot.visible && !bar()._titleLayoutDirty, 5000))
+            throw new Error('The stashed taskbar attention title slots did not settle');
+        waiting.set_demands_attention();
+        sibling.set_demands_attention();
+        const canClickJump = taskbar.attentionWindow(button().app) === sibling &&
+            await poll(() => stashed() && jumpRunning() && jumpPlateVisible('bottom'), 2500);
+        if (canClickJump)
+            bar()._attentionJump.actor.get_first_child().get_last_child().emit('clicked', Clutter.BUTTON_PRIMARY);
+        check('taskbarAttention: the stashed title jump focuses its own waiting window', canClickJump &&
+            await poll(() => global.display.focus_window === waiting && taskbar.attentionWindow(button().app) === sibling));
+        waiting.unset_demands_attention();
+        sibling.unset_demands_attention();
+        Main.activateWindow(cover);
+        settings.set_boolean('taskbar-always-show', true);
+        if (!await poll(() => global.display.focus_window === cover && titleButton(waiting)?.mapped &&
             titleButton(sibling)?.mapped && !taskbar._rebuildLater && !bar()._titleLayoutDirty, 5000))
             throw new Error('The taskbar attention title buttons did not settle');
         waiting.set_demands_attention();
@@ -2146,10 +2313,11 @@ async function run() {
         await step('dictationIntro', () => dictationIntro(ext, check));
     }
     if (['', 'shots', 'app-drawer', 'drawer-search'].includes(mode) ||
-        only.some(name => ['drawerAnswers', 'drawerCalculator', 'drawerClipboardNotes', 'drawerShortcuts', 'drawerDownloadsDesks',
-            'drawerCommands', 'drawerSearchSwitches'].includes(name))) {
+        only.some(name => ['drawerAnswerCarousel', 'drawerAnswers', 'drawerCalculator', 'drawerClipboardNotes',
+            'drawerShortcuts', 'drawerDownloadsDesks', 'drawerCommands', 'drawerSearchSwitches'].includes(name))) {
         await step('drawerCalculator', () => drawerCalculator(ext, check));
         await step('drawerAnswers', () => drawerAnswers(ext, check));
+        await step('drawerAnswerCarousel', () => drawerAnswerCarousel(ext, check));
         await step('drawerClipboardNotes', () => drawerClipboardNotes(ext, check));
         await step('drawerShortcuts', () => drawerShortcuts(ext, check));
         await step('drawerDownloadsDesks', () => drawerDownloadsDesks(ext, check));
@@ -2906,6 +3074,17 @@ async function run() {
         } finally { await restoreScale?.(); }
     });
     await step('mediaScroll', () => media(ext, check, true));
+    await step('widgetHandles', async () => {
+        const requested = Number(GLib.getenv('PROBE_SCALE') || 1);
+        const layoutMode = Number.isInteger(requested) && requested > 1 ? 2 : null;
+        const restoreScale = requested !== 1 ? await probeScale(check, requested, false, layoutMode) : null;
+        try {
+            if (requested !== 1)
+                check('widgetHandles: requested display scale is active', Math.abs(restoreScale?.scale - requested) < 0.01);
+            await recentFeaturesProbe('widgetHandles', ext, check);
+        } finally { await restoreScale?.(); }
+    });
+    await step('widgetRemoval', () => recentFeaturesProbe('widgetRemoval', ext, check));
     await step('widgetLimit', () => recentFeaturesProbe('widgetLimit', ext, check));
     await step('desktopClearFade', () => recentFeaturesProbe('desktopClearFade', ext, check));
     await step('qsNightLightLayout', () => recentFeaturesProbe('qsNightLightLayout', ext, check));
@@ -3291,6 +3470,16 @@ async function run() {
             await windowCornersLookProbe(ext, check, {featureReady, paintFrame, poll, wait, log,
                 shellLogOffset, shellErrorsSince, motionPreferenceSettled,
                 pointer: globalThis._probePointer, keyboard: bouncerKeyboardDevice()});
+        } finally {
+            await restoreScale?.();
+        }
+    });
+    await step('pictureInPicture', async () => {
+        const {pictureInPictureProbe} = await import(`file://${ext.path}/tools/probe/pictureInPicture.js`);
+        const restoreScale = Number(GLib.getenv('PROBE_SCALE') || 1) !== 1 ? await probeScale(check) : null;
+        try {
+            await pictureInPictureProbe(ext, check, {featureReady, paintFrame, poll, wait, motionPreferenceSettled,
+                shellLogOffset, shellErrorsSince});
         } finally {
             await restoreScale?.();
         }

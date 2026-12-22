@@ -42,6 +42,7 @@ equal(NORMAL.windowTitle, {height: 48, paddingStart: 4, paddingEnd: 16, gap: 10,
     'Normal window title');
 equal(COMPACT.windowTitle, {height: 32, paddingStart: 2, paddingEnd: 12, gap: 6, fontSize: 13, maxWidthEm: 11.43},
     'Compact window title');
+equal([NORMAL.attentionHop, COMPACT.attentionHop], [32, 24], 'Attention hop lifts');
 
 const monitor = {x: -1280, y: 40, width: 1280, height: 800};
 const largeMonitor = {x: 0, y: 0, width: 1536, height: 960};

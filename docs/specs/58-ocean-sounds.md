@@ -766,3 +766,25 @@ this one item). A user-requested addition to the kept sounds, like Rev 24. New t
 (F#5 -> E5, then A4 + E5 + A5; 1.0 s, -18 LUFS, md5 b78d529fe4fd4ce3f52cf7ead26a459b), also in AndromedaOS
 `andromeda-os/stereo/accepted/`. No freedesktop equivalent and no fallback: callers use `themeSound('agent-done', null)`
 and stay silent without it. No switch of its own; the Agents add-on's `agents-sound` covers it.
+
+## *Rev 26* Sign in is "Wide glass" (user, 2026-12-22)
+User: "wide glass should be the new login sound default. Save the old one as a backup though." Picked by ear from the
+sign-in soundboard, over 12 later remakes of it. `stereo/desktop-login.oga` only (3.0 s, was 2.6 s; loudest moment
+-12.0 LUFS as before, peak -4.4 dBFS, md5 97d61bad88ef33a1ed99c1a1b6e1a312); no code changes. An A major breath swells in, a five-note
+chord rolls up on deep glass at 0.74 s, and a C♯5 answers at 1.16 s with the air blooming out of it. Made by AndromedaOS
+`branding/sounds/source/make_signin_wide_glass.py`: the sound from the board with the reverb's faint repeat at 2.2 s removed.
+The old sound is kept in the theme's `accepted/history/desktop-login.inhale-big-room-2026-12-22.oga`. The matching sign out is Rev 27.
+
+## *Rev 27* Sign out to go with Wide glass (user, 2026-12-22)
+User: "Let's go with longer ending", after steering a Wide glass sign-out on the soundboard: warmer, without the gong at the
+start, without the struck opening notes, shorter, with a longer ending. `stereo/desktop-logout.oga` only (1.55 s, was 1.8 s, so
+signing out waits less; `lib/sessionExitSound.js` reads the length from the file; md5 8d52f289c3555820a4edd65d75022d4f); no code
+changes. A short breath of E4 + A4, then at 0.27 s a soft low A3 on glass that holds and fades with the air. Loudest moment -13.3 LUFS,
+about 2 dB softer than before: the user was told and kept it. Made by AndromedaOS `branding/sounds/source/make_signout_wide_glass.py`.
+In the theme's `accepted/history/`: the old sound (`desktop-logout.inhale-big-room-2026-12-22.oga`) and the runner-up the
+user saved (`desktop-logout.shorter-2026-12-22.oga`).
+
+## *Rev 28* The dip in the middle of the sign-in is gone (user, 2026-12-22)
+Heard on headphones: Rev 26's sign-in fell 8 dB at 1.3 s. `stereo/desktop-login.oga` only, still 3.0 s, md5
+541406099b4a2f85ac8de9db2364684c, by the same script; it replaces Rev 26's file. Pushed on its own as "58 Rev 26" (282241628) and
+renumbered here. The sign-out in that commit is Rev 27's file.

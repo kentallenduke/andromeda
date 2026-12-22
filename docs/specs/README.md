@@ -76,7 +76,7 @@ Spec 01 Rev (2026-11-16) turns the full-width "N apps are active" row into a reg
 
 Spec 74 (2026-11-20) builds Computer in Files as Andromeda's own clean-room work: a Computer page with drive groups, usage bars and pinned folders, storage breakdown with Free up space, eject help and drive health notifications, the phone as a drive, folder sizes, Copy path, sidebar customization and a hybrid column view with preview. Nobody reads the removed third-party plugin's code (see the spec's clean-room rule).
 
-Spec 77 (2026-11-20) adds an extension guard. Extensions that duplicate an Andromeda feature or fight its shell (Dash to Dock, AppIndicator, Caffeine, User Themes, V-Shell, the lock-screen group and others; the uuid list is in the spec) can't be installed or enabled while Andromeda runs. Blocks for features with a switch (System tray, Clipboard history, Desktop icons, Phone Link, Media chip, Wiggle to start) lift while that switch is off, and About > Developer mode lifts them all after a warning and authentication (and each blocked extension asks again). Just Perfection, Blur my Shell, Vitals, Removable Drive Menu and Rounded Window Corners can be enabled, with a warning that they are untested. In Picture, WallShader and Live Lock Screen are compatible.
+Spec 77 (2026-11-20) adds an extension guard. Extensions that duplicate an Andromeda feature or fight its shell (Dash to Dock, AppIndicator, Caffeine, User Themes, V-Shell, the lock-screen group and others; the uuid list is in the spec) can't be installed or enabled while Andromeda runs. Blocks for features with a switch (System tray, Clipboard history, Desktop icons, Phone Link, Media chip, Wiggle to start) lift while that switch is off, and About > Developer mode lifts them all after a warning and authentication (and each blocked extension asks again). Just Perfection, Blur my Shell, Vitals, Removable Drive Menu and Rounded Window Corners can be enabled, with a warning that they are untested. WallShader and Live Lock Screen are compatible, and In Picture is blocked while Picture-in-Picture (spec 160) is on.
 
 Spec 78 (2026-11-20) uninstalls apps the ChromeOS/Android way: Uninstall in the taskbar and app drawer menus, and an Apps page under Storage (spec 74), all through one Shell-owned backend (Flatpak, PackageKit with polkit) and one confirmation; core apps can't be removed and tests never remove real apps.
 
@@ -154,6 +154,8 @@ GNOME, Material, public videos and help pages); never a local copy of a propriet
 [Spec 157](157-drawer-run-command.md) (2026-12-21, user lifted the freeze for this one) runs a terminal command typed in app drawer search, such as `claude`, in a terminal window; `>` in front always runs it.
 
 [Spec 158](158-drawer-search-switches.md) (2026-12-21, user lifted the freeze for these three) adds switches for open windows, desks and keyboard shortcuts in app drawer search and groups every search switch under one Search results row.
+
+[Spec 160](160-picture-in-picture.md) (2026-12-22, user lifted the freeze for this one) keeps a browser's Picture-in-Picture window on top and on every desk, and resizes it with two fingers, with Android's tilt while they twist. Replaces In Picture. Check: `gjs -m tools/picture-in-picture-test.js`.
 
 ## Workflow (per spec)
 

@@ -208,23 +208,28 @@ class ReleaseStableTest(unittest.TestCase):
         self.assertEqual(self.git("rev-parse", "HEAD^{tree}"), master_tree)
         self.assertEqual(self.git("status", "--porcelain"), "")
 
-    def _publish_public_beta(self):
+    def _publish_public_beta(self, *, with_items=False):
+        def entry(name, title=None):
+            items = ""
+            if with_items and title is not None:
+                items = f"        items: [\n            {{\n                title: '{title}',\n            }},\n        ],\n"
+            return f"    {{\n        version: '{name}',\n{items}    }},\n"
+
         (self.checkout / "metadata.json").write_text('{\n  "version": 63,\n  "version-name": "Public Beta 1"\n}\n')
         (self.checkout / "lib").mkdir()
-        published = "export const RELEASES = [\n" + "".join(f"    {{\n        version: '{name}',\n    }},\n" for name in
-            ('Public Beta 1', 'nightly-12202026-4', 'nightly-12202026-3')) + "];\n"
-        (self.checkout / "lib" / "whatsNew.js").write_text(published.replace("];\n", "    {\n        version: 'nightly-12202026-2',\n    },\n];\n"))
+        header = "export const RELEASES = [\n"
+        entries = entry('Public Beta 1', 'Public item') + entry('nightly-12202026-4') + entry('nightly-12202026-3')
+        (self.checkout / "lib" / "whatsNew.js").write_text(header + entries + entry('nightly-12202026-2') + "];\n")
         self.git("add", ".")
         self.git("commit", "-qm", "Public Beta 1 tree")
         beta = self.git("commit-tree", "HEAD^{tree}", "-p", self.old, "-m", "Public Beta 1")
         self.git("--git-dir", self.public, "fetch", "-q", self.checkout, f"+{beta}:refs/heads/stable")
         (self.checkout / "metadata.json").write_text('{\n  "version": 64,\n  "version-name": "nightly-12222026"\n}\n')
         (self.checkout / "lib" / "whatsNew.js").write_text(
-            "export const RELEASES = [\n    {\n        version: 'nightly-12222026',\n    },\n"
-            "    {\n        version: 'nightly-12212026',\n    },\n];\n")
+            header + entry('nightly-12222026', 'Dev item') + entry('nightly-12212026', 'Dev history') + "];\n")
         self.git("commit", "-qam", "Version 64")
         self.git("--git-dir", self.private, "fetch", "-q", self.checkout, "+HEAD:refs/heads/master")
-        return published
+        return header + entries + "];\n"
 
     def test_quiet_keeps_the_public_name_and_whats_new(self):
         published = self._publish_public_beta()
@@ -277,6 +282,58 @@ class ReleaseStableTest(unittest.TestCase):
         self.assertEqual(self.tip(), before)
         result = self.release("--yes", "--quiet", check=False)
         self.assertIn("needs the current --version-name", result.stderr)
+
+    def test_quiet_rename_updates_the_public_name_and_catalog(self):
+        published = self._publish_public_beta(with_items=True)
+        master = self.git("rev-parse", "HEAD")
+        self.release("--yes", "--quiet", "--rename-from", "Public Beta 1", "--version-name", "Public Beta")
+        new = self.tip()
+        self.assertIn('"version-name": "Public Beta"', self.git("show", f"{new}:metadata.json", cwd=self.public))
+        self.assertEqual(self.git("show", f"{new}:lib/whatsNew.js", cwd=self.public),
+                         published.replace("version: 'Public Beta 1'", "version: 'Public Beta'").rstrip("\n"))
+        self.assertEqual(self.git("rev-parse", "HEAD"), master)
+
+    def test_quiet_rename_adds_dev_items_to_the_renamed_entry(self):
+        self._publish_public_beta(with_items=True)
+        flags = ("--yes", "--quiet", "--add-items", "--version-name", "Public Beta")
+        rename = ("--rename-from", "Public Beta 1")
+        self.release(*flags, *rename)
+        new = self.tip()
+        self.assertIn('"version-name": "Public Beta"', self.git("show", f"{new}:metadata.json", cwd=self.public))
+        whats_new = self.git("show", f"{new}:lib/whatsNew.js", cwd=self.public)
+        self.assertLess(whats_new.index("version: 'Public Beta'"), whats_new.index("Dev item"))
+        self.assertLess(whats_new.index("Dev item"), whats_new.index("Public item"))
+        self.assertLess(whats_new.index("Public item"), whats_new.index("nightly-12202026-4"))
+        self.assertNotIn("Public Beta 1", whats_new)
+        self.assertNotIn("Dev history", whats_new)
+        self.assertEqual(whats_new.count("Dev item"), 1)
+        self.assertEqual(whats_new.count("version: "), 3)
+        result = self.release(*flags, *rename, check=False)
+        self.assertIn('current version-name is "Public Beta"', result.stderr)
+        result = self.release(*flags, check=False)
+        self.assertIn("already has this tree", result.stderr)
+        self.assertEqual(self.tip(), new)
+
+    def test_quiet_rename_refuses_a_wrong_public_name_before_reading_the_catalog(self):
+        self._publish_public_beta()
+        before = self.tip()
+        result = self.release("--yes", "--quiet", "--rename-from", "Public Beta 2",
+                              "--version-name", "Public Beta", check=False)
+        self.assertIn('current version-name is "Public Beta 1"', result.stderr)
+        self.assertNotIn("No Public Beta 2 in lib/whatsNew.js", result.stderr)
+        self.assertNotIn("Release commit:", result.stdout)
+        self.assertEqual(self.tip(), before)
+
+    def test_rename_from_needs_quiet(self):
+        result = self.release("--yes", "--rename-from", "Public Beta 1", "--version-name", "Public Beta", check=False)
+        self.assertIn("--rename-from only goes with --quiet", result.stderr)
+        self.assertEqual(self.tip(), self.old)
+
+    def test_rename_from_refuses_quotes(self):
+        result = self.release("--yes", "--quiet", "--rename-from", "Public Beta 1's",
+                              "--version-name", "Public Beta", check=False)
+        self.assertIn("--rename-from uses only letters", result.stderr)
+        self.assertEqual(self.tip(), self.old)
 
     def test_refuses_a_catalog_the_worker_reads_differently(self):
         (self.checkout / "metadata.json").write_text('{\n  "version": 63,\n  "version-name": "nightly-12212026"\n}\n')

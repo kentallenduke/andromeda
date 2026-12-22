@@ -4,7 +4,9 @@ User, 2026-12-21: lifted the feature freeze for exactly these: time in a city wi
 Wikipedia answers, and math in words ("6 plus 3", also dictated). Mockups, approved ("yes to all": Weather A, Wikipedia A, Wikipedia asks
 first): https://claude.ai/artifact/5xQRxWQR7wn6PDxvr2VBhe. Match the look; the numbers in the weather mockup are made up.
 
-One answer card at most, in this order: translate, calculator, time, weather, dictionary, Wikipedia. A bare place name never shows a time or weather card (the dictionary may still define a word such as `berlin`).
+**Rev 1 (user, 2026-12-22):** the freeze is lifted for exactly one addition, section H: swipe from a definition to its Wikipedia article.
+
+One answer card at most (a definition can have its Wikipedia card beside it, section H), in this order: translate, calculator, time, weather, dictionary, Wikipedia. A bare place name never shows a time or weather card (the dictionary may still define a word such as `berlin`).
 
 ## A. Spoken math (`lib/drawerCalculator.js`)
 
@@ -106,7 +108,36 @@ Trailing `.`, `?`, `!` are dropped; case-insensitive.
 - Keys `drawer-time`, `drawer-weather` (b, default true). Rows in Settings › Appearance › App drawer › Search results, after Calculator: `Time zones in search` / `Shows the time in a city and converts times. Nothing is sent online.`;
   `Weather in search` / `Shows the forecast for your location or a city you name`; after Dictionary: `Wikipedia in search` / `Answers "who is" and "what is" questions. The question is sent to Wikipedia.`. Turning the row on or off also sets `asked`. Each has a settings index entry. Changes apply to results on screen.
 
+## H. Definition and Wikipedia carousel (Rev 1)
+
+Mockup A (Edge), picked by the user 2026-12-22: https://claude.ai/artifact/8TGbaLmB8W7giuDy51iHNX
+
+- When: a dictionary card shows (plain word or question), `drawer-wikipedia` is on and `titleVariants(definition.word)` isn't empty. Otherwise the plain dictionary card,
+  exactly as before; no prompt is added. `wiki <topic>` and `who` questions still show the Wikipedia card alone.
+- **Nothing is sent until the user goes to the Wikipedia card.** The lookup starts when the card is selected for good (a click, key or wheel step, or a swipe released toward it),
+  not while fingers are still moving, and never for the visible edge. What is sent is the definition's headword (`chickens` sends `chicken`), through the client of section F.
+- Layout, in logical px: the selected card takes the width minus 64; the other shows as a 56 wide edge, 8 between, radius 28 on both. Dictionary first, Wikipedia at the end; mirrored in RTL.
+  Both cards are always laid out at the selected width, so text never wraps again during a slide; the edge is a mask over the card. The Wikipedia edge shows only the `W` mark, centered;
+  the dictionary edge only the dictionary icon. Marks and card contents crossfade with the position.
+- Height: the selected card's own height, interpolated with the position, whole px. While loading, the height stays at the definition's; when the article arrives it eases to its height in 200 ms.
+- Motion as in the media widget: 300 ms standard curve for steps, fingers followed 1:1 as there, the same rubber band, velocity projection and release curve. No animation when animations are off or reduced.
+  The pure helpers move from `features/media.js` to a `lib/` module that both use; the media widget doesn't change.
+- Input: only horizontal scrolling moves the carousel (touchpad, a tilt wheel, Shift+wheel). A gesture keeps the axis it started on, and vertical scrolling does what it does
+  over any other result (scrolls them, or pulls the drawer closed from the top). Fingers that rest for 1 s without a release return to the selected card.
+  Clicking the edge selects that card.
+- Keys: the edge is a button (`Show Wikipedia article`, `Show definition`) after the selected card's own buttons. Right past the last button of the definition goes to the Wikipedia card and focuses it;
+  Left on the Wikipedia card goes back (swapped in RTL). Up and Down leave the carousel. Enter from the search field opens the article once the user has gone to it; an untouched definition keeps
+  its usual rank after commands and apps. Contents at rest behind an edge are hidden, and never focusable.
+- Wikipedia card states: `Looking on Wikipedia…`; the card of section F, photo included; or `Couldn't get an article from Wikipedia` (no page, a disambiguation page, offline). Going to the card again after a failure retries.
+- `Open in Wikipedia`, and a click anywhere on the card except Copy, open the article's own page in the default browser and close the drawer.
+- A new search starts on the definition. Another render of the same search (late providers, web suggestions, the photo) keeps the selected card, focus and any slide in progress.
+  A new search, closing, turning the key off and disable cancel the lookup, timeline and timeouts.
+- Settings subtitle: `Answers "who is" and "what is" questions and adds an article beside definitions. What it looks up is sent to Wikipedia.`
+
 ## Known limits
+
+- Many short everyday words (`set`, `mercury`) are disambiguation pages on Wikipedia, so their second card has no article.
+- Installing or removing an app while a definition shows restarts the search, so the carousel goes back to the definition.
 
 - English questions and English Wikipedia only. Weather answers now and the next hours, not `tomorrow`.
 - A place GWeather doesn't list has no card. Names shared by several cities may need the state or country.
@@ -114,3 +145,4 @@ Trailing `.`, `?`, `!` are dropped; case-insensitive.
 ## Checks
 
 Unit tests with real imports: `tools/drawer-calculator-test.js` (extended), `tools/drawer-places-test.js`, `tools/drawer-time-test.js`, `tools/drawer-questions-test.js`. Probe step `drawerAnswers` (coverage group `drawer-scopes`) with fake Wikipedia and weather clients, never the network.
+Section H: unit test for the layout and motion helpers; probe step `drawerAnswerCarousel` (same group, fake client).

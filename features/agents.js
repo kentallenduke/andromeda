@@ -16,7 +16,7 @@ import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import {AgentAccess} from './agentAccess.js';
 import {plainName} from '../lib/agentAccess.js';
 import {AGENT_NAMES, AGENTS_PATH, AGENTS_XML, AgentSessions, agentChip, claudeSettled, parseAgentReport, processStart,
-    sessionPlace, sessionStatus, sessionTime, sessionTitle} from '../lib/agentSessions.js';
+    sessionPlace, sessionState, sessionStatus, sessionTime, sessionTitle} from '../lib/agentSessions.js';
 import {refreshPlugin} from '../lib/agentPlugin.js';
 import {addCompactButton} from '../lib/compactCircle.js';
 import {deskName} from '../lib/desksSettings.js';
@@ -33,6 +33,7 @@ import {makeSwipeDismissable} from './swipeDismiss.js';
 
 const PTYXIS = 'org.gnome.Ptyxis';
 const TAB_FOCUS_MS = 100;
+const CHILD_PRUNE_MS = 3000;
 const VISIBLE_ROWS = 6;
 const now = () => Math.floor(GLib.get_monotonic_time() / 1000);
 const centered = {x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER};
@@ -44,21 +45,50 @@ function stable(actor) {
 
 // Dismissed cards closing their slot; the six-row cap counts them last.
 const leavingRows = new WeakSet();
+const rowHeaders = new WeakMap();
 
 const SessionScroll = GObject.registerClass(
 class SessionScroll extends St.ScrollView {
-    vfunc_get_preferred_height(forWidth) {
-        const [minimum, natural] = super.vfunc_get_preferred_height(forWidth);
+    closedHeightCap(forWidth) {
         const children = this.child.get_children();
-        if (children.length <= VISIBLE_ROWS)
-            return [minimum, natural];
         // Cards closing their slot count after the ones staying, so the cap only shrinks while they go.
         const rows = [...children.filter(row => !leavingRows.has(row)), ...children.filter(row => leavingRows.has(row))]
             .slice(0, VISIBLE_ROWS);
-        const spacing = this.child.get_theme_node().get_length('spacing');
-        const cap = rows.reduce((height, row) =>
-            height + row.get_preferred_height(forWidth)[1], (VISIBLE_ROWS - 1) * spacing);
-        return [Math.min(minimum, cap), Math.min(natural, cap)];
+        const node = this.child.get_theme_node();
+        const width = node.adjust_for_width(forWidth);
+        let cap = (VISIBLE_ROWS - 1) * node.get_length('spacing');
+        let tallest = 0;
+        for (const row of rows) {
+            const [, header] = rowHeaders.get(row).get_preferred_height(width);
+            tallest = Math.max(tallest, header);
+            cap += leavingRows.has(row) ? row.get_preferred_height(width)[1] : header;
+        }
+        return cap + (VISIBLE_ROWS - rows.length) * tallest;
+    }
+
+    vfunc_get_preferred_height(forWidth) {
+        const node = this.get_theme_node();
+        // The overlay scrollbar leaves the list its full width.
+        const width = node.adjust_for_width(forWidth);
+        const [, height] = this.child.get_preferred_height(width);
+        // Round up so fractional reveal heights fit without briefly showing the scrollbar.
+        return node.adjust_preferred_height(0, Math.ceil(Math.min(height, this.closedHeightCap(width))));
+    }
+});
+
+const RunLayout = GObject.registerClass(
+class RunLayout extends Clutter.BinLayout {
+    vfunc_get_preferred_height(container, forWidth) {
+        // The scroll view uses the minimum height to determine the scroll range.
+        const [, height] = super.vfunc_get_preferred_height(container, forWidth);
+        return [height, height];
+    }
+
+    vfunc_allocate(container, box) {
+        // The slot clips the rows during the reveal. Their layout stays at full height.
+        const runs = container.get_first_child();
+        const [, height] = runs.get_preferred_height(box.get_width());
+        runs.allocate(new Clutter.ActorBox({x1: box.x1, y1: box.y1, x2: box.x2, y2: box.y1 + Math.round(height)}));
     }
 });
 
@@ -128,6 +158,7 @@ export class AgentsFeature {
 
     enable() {
         this._sessions = new AgentSessions();
+        this._childPrunes = new Map();
         this._locations = new Map();
         this._windows = new Map();
         this._focusedTab = null;
@@ -135,8 +166,9 @@ export class AgentsFeature {
         this._removeNotification = null;
         this._panel = this._claudeMonitor = null;
         this._toolMessage = null;
+        this._scrollGroup = null;
         this._working = false;
-        this._syncId = this._messageId = this._pruneId = this._focusLater = 0;
+        this._syncId = this._messageId = this._pruneId = this._childPruneId = this._focusLater = 0;
         this._tracker = Shell.WindowTracker.get_default();
         this._notifications = new Gio.Settings({schema_id: 'org.gnome.desktop.notifications'});
         this._sound = new Gio.Settings({schema_id: 'org.gnome.desktop.sound'});
@@ -308,9 +340,35 @@ export class AgentsFeature {
     }
 
     _prune() {
-        this._sessions.prune(session => this._alive(session));
+        // A stopped run gets its grace period even if another report arrives first.
+        const finished = this._sessions.prune(session => this._childPrunes.has(session) || this._alive(session), now());
         this._pruneLocations();
+        for (const session of finished)
+            this._playReportSound({session, needsSound: false, doneSound: true});
+        this._pruneWorktrees();
         this._settleClaude();
+    }
+
+    _pruneWorktrees() {
+        this._sessions.pruneWorktrees(path => GLib.file_test(`${path}/.git`, GLib.FileTest.EXISTS), now());
+    }
+
+    _scheduleChildPrune() {
+        if (this._childPruneId || !this._childPrunes.size)
+            return;
+        const deadline = Math.min(...this._childPrunes.values());
+        this._childPruneId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, Math.max(1, deadline - now()), () => {
+            this._childPruneId = 0;
+            const time = now();
+            for (const [session, due] of this._childPrunes) {
+                if (due <= time)
+                    this._childPrunes.delete(session);
+            }
+            this._prune();
+            this._queueSync();
+            this._scheduleChildPrune();
+            return GLib.SOURCE_REMOVE;
+        });
     }
 
     _readClaudeStatus(pid) {
@@ -345,37 +403,58 @@ export class AgentsFeature {
             if (!this._sessions.has(session))
                 this._locations.delete(session);
         }
+        for (const session of this._childPrunes.keys()) {
+            if (!this._sessions.has(session))
+                this._childPrunes.delete(session);
+        }
     }
 
     _report(json) {
         const report = parseAgentReport(json);
         if (!report)
             return;
+        if (report.parent && ['Stop', 'StopFailure', 'Interrupt'].includes(report.event)) {
+            const child = this._sessions.items.find(session => session.key === `${report.agent}:${report.session}` &&
+                session.pid === report.pid && session.start === report.start);
+            if (child) {
+                this._childPrunes.set(child, now() + CHILD_PRUNE_MS);
+                this._scheduleChildPrune();
+            }
+        }
         this._prune();
         const result = this._alive(report) || report.event === 'SessionEnd' ? this._sessions.apply(report, now()) : null;
         this._pruneLocations();
         if (result) {
-            const {session, needsSound, doneSound} = result;
-            if (report.event === 'UserPromptSubmit')
+            const {session} = result;
+            if (report.worktrees.length)
+                this._pruneWorktrees();
+            if (!session.parent && report.event === 'UserPromptSubmit')
                 this._bindPrompt(session);
             if (session.agent === 'claude' && !this._claudeMonitor)
                 this._watchClaude();
             this._syncFocused();
-            // A question has its own sound (Rev 12); a theme without it plays the notification sound.
-            // A finish plays agent-done (Rev 14); a theme without it stays silent.
-            const sound = !needsSound ? doneSound && themeSound('agent-done', null)
-                : session.detail === 'question' ? themeSound('agent-question', 'message-new-instant') : 'message-new-instant';
-            if (sound && !this._sessions.locked && !this._onScreen(session) && this._settings.get_boolean('agents-sound') &&
-                this._notifications.get_boolean('show-banners') && this._sound.get_boolean('event-sounds')) {
-                global.display.get_sound_player().play_from_theme(sound,
-                    needsSound ? 'An agent needs you' : 'An agent finished', this._soundCancellable);
-            }
+            this._playReportSound(result);
         }
         this._queueSync();
     }
 
+    _playReportSound({session, needsSound, doneSound}) {
+        // A question has its own sound (Rev 12); a theme without it plays the notification sound.
+        // A finish plays agent-done (Rev 14); a theme without it stays silent.
+        const sound = !needsSound ? doneSound && themeSound('agent-done', null)
+            : session.detail === 'question' ? themeSound('agent-question', 'message-new-instant') : 'message-new-instant';
+        if (sound && !this._sessions.locked && !this._onScreen(session) && this._settings.get_boolean('agents-sound') &&
+            this._notifications.get_boolean('show-banners') && this._sound.get_boolean('event-sounds')) {
+            global.display.get_sound_player().play_from_theme(sound,
+                needsSound ? 'An agent needs you' : 'An agent finished', this._soundCancellable);
+        }
+    }
+
     _target(session) {
-        const location = this._locations.get(session);
+        let location = this._locations.get(session);
+        if (!location && session.parent)
+            location = [...this._locations].findLast(([candidate]) =>
+                candidate.agent === 'claude' && candidate.pid === session.parent)?.[1];
         if (location) {
             const {window, tab} = location;
             return {window, tab, app: this._windows.get(window).app};
@@ -529,11 +608,13 @@ export class AgentsFeature {
         this._scroll = stable(new SessionScroll({child: this._list, overlay_scrollbars: true,
             style_class: 'andromeda-card-scroll andromeda-panel-card-scroll',
             hscrollbar_policy: St.PolicyType.NEVER, vscrollbar_policy: St.PolicyType.AUTOMATIC}));
+        // The work area can make the scrollbar show below the six-card cap. Restyle after allocation.
+        this._scroll.connectObject('notify::vscrollbar-visible', () => this._queueSync(), this);
         menu.box.add_child(this._scroll);
         this._clear = new St.Button({label: 'Clear finished', can_focus: true,
             style_class: 'andromeda-agents-action andromeda-agents-clear', x_align: Clutter.ActorAlign.END});
         this._clear.connect('clicked', () => {
-            this._sessions.clearFinished();
+            this._sessions.clearFinished(now());
             this._pruneLocations();
             this._sync();
         });
@@ -613,7 +694,7 @@ export class AgentsFeature {
         }
         const time = now();
         const control = this._extension._features.get('agent-control');
-        const sessions = this._sessions.ordered().filter(session => session.state !== 'working' || !control?.hidesWorking(session));
+        const sessions = this._sessions.ordered().filter(session => sessionState(session) !== 'working' || !control?.hidesWorking(session));
         let model = agentChip(sessions, time);
         if (this._toolMessage && time >= this._toolMessage.deadline)
             this._toolMessage = null;
@@ -641,8 +722,13 @@ export class AgentsFeature {
         if (menu.isOpen) {
             this._syncPopup(time);
         } else {
-            for (const row of this._rows.values())
+            for (const row of this._rows.values()) {
+                if (row.runClip.natural_height_set)
+                    this._setGroup(row, row.arrow.visible && row.session.expanded);
                 syncRing(row.ring, false);
+                for (const run of row.runRows.values())
+                    syncRing(run.ring, false);
+            }
         }
     }
 
@@ -730,9 +816,11 @@ export class AgentsFeature {
         const layers = stable(new St.Widget({layout_manager: new Clutter.BinLayout(), x_expand: true, y_expand: false}));
         const content = stable(new St.BoxLayout({style_class: 'andromeda-agents-row-content', x_expand: true,
             y_expand: true}));
+        rowHeaders.set(actor, content);
         const plate = stable(new St.Widget({style_class: 'andromeda-agents-plate',
             layout_manager: new Clutter.BinLayout(), ...centered}));
         const ring = progressRing(0.05);
+        ring.hide();
         plate.add_child(ring);
         const iconColor = session.agent === 'agy' ? 'andromeda-agents-secondary' : `andromeda-agents-${session.agent}`;
         plate.add_child(this._icon(`agent-${session.agent}`, `andromeda-agents-row-icon ${iconColor}`));
@@ -748,17 +836,31 @@ export class AgentsFeature {
         const timeLabel = new St.Label({style_class: 'andromeda-agents-secondary', y_align: Clutter.ActorAlign.CENTER});
         const show = stable(new St.Bin({style_class: 'andromeda-agents-show', ...centered,
             child: new St.Label({text: 'Show', ...centered})}));
+        const arrowIcon = this._icon('expand-more', 'andromeda-agents-arrow-icon');
+        arrowIcon.set_pivot_point(0.5, 0.5);
+        const arrow = new St.Button({style_class: 'andromeda-agents-arrow', can_focus: true, ...centered, child: arrowIcon});
+        arrow.add_accessible_state(Atk.StateType.EXPANDABLE);
+        arrow.hide();
         content.add_child(plate);
         content.add_child(text);
         content.add_child(timeLabel);
         content.add_child(show);
+        content.add_child(arrow);
+        const runs = stable(new St.BoxLayout({style_class: 'andromeda-agents-runs', orientation: Clutter.Orientation.VERTICAL}));
+        const runClip = stable(new St.Widget({layout_manager: new RunLayout(), clip_to_allocation: true}));
+        runClip.hide();
+        runClip.add_child(runs);
+        const body = stable(new St.BoxLayout({orientation: Clutter.Orientation.VERTICAL, x_expand: true}));
+        body.add_child(content);
+        body.add_child(runClip);
         const dismiss = notificationDismissButton('Dismiss', false);
         dismiss.add_style_class_name('andromeda-agents-dismiss');
         // The notification tray's fly-out, then the card's slot closes.
         const flyOut = makeSwipeDismissable(actor, {gestures: false, onDismiss: () => this._closeSlot(session, row)});
         let leaving = false;
+        const canDismiss = () => !session.children.length && sessionState(session) !== 'working';
         dismiss.connect('clicked', () => {
-            if (leaving)
+            if (leaving || !canDismiss())
                 return;
             leaving = true;
             // Closing the popup, a lock or a rebuilt row during the motion still dismisses the card.
@@ -770,12 +872,19 @@ export class AgentsFeature {
             if (!flyOut.dismiss())
                 this._closeSlot(session, row);
         });
-        layers.add_child(content);
+        layers.add_child(body);
         layers.add_child(dismiss);
         actor.set_child(layers);
         // A tap on a card with a terminal opens it.
-        const syncDismiss = watchNotificationDismissButton(actor, dismiss, !actionable, () => session.state !== 'working');
+        const syncDismiss = watchNotificationDismissButton(actor, dismiss, !actionable, canDismiss);
         actor.connect('key-focus-in', () => this._queueScrollToFocus());
+        arrow.connect('key-focus-in', () => this._queueScrollToFocus());
+        arrow.connect('clicked', () => {
+            if (!leaving && session.children.length) {
+                session.expanded = !session.expanded;
+                this._setGroup(row, session.expanded, true);
+            }
+        });
         if (actionable) {
             actor.add_style_class_name('andromeda-agents-clickable');
             actor.connect('clicked', () => {
@@ -783,8 +892,112 @@ export class AgentsFeature {
                     this._show(session);
             });
         }
-        const row = {actor, actionable, ring, title, status, place, timeLabel, show, dismiss, syncDismiss, committed: false};
+        this._watchRing(ring);
+        const row = {session, actor, actionable, ring, title, status, place, timeLabel, show, dismiss, syncDismiss,
+            arrow, arrowIcon, runClip, runs, runRows: new Map(), committed: false};
         return row;
+    }
+
+    _watchRing(ring) {
+        ring.connect('notify::mapped', () => syncRing(ring, ring.mapped && this._panel.menu.isOpen &&
+            this._animate() && !this._extension.powerSaver.active));
+    }
+
+    _makeRun(session) {
+        const actor = stable(new St.BoxLayout({style_class: 'andromeda-agents-run'}));
+        const plate = stable(new St.Widget({style_class: 'andromeda-agents-plate andromeda-agents-run-plate',
+            layout_manager: new Clutter.BinLayout(), ...centered}));
+        const ring = progressRing(0.05);
+        plate.add_child(ring);
+        plate.add_child(this._icon(`agent-${session.agent}`, 'andromeda-agents-secondary andromeda-agents-run-icon'));
+        const text = stable(new St.BoxLayout({style_class: 'andromeda-agents-run-text', x_expand: true,
+            y_align: Clutter.ActorAlign.CENTER}));
+        const name = new St.Label({style_class: 'andromeda-agents-run-name', text: AGENT_NAMES[session.agent],
+            y_align: Clutter.ActorAlign.END});
+        const folder = new St.Label({style_class: 'andromeda-agents-secondary', x_expand: true, y_align: Clutter.ActorAlign.END});
+        folder.clutter_text.ellipsize = Pango.EllipsizeMode.END;
+        const timeLabel = new St.Label({style_class: 'andromeda-agents-secondary', y_align: Clutter.ActorAlign.CENTER});
+        text.add_child(name);
+        text.add_child(folder);
+        actor.add_child(plate);
+        actor.add_child(text);
+        actor.add_child(timeLabel);
+        this._watchRing(ring);
+        return {actor, plate, ring, name, folder, timeLabel};
+    }
+
+    _setGroup(row, expanded, toggled = false) {
+        const {arrow, arrowIcon, runClip, runs} = row;
+        const animate = toggled && arrow.mapped && this._animate();
+        const from = animate && runClip.visible ? Math.round(runClip.height) : 0;
+        runClip.remove_transition('height');
+        arrowIcon.remove_transition('rotation-angle-z');
+        arrow[expanded ? 'add_accessible_state' : 'remove_accessible_state'](Atk.StateType.EXPANDED);
+        arrow.accessible_name = expanded ? `Hide agents started by ${row.title.text}` : `Show agents started by ${row.title.text}`;
+        const rotation_angle_z = expanded ? 180 : 0;
+        const finish = () => {
+            runClip.visible = expanded;
+            runClip.height = -1;
+            if (toggled) {
+                this._syncScroll();
+                if (expanded)
+                    this._queueScrollToFocus(row);
+            }
+        };
+        if (!animate) {
+            arrowIcon.rotation_angle_z = rotation_angle_z;
+            finish();
+            return;
+        }
+        runClip.height = from;
+        runClip.show();
+        runs.ensure_style();
+        for (const {actor, plate, name, folder, timeLabel} of row.runRows.values()) {
+            for (const widget of [actor, plate, name, folder, timeLabel])
+                widget.ensure_style();
+        }
+        this._syncScroll();
+        const height = expanded ? Math.round(runs.get_preferred_height(-1)[1]) : 0;
+        easeActor(arrowIcon, {rotation_angle_z, duration: 200}, STANDARD);
+        easeActor(runClip, {height, duration: 200, onComplete: finish}, STANDARD);
+    }
+
+    _syncRuns(row, time, spin) {
+        const {children, expanded} = row.session;
+        for (const [session, run] of row.runRows) {
+            if (!children.includes(session)) {
+                run.actor.destroy();
+                row.runRows.delete(session);
+            }
+        }
+        for (const [index, child] of children.entries()) {
+            let run = row.runRows.get(child);
+            if (!run) {
+                run = this._makeRun(child);
+                row.runRows.set(child, run);
+                row.runs.insert_child_at_index(run.actor, index);
+            }
+            const last = index === children.length - 1;
+            if (last !== run.actor.has_style_class_name('andromeda-agents-run-last'))
+                run.actor[last ? 'add_style_class_name' : 'remove_style_class_name']('andromeda-agents-run-last');
+            run.folder.text = sessionTitle(child);
+            run.timeLabel.text = sessionTime(child, time);
+            syncRing(run.ring, spin && run.ring.mapped);
+        }
+        const grouped = children.length > 0;
+        if (grouped !== row.arrow.visible) {
+            if (!grouped && global.stage.key_focus === row.arrow)
+                row.actor.grab_key_focus();
+            row.arrow.visible = grouped;
+            row.actor[grouped ? 'add_style_class_name' : 'remove_style_class_name']('andromeda-agents-grouped');
+            this._setGroup(row, grouped && expanded);
+        } else if (grouped) {
+            if (row.runClip.natural_height_set && !row.runClip.get_transition('height'))
+                this._setGroup(row, expanded);
+            else if (!this._animate() && row.runClip.natural_height_set)
+                this._setGroup(row, expanded, true);
+            row.arrow.accessible_name = expanded ? `Hide agents started by ${row.title.text}` : `Show agents started by ${row.title.text}`;
+        }
     }
 
     // _sync takes a committed card away, also with the popup closed.
@@ -792,7 +1005,7 @@ export class AgentsFeature {
         if (row.committed)
             return;
         row.committed = true;
-        session.dismissed = true;
+        session.dismissed = !session.children.length;
         if (this._panel)
             this._queueSync();
     }
@@ -821,7 +1034,7 @@ export class AgentsFeature {
             if (timeline)
                 stop();
             row.committed = true;
-            session.dismissed = true;
+            session.dismissed = !session.children.length;
             this._sync();
         };
         if (!duration || from <= 0) {
@@ -873,32 +1086,31 @@ export class AgentsFeature {
                 this._list.set_child_at_index(row.actor, index);
                 rowsChanged = true;
             }
-            const waiting = session.state === 'waiting';
+            const state = sessionState(session);
+            const waiting = state === 'waiting';
             if (waiting !== row.actor.has_style_class_name('andromeda-agents-waiting-row'))
                 row.actor[waiting ? 'add_style_class_name' : 'remove_style_class_name']('andromeda-agents-waiting-row');
             const workspace = target?.window?.get_workspace();
             row.title.text = sessionTitle(session);
             row.status.text = sessionStatus(session);
-            row.status.style_class = {waiting: 'andromeda-agents-needs-you', finished: 'andromeda-agents-done'}[session.state] ||
+            row.status.style_class = {waiting: 'andromeda-agents-needs-you', finished: 'andromeda-agents-done'}[state] ||
                 'andromeda-agents-secondary';
             row.place.text = sessionPlace(session, workspace ? deskName(this._desktop, workspace.index()) : '');
             row.timeLabel.text = sessionTime(session, time);
             row.show.visible = waiting && actionable;
             row.timeLabel.visible = !waiting;
-            row.ring.visible = session.state === 'working';
-            syncRing(row.ring, spin && row.ring.visible);
+            row.ring.visible = state === 'working';
+            syncRing(row.ring, spin && row.ring.mapped);
             row.actor.accessible_name = actionable
                 ? `Show ${row.title.text}, ${row.status.text}, ${row.place.text}`
                 : `${row.title.text}, ${row.status.text}, ${row.place.text}`;
             row.dismiss.accessible_name = `Dismiss ${row.title.text}`;
             row.syncDismiss();
+            this._syncRuns(row, time, spin);
         }
         this._scroll.visible = sessions.length > 0;
-        // Room for the scroll bar, which lies over the list.
-        const scrolls = sessions.length > VISIBLE_ROWS;
-        if (scrolls !== this._list.has_style_class_name('andromeda-agents-scrolls'))
-            this._list[scrolls ? 'add_style_class_name' : 'remove_style_class_name']('andromeda-agents-scrolls');
-        this._clear.visible = sessions.some(session => session.state === 'finished');
+        this._syncScroll();
+        this._clear.visible = sessions.some(session => sessionState(session) === 'finished');
         const focusedRow = this._rows.get(focusedSession);
         const current = global.stage.key_focus;
         const kept = current && focusedRow?.actor.contains(current);
@@ -911,16 +1123,40 @@ export class AgentsFeature {
         }
     }
 
-    _queueScrollToFocus() {
-        if (!this._panel?.menu.isOpen || this._focusLater)
+    _syncScroll() {
+        // The rows are single-line. Reserve the gutter for their full height during a reveal.
+        let [, height] = this._list.get_preferred_height(-1);
+        for (const {runClip, runs} of this._rows.values()) {
+            if (runClip.visible && runClip.natural_height_set)
+                height += runs.get_preferred_height(-1)[1] - runClip.get_preferred_height(-1)[1];
+        }
+        const scrolls = this._scroll.visible && (height > this._scroll.closedHeightCap(-1) || this._scroll.vscrollbar_visible);
+        if (scrolls !== this._list.has_style_class_name('andromeda-agents-scrolls'))
+            this._list[scrolls ? 'add_style_class_name' : 'remove_style_class_name']('andromeda-agents-scrolls');
+    }
+
+    _queueScrollToFocus(group = null) {
+        if (!this._panel?.menu.isOpen)
+            return;
+        if (group)
+            this._scrollGroup = group;
+        if (this._focusLater)
             return;
         this._focusLater = global.compositor.get_laters().add(Meta.LaterType.BEFORE_REDRAW, () => {
+            const group = this._scrollGroup;
             const focus = global.stage.key_focus;
-            if (this._panel.menu.isOpen && focus?.get_parent() === this._list && focus.mapped) {
-                if (!this._scroll.has_allocation() || !this._list.has_allocation() || !focus.has_allocation())
+            const row = [...this._rows.values()].find(row => focus === row.actor || focus === row.arrow);
+            const actor = group && this._rows.get(group.session) === group && group.runClip.mapped ? group.runClip : row?.actor;
+            if (this._panel.menu.isOpen && actor?.mapped) {
+                for (let parent = actor; parent !== this._scroll; parent = parent.get_parent()) {
+                    if (!parent.has_allocation())
+                        return GLib.SOURCE_CONTINUE;
+                }
+                if (!this._scroll.has_allocation())
                     return GLib.SOURCE_CONTINUE;
-                ensureActorVisibleInScrollView(this._scroll, focus);
+                ensureActorVisibleInScrollView(this._scroll, actor);
             }
+            this._scrollGroup = null;
             this._focusLater = 0;
             return GLib.SOURCE_REMOVE;
         });
@@ -933,17 +1169,28 @@ export class AgentsFeature {
     _moveFocus(key) {
         // St doesn't look for focusable actors inside a focusable card.
         const focused = global.stage.key_focus;
-        const row = [...this._rows.values()].find(({actor, dismiss}) => focused === actor || focused === dismiss);
+        const row = [...this._rows.values()].find(({actor, dismiss, arrow}) =>
+            focused === actor || focused === dismiss || focused === arrow);
         // A working card has no dismiss button.
         const dismissable = row?.dismiss.visible;
         if (dismissable && key === Clutter.KEY_Delete) {
             row.dismiss.emit('clicked', 0);
             return Clutter.EVENT_STOP;
         }
-        if (dismissable && (key === Clutter.KEY_Tab && focused === row.actor ||
-            key === Clutter.KEY_ISO_Left_Tab && focused === row.dismiss)) {
-            (key === Clutter.KEY_Tab ? row.dismiss : row.actor).grab_key_focus();
+        const action = row?.arrow.visible ? row.arrow : dismissable ? row.dismiss : null;
+        if (action && (key === Clutter.KEY_Tab && focused === row.actor ||
+            key === Clutter.KEY_ISO_Left_Tab && focused === action)) {
+            (key === Clutter.KEY_Tab ? action : row.actor).grab_key_focus();
             return Clutter.EVENT_STOP;
+        }
+        if (key === Clutter.KEY_ISO_Left_Tab && (focused === row?.actor || focused === this._clear)) {
+            const actors = this._focusableRows();
+            const previous = actors[(focused === this._clear ? actors.length : actors.indexOf(focused)) - 1];
+            const previousRow = [...this._rows.values()].find(({actor}) => actor === previous);
+            if (previousRow?.arrow.visible) {
+                previousRow.arrow.grab_key_focus();
+                return Clutter.EVENT_STOP;
+            }
         }
         if (key !== Clutter.KEY_Up && key !== Clutter.KEY_Down)
             return Clutter.EVENT_PROPAGATE;
@@ -967,6 +1214,7 @@ export class AgentsFeature {
         if (this._focusLater)
             global.compositor.get_laters().remove(this._focusLater);
         this._focusLater = 0;
+        this._scrollGroup = null;
         this._extension.powerSaver.unsubscribe(panel);
         global.display.disconnectObject(panel);
         Main.layoutManager.disconnectObject(panel);
@@ -975,6 +1223,7 @@ export class AgentsFeature {
         panel.disconnectObject(this);
         panel.menu.disconnectObject(this);
         panel.menu.actor.disconnectObject(this);
+        this._scroll.disconnectObject(this);
         this._menuKeys?.disconnectObject(this);
         panel.menu.close({animate: false, deferForUnmap: false});
         this._reveal?.destroy();
@@ -985,6 +1234,10 @@ export class AgentsFeature {
     }
 
     disable() {
+        if (this._childPruneId)
+            GLib.source_remove(this._childPruneId);
+        this._childPruneId = 0;
+        this._childPrunes.clear();
         if (this._working)
             this._extension._features.get('agent-control')?.agentsWorkingChanged(false);
         this._removeNotification = null;

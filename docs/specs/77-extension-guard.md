@@ -8,7 +8,7 @@ extensions.gnome.org (EGO, top 100 by downloads plus the trending list):
   enabled** while Andromeda runs.
 - Some popular extensions that are untested with Andromeda: **may be enabled**, with a warning that they
   are untested and may not work.
-- In Picture and WallShader are compatible: nothing happens.
+- WallShader is compatible. [Spec 160](160-picture-in-picture.md) blocks In Picture while Picture-in-Picture is on.
 - Follow-up the same day: a block lifts while the Andromeda switch for the same feature is off,
   and a Developer mode switch lifts every block after warning that it can make the desktop unusable.
   Turning developer mode on, and each blocked extension enabled under it, needs authentication.
@@ -68,6 +68,7 @@ The value is the text after "Andromeda already has" in the messages below.
 | `wack-lockscreen-clock@rinzler69-wastaken.github.com` | WACK - Sonoma Lockscreen | its own lock screen |
 | `lock-guard@fthx` | Lock Guard | its own lock screen |
 | `hidetopbar@mathieu.bidon.ca` | Hide Top Bar | its own top bar |
+| `in-picture@filiprund.cz` | In Picture | Picture-in-Picture |
 | `weatheroclock@CleoMenezesJr.github.io` | Weather O'Clock | its own clock |
 
 Display names come from the extension's `metadata.name` when it is installed, else the Name
@@ -87,6 +88,7 @@ on blocks it again (F).
 | Desktop Icons NG, Gtk4 Desktop Icons NG, Add to Desktop | `desktop-icons-enabled` | Home screen > Desktop icons |
 | GSConnect | `phone-enabled` | Devices > Phone Link |
 | Media Controls, Media Shell | `media-chip-enabled` | Top Bar > Media chip |
+| In Picture | `picture-in-picture-enabled` | Appearance > Desktop layout > Picture-in-Picture |
 | Wiggle | `magic-pointer-enabled`, `magic-pointer-wiggle` | Glint > Wiggle to start |
 
 Every other blocked entry has no `keys` and is always blocked: its Andromeda counterpart has no
@@ -128,7 +130,6 @@ blocked while `round-window-corners` is on (has: round window corners) and keep 
 
 | uuid | Name |
 |---|---|
-| `in-picture@filiprund.cz` | In Picture |
 | `wallshader@wallshader.github.io` | WallShader |
 | `live-lockscreen@nick-redwill` | Live Lockscreen |
 
@@ -476,7 +477,8 @@ keys.
   home, `gnome-extensions enable caffeine@patapon.info` → refused + D, the setting is unchanged;
   write it into `enabled-extensions` of the nested dconf → it runs once, then it is off and in
   `disabled-extensions`, D shown; enable `blur-my-shell@aunetx` → stays on, E shown; enable
-  `in-picture@filiprund.cz` → nothing. Restart the nested shell with Blur my Shell enabled → no E
+  `in-picture@filiprund.cz` → refused while Picture-in-Picture is on, allowed while off.
+  Restart the nested shell with Blur my Shell enabled → no E
   the second time. Turn System tray off → AppIndicator enables; on again → it goes off with F.
   Developer mode on (password prompt) → enabling Caffeine prompts again, then runs with G; cancel
   the prompt → it stays off; off → Caffeine goes off with F. The polkit check needs the system

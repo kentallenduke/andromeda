@@ -674,6 +674,14 @@
       <default>true</default>
       <summary>After you snap a window to one side, pick another window for the other side</summary>
     </key>
+    <key name="picture-in-picture-enabled" type="b">
+      <default>true</default>
+      <summary>Keep Picture-in-Picture windows on top and on every desk</summary>
+    </key>
+    <key name="picture-in-picture-placement" type="(iiii)">
+      <default>(-1, 0, 0, 0)</default>
+      <summary>Last Picture-in-Picture corner, horizontal and vertical distances and diagonal in logical pixels</summary>
+    </key>
     <key name="window-tiling-divider-placeholder" type="s">
       <choices><choice value="auto"/><choice value="always"/><choice value="never"/></choices>
       <default>'auto'</default>

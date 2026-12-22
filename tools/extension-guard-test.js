@@ -26,6 +26,7 @@ const WIGGLE = 'wiggle@mechtifs';
 const BLUR = 'blur-my-shell@aunetx';
 const LOGO_MENU = 'logomenu@aryan_k';
 const MAGIC_LAMP = 'compiz-alike-magic-lamp-effect@hermes83.github.com';
+const IN_PICTURE = 'in-picture@filiprund.cz';
 const HOT_EDGE = 'hotedge@jonathan.jdoda.ca';
 const UNTESTED = 'just-perfection-desktop@just-perfection';
 const UNKNOWN = 'unknown@example.com';
@@ -1348,6 +1349,27 @@ for (const {path, uuid = GSCONNECT_UUIDS[1], owned = true, failed = false} of [
         'E warns once per user enable at normal urgency');
     equal(settings.writes, [WARNINGS_SHOWN], 'Do not rewrite extension-warnings-shown');
     equal(manager.disables, [], 'Untested extensions stay on');
+    feature.disable();
+}
+
+{
+    const {feature, manager, settings, notifications, flush} = fixture({'picture-in-picture-enabled': false});
+    const entry = guard.BLOCKED_EXTENSIONS[IN_PICTURE];
+    equal(entry, {name: 'In Picture', has: 'Picture-in-Picture', keys: ['picture-in-picture-enabled']},
+        'In Picture duplicates Picture-in-Picture');
+    assert(!COMPATIBLE_EXTENSIONS.includes(IN_PICTURE), 'In Picture left the compatible list');
+    manager.add(IN_PICTURE, ExtensionState.INACTIVE, false, entry.name);
+    feature.enable();
+    assert(manager.enableExtension(IN_PICTURE), 'In Picture can be enabled with Picture-in-Picture off');
+    manager.change(IN_PICTURE, ExtensionState.ACTIVE);
+    flush();
+    equal(manager.disables, [], 'In Picture stays on with Picture-in-Picture off');
+    equal(notifications, [], 'In Picture needs no warning');
+    settings.set_boolean('picture-in-picture-enabled', true);
+    flush();
+    equal(manager.disables, [IN_PICTURE], 'Turning Picture-in-Picture on disables In Picture');
+    assert(isBlocked(IN_PICTURE, settings) && guard.guardPreferences(entry, settings)[0].id === 'picture-in-picture',
+        'The block points to the Picture-in-Picture switch');
     feature.disable();
 }
 

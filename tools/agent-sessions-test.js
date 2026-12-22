@@ -1,5 +1,5 @@
 import {AgentSessions, SESSION_LIMIT, agentChip, claudeSettled, parseAgentReport, processStart, sessionPlace,
-    sessionStatus, sessionTime, sessionTitle} from '../lib/agentSessions.js';
+    sessionState, sessionStatus, sessionTime, sessionTitle} from '../lib/agentSessions.js';
 
 function equal(actual, expected, message) {
     if (JSON.stringify(actual) !== JSON.stringify(expected))
@@ -9,11 +9,22 @@ function equal(actual, expected, message) {
 const fixture = {v: 1, agent: 'claude', event: 'SessionStart', session: 'first', cwd: '/home/me/andromeda',
     title: null, background: false, pid: 123, start: 456789, ancestors: [100, 50], at: 500000};
 const parse = values => parseAgentReport(JSON.stringify({...fixture, ...values}));
+const worktrees = ['/tmp/first worktree', '/tmp/second worktree'];
 equal(parse({}), {
     agent: 'claude', event: 'SessionStart', session: 'first', cwd: '/home/me/andromeda',
     title: null, background: false, question: false, pid: 123, start: 456789, ancestors: [100, 50], at: 500000,
+    parent: 0, worktrees: [],
 }, 'wire format');
 equal([parse({question: true}).question, parse({question: 'true'}), parse({question: null})], [true, null, null], 'question flag');
+const longest = '/' + '😀'.repeat(198) + ' ';
+const eight = [longest, ...Array.from({length: 7}, (_, index) => `/tmp/tree-${index}`)];
+const newFields = parse({parent: 100, worktrees: eight});
+equal([newFields.parent, newFields.worktrees], [100, eight], 'parent pid and eight worktree paths preserved verbatim');
+for (const parent of [-1, 1.5, 2 ** 53, '1', true, null, []])
+    equal(parse({parent}), null, 'invalid parent');
+for (const invalid of [0, 1, '/tmp', true, null, {}, [...eight, '/ninth'], [null], [1], [''], ['relative'],
+    [longest + 'x'], ['/first\nsecond'], ['/first\rsecond'], ['/first\u2028second'], ['/nul\0'], ['/\ud800']])
+    equal(parse({worktrees: invalid}), null, `invalid worktree list ${JSON.stringify(invalid)}`);
 for (const bad of [
     '', '{', 'null', '[]', '9', ' '.repeat(8193), JSON.stringify({v: 1}),
     ...[
@@ -40,6 +51,124 @@ equal(Object.hasOwn(clean, 'messages'), false, 'extra fields are discarded');
     equal(agentChip(agy.ordered(), 3).label, 'Antigravity needs you', 'Antigravity question label');
     agy.apply(parse({agent: 'agy', event: 'Stop', at: 500003}), 4);
     equal(agentChip(agy.ordered(), 4).label, 'Antigravity finished', 'Antigravity finish label');
+}
+
+for (const agent of ['codex', 'agy']) {
+    const children = new AgentSessions();
+    const childEvent = (event, extra) => children.apply(parse({agent, event, parent: 100, ...extra}), 1);
+    equal([childEvent('SessionStart'), childEvent('Stop'), children.items], [null, null, []], 'child waits for a prompt');
+    const {session: child, needsSound, doneSound} = childEvent('UserPromptSubmit', {title: 'Ignored for a child'});
+    equal([child.state, child.parent, sessionTitle(child), needsSound, doneSound],
+        ['working', 100, 'andromeda', false, false], 'child works under its folder name');
+    const snapshot = JSON.stringify(child);
+    for (const event of ['SessionStart', 'Stop', 'StopFailure', 'Interrupt', 'PermissionRequest', 'Notification', 'PostToolUse']) {
+        equal(childEvent(event, {at: 500010, question: true, background: true, worktrees}), null, `child ignores ${event}`);
+        equal(JSON.stringify(child), snapshot, `child ${event} leaves the session alone`);
+    }
+    equal(agentChip(children.ordered(), 1).state, 'working', 'child still counts as working after Stop');
+    childEvent('SessionEnd');
+    equal(children.items, [], 'child leaves on SessionEnd');
+}
+
+{
+    const groups = new AgentSessions();
+    let time = 0;
+    const apply = (event, values) => groups.apply(parse({event, ...values}), ++time);
+    const {session: parent} = apply('Stop', {worktrees});
+    const otherFields = {agent: 'agy', session: 'other', pid: 124, parent: 999};
+    const codexFields = {agent: 'codex', pid: 125, parent: parent.pid};
+    const agyFields = {agent: 'agy', pid: 126, parent: parent.pid};
+    const {session: other} = apply('UserPromptSubmit', otherFields);
+    equal([parent.expanded, parent.children, other.children], [false, [], []], 'cards start closed and the unknown parent leaves a card');
+    parent.dismissed = true;
+    const {session: codex} = apply('UserPromptSubmit', codexFields);
+    equal([parent.dismissed, parent.state, sessionState(parent), sessionStatus(parent)],
+        [false, 'idle', 'working', 'Working with Codex'], 'a child brings a dismissed idle card back as working');
+    const {session: agy} = apply('UserPromptSubmit', agyFields);
+    equal(groups.ordered().map(session => session.key), [other.key, parent.key], 'the card keeps Claude’s recency, and the unknown parent gets a card');
+    equal(parent.children.map(session => session.key), [codex.key, agy.key], 'child runs are oldest first');
+    for (const [event, fields, raw, state, status, accessibleName] of [
+        ['Interrupt', {}, 'idle', 'working', 'Working with 2 agents', 'Agents: 2 working'],
+        ['Stop', {}, 'finished', 'working', 'Working with 2 agents', 'Agents: 2 working'],
+        ['Stop', {background: true}, 'working', 'working', 'Working with 2 agents', 'Agents: 2 working'],
+        ['Stop', {question: true}, 'waiting', 'waiting', 'Asked you a question', 'Agents: 1 needs you, 1 working'],
+    ]) {
+        apply(event, fields);
+        const chip = agentChip(groups.ordered(), time);
+        equal([parent.state, sessionState(parent), sessionStatus(parent), chip.state, chip.agent, chip.accessibleName],
+            [raw, state, status, state, 'claude', accessibleName], `${raw} Claude counts as one card with its own tint`);
+    }
+    parent.expanded = true;
+    equal([apply('Stop').doneSound, parent.messageUntil], [false, 0], 'a Stop with runs defers the sound and words');
+    const {session: finished} = apply('Stop', {session: 'finished', pid: 127});
+    groups.clearFinished(time);
+    equal([groups.has(parent), groups.has(finished)], [true, false], 'clear finished keeps a finished Claude with a working run');
+    equal(sessionTime(parent, parent.changedAt + 60000), '1 min', 'a working card uses working time');
+    equal(apply('SessionEnd', codexFields), null, 'ending one of two runs announces nothing');
+    equal(sessionStatus(parent), 'Working with Antigravity', 'ending one run leaves the other in the group');
+    time += 6000;
+    const ended = apply('SessionEnd', agyFields);
+    equal([ended.session.key, ended.doneSound, parent.changedAt, parent.messageUntil, agentChip(groups.ordered(), time).label],
+        [parent.key, true, time, time + 6000, 'Claude finished'], 'the last SessionEnd announces a fresh finish');
+    equal(agentChip(groups.ordered(), time + 6000).label, '', 'the finish words last six seconds from the last run');
+    equal([parent.expanded, parent.children, sessionStatus(parent)], [true, [], 'Finished'], 'ending the last run remembers expansion');
+    apply('UserPromptSubmit', agyFields);
+    equal([parent.expanded, parent.children.length], [true, 1], 'a new run takes the remembered expansion');
+    groups.prune(session => session !== parent, time);
+    equal(groups.ordered().map(session => session.key), [agy.key, other.key], 'a run gets its own card when its Claude disappears');
+}
+
+for (const [event, fields, seen, announces] of [
+    ['Stop', {}, false, true],
+    ['Stop', {}, true, false],
+    ['Interrupt', {}, false, false],
+    ['Stop', {question: true}, false, false],
+    ['UserPromptSubmit', {}, false, false],
+]) {
+    const groups = new AgentSessions();
+    const {session: parent} = groups.apply(parse({}), 0);
+    groups.apply(parse({event: 'UserPromptSubmit', agent: 'agy', pid: 124, parent: parent.pid}), 1);
+    groups.apply(parse({event, ...fields}), 2);
+    parent.seen = seen;
+    const {changedAt} = parent;
+    const finished = groups.prune(session => session === parent, 7000);
+    equal([finished.map(session => session.key), parent.changedAt, parent.seen, parent.children.length],
+        [announces ? [parent.key] : [], announces ? 7000 : changedAt, seen, 0], `pruning the last run after ${event}, seen=${seen}`);
+}
+
+{
+    const trees = new AgentSessions();
+    const apply = (event, fields) => trees.apply(parse({event, ...fields}), 1);
+    const gone = () => false;
+    const {session: tree} = apply('SessionStart', {worktrees});
+    equal(tree.worktrees, [], 'worktree paths start empty');
+    const {needsSound, doneSound} = apply('Stop', {worktrees: worktrees.slice(0, 1)});
+    equal([tree.state, tree.detail, sessionStatus(tree), needsSound, doneSound, agentChip(trees.ordered(), 1)],
+        ['idle', 'worktrees', '1 worktree still open', false, false, null], 'open worktrees keep the card idle and quiet');
+    apply('Stop', {worktrees});
+    equal(sessionStatus(tree), '2 worktrees still open', 'a later Stop updates the count');
+    apply('UserPromptSubmit');
+    trees.pruneWorktrees(gone, 2);
+    equal([tree.state, tree.worktrees], ['working', worktrees], 'a prompt preserves the paths while Claude works');
+    apply('Stop', {worktrees, background: true, question: true});
+    trees.pruneWorktrees(gone, 2);
+    equal([tree.state, tree.detail, tree.worktrees], ['waiting', 'question', worktrees], 'a question takes priority');
+    apply('Stop', {worktrees, background: true});
+    trees.pruneWorktrees(gone, 2);
+    equal([tree.state, tree.detail, tree.worktrees], ['working', 'background', []], 'background work continues after all worktrees are gone');
+    equal(apply('Stop').doneSound, true, 'an ordinary Stop still sounds when it finishes the session');
+    apply('Stop', {worktrees});
+    trees.pruneWorktrees(path => path === worktrees[1], 2);
+    equal([tree.worktrees, sessionStatus(tree), tree.changedAt], [[worktrees[1]], '1 worktree still open', 1],
+        'losing one path updates the count and keeps the idle card');
+    tree.dismissed = tree.seen = true;
+    trees.pruneWorktrees(gone, 3);
+    equal([tree.state, tree.detail, tree.worktrees, sessionStatus(tree), tree.changedAt, tree.seen, tree.dismissed,
+        agentChip(trees.ordered(), 3).state], ['finished', '', [], 'Finished', 3, false, false, 'finished'],
+        'losing the last path gives a fresh unseen finish');
+    trees.seeFinished();
+    trees.pruneWorktrees(gone, 4);
+    equal([tree.changedAt, agentChip(trees.ordered(), 4)], [3, null], 'pruning again leaves the seen finish alone');
 }
 
 const stat = (state, start) => `123 (a tricky ) command) ${state} ${Array(18).fill(1).join(' ')} ${start} 22 23\n`;
@@ -130,11 +259,11 @@ equal(agentChip(sessions.ordered(), time).accessibleName, 'Agents: 1 needs you, 
 send('PermissionRequest', {agent: 'codex', session: 'other'});
 equal(agentChip(sessions.ordered(), time).label, '2 agents need you', 'multiple waiting sessions');
 equal(agentChip(sessions.ordered(), time + 6000).label, '2', 'waiting count after the label');
-sessions.clearFinished();
+sessions.clearFinished(time);
 equal(sessions.ordered().map(row => row.state), ['waiting', 'waiting', 'working', 'idle'], 'clear finished only');
 send('SessionEnd', {agent: 'codex'});
 equal(sessions.has(working), false, 'matching SessionEnd removes the row');
-sessions.prune(row => row.state === 'idle');
+sessions.prune(row => row.state === 'idle', time);
 equal(sessions.items.map(row => row.state), ['idle'], 'prune disappeared processes');
 
 const replacement = send('UserPromptSubmit', {session: 'idle', start: fixture.start + 1}).session;
@@ -199,6 +328,11 @@ const settled = (values, wall = 105000, time = 40000) => claudeSettled(JSON.stri
 const broken = [{status: undefined}, {status: 'resting'}, {status: 'constructor'}, {pid: 124}, {procStart: '456790'}, {procStart: 456789},
     {sessionId: 'other'}, {statusUpdatedAt: undefined}, {statusUpdatedAt: null}, {statusUpdatedAt: '1'}];
 equal(settled({}), ['finished', ''], 'idle for five seconds');
+busy.apply(parse({event: 'Stop', session: 'asks', background: true, worktrees}), 35000);
+equal(settled({}), ['idle', 'worktrees'], 'background work ends with worktrees open');
+busy.pruneWorktrees(() => false, 35001);
+equal(settled({}), ['finished', ''], 'background work settles directly to finished after the worktrees are gone');
+busy.apply(parse({event: 'Stop', session: 'asks', background: true}), 36000);
 for (const [values, wall] of [[{}, 104999], [{status: 'shell'}], [{status: 'busy'}], ...broken.map(values => [values])])
     equal(settled(values, wall), null, `keeps the background state: ${JSON.stringify(values)}`);
 for (const json of ['', '{', 'null', '[]', '"idle"'])
@@ -232,4 +366,4 @@ for (let i = 0; i < SESSION_LIMIT; i++)
 equal(full.items.every(row => row.state === 'working' || row.state === 'waiting'), true, 'active sessions replace idle records');
 equal(full.apply(parse({session: 'beyond limit'}), 1000), null, 'a full set of active sessions is retained');
 
-print('Agent sessions: wire format, process identity, transitions, chip, dismissed cards, background check, ordering, bounds, titles and times PASS');
+print('Agent sessions: wire format, process identity, grouped runs, worktrees, chip, dismissed cards, background check, ordering, bounds, titles and times PASS');

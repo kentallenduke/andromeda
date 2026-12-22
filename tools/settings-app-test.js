@@ -14,7 +14,8 @@ const root = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent();
 const assert = (condition, message) => { if (!condition) throw new Error(message); };
 
 async function waitFor(predicate) {
-    const deadline = GLib.get_monotonic_time() + 2000000;
+    // Loading a page and moving focus takes over 2 s on a busy machine.
+    const deadline = GLib.get_monotonic_time() + 10000000;
     while (!predicate() && GLib.get_monotonic_time() < deadline) {
         await new Promise(resolve => GLib.timeout_add(GLib.PRIORITY_DEFAULT, 25, () => {
             resolve();

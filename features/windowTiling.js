@@ -145,7 +145,7 @@ export class WindowTilingFeature {
         // start a half-preview transition or fade out the quarter on every pointer motion.
         // stock: ui/windowManager.js TilePreview
         this._preview.open = function (window, rect, monitor) {
-            if (feature._enabled && isHiddenPlayerWindow(window))
+            if (feature._enabled && feature._skipTiling(window))
                 return;
             if (feature._enabled && feature._drag?.zone) {
                 feature._showPreview();
@@ -177,7 +177,7 @@ export class WindowTilingFeature {
         };
         // Shell bound the original methods at construction; run after those signal handlers too.
         global.window_manager.connectObject('show-tile-preview', (_wm, window, rect, monitor) => {
-            if (isHiddenPlayerWindow(window))
+            if (this._skipTiling(window))
                 return;
             this._stockPreview = {window, rect, monitor};
             this._queuePointer();
@@ -704,7 +704,7 @@ export class WindowTilingFeature {
 
     _grabBegin(window, op, sprite) {
         this._cancelPendingHalfOverview();
-        if (isHiddenPlayerWindow(window))
+        if (this._skipTiling(window))
             return;
         this._cancelDrag(window);
         this._grabWindow = window;
@@ -1896,10 +1896,14 @@ export class WindowTilingFeature {
         return this.quartersEnabled && this._canTile(window);
     }
 
+    _skipTiling(window) {
+        return isHiddenPlayerWindow(window) || this._extension._features.get('picture-in-picture')?.hasWindow(window);
+    }
+
     _canTile(window) {
         // allows_resize() is false while maximized/half-tiled; those windows can
         // still resize once the shared action has unmaximized them.
-        return !!(this._enabled && !isHiddenPlayerWindow(window) &&
+        return !!(this._enabled && !this._skipTiling(window) &&
             window.resizeable && (window.allows_resize() || window.get_maximize_flags() !== 0) &&
             !window.is_fullscreen() && this._windows.has(window) &&
             this._monitorExists(window.get_monitor()));

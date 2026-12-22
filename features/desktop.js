@@ -398,7 +398,7 @@ class DesktopWidgetFrame extends St.Widget {
             const edge = handle._edge;
             const x = edge === 'left' ? b.x : edge === 'right' ? b.x + b.width : w / 2;
             const y = edge === 'top' ? b.y : edge === 'bottom' ? b.y + b.height : h / 2;
-            handle.allocate(new Clutter.ActorBox({x1: x - 4 * s, y1: y - 4 * s, x2: x + 4 * s, y2: y + 4 * s}));
+            handle.allocate(new Clutter.ActorBox({x1: x - 12 * s, y1: y - 12 * s, x2: x + 12 * s, y2: y + 12 * s}));
         }
     }
 });
@@ -696,11 +696,14 @@ class DesktopItem extends St.Widget {
         this._handles = [];
         for (const edge of ['top', 'right', 'bottom', 'left']) {
             const handle = new St.Widget({style_class: `andromeda-desktop-resize-handle ${edge}`,
+                layout_manager: new Clutter.BinLayout(),
                 reactive: true, visible: false, x_expand: true, y_expand: true,
                 x_align: edge === 'left' ? Clutter.ActorAlign.START : edge === 'right'
                     ? Clutter.ActorAlign.END : Clutter.ActorAlign.CENTER,
                 y_align: edge === 'top' ? Clutter.ActorAlign.START : edge === 'bottom'
                     ? Clutter.ActorAlign.END : Clutter.ActorAlign.CENTER});
+            handle.add_child(new St.Widget({style_class: 'andromeda-desktop-resize-dot', reactive: false,
+                x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER, x_expand: true, y_expand: true}));
             handle.connectObject('button-press-event', (_handle, event) => {
                 if (event.get_button() !== Clutter.BUTTON_PRIMARY)
                     return Clutter.EVENT_PROPAGATE;
@@ -2033,6 +2036,13 @@ export class DesktopFeature {
         this._pinnedLayer?.[method]('andromeda-desktop-light');
     }
 
+    _destroyItem(actor) {
+        // Clutter can relayout during destroy, while an item is still parented
+        // but some of its children are already disposed.
+        actor.get_parent()?.remove_child(actor);
+        actor.destroy();
+    }
+
     _render() {
         providerWidgets.syncInstances(this._store.items, () => this._store.changed(), !isLightShell());
         if (this._drag)
@@ -2090,8 +2100,7 @@ export class DesktopFeature {
         if (this._contentScale !== g.scale || this._contentMonitor !== g.monitor) {
             for (const menu of this._menus)
                 menu.close({animate: false});
-            // Clutter can relayout during destroy, while an item is still parented
-            // but some of its children are already disposed.
+            // Detach every item before any destroy can trigger a relayout.
             for (const actor of this._actors.values())
                 actor.get_parent().remove_child(actor);
             for (const actor of this._actors.values())
@@ -2115,7 +2124,7 @@ export class DesktopFeature {
             this.select(null);
         for (const [item, actor] of this._actors) {
             if (!placed.includes(item)) {
-                actor.destroy();
+                this._destroyItem(actor);
                 this._actors.delete(item);
             }
         }
@@ -2131,7 +2140,7 @@ export class DesktopFeature {
                     if (menu.sourceActor === actor)
                         menu.close({animate: false});
                 }
-                actor.destroy();
+                this._destroyItem(actor);
                 this._actors.delete(item);
                 actor = null;
             }
@@ -2888,7 +2897,7 @@ export class DesktopFeature {
 
     _changed(item = null) {
         if (item && this._actors.has(item)) {
-            this._actors.get(item).destroy();
+            this._destroyItem(this._actors.get(item));
             this._actors.delete(item);
         }
         this._store.changed();
@@ -4560,7 +4569,7 @@ export class DesktopFeature {
         actor._content.flush?.();
         this._actors.delete(item);
         if (!actor.mapped) {
-            actor.destroy();
+            this._destroyItem(actor);
             return;
         }
         this._widgetRemovals.add(actor);
@@ -4570,7 +4579,7 @@ export class DesktopFeature {
         easeActor(actor, {opacity: 0, duration: St.Settings.get().enable_animations ? 200 : 0,
             onComplete: () => {
                 if (this._widgetRemovals.delete(actor)) {
-                    actor.destroy();
+                    this._destroyItem(actor);
                     this._queueRender();
                 }
             }}, STANDARD_ACCELERATE);
@@ -4585,7 +4594,7 @@ export class DesktopFeature {
             return;
         for (const actor of this._widgetRemovals ?? []) {
             this._widgetRemovals.delete(actor);
-            actor.destroy();
+            this._destroyItem(actor);
         }
     }
 

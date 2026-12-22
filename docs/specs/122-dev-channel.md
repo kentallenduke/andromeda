@@ -271,3 +271,17 @@ stops if either newest entry has no `items: [` block. Items the public entry alr
 adds nothing twice (and then stops at the same-tree check); a missing or empty Dev catalog stops it. Known limit: the item
 pattern reads hand-written entries only (`tools/promote.py`'s quoted `"items"` form is refused).
 - Tests: `tools/release-stable-test.py` `test_quiet_add_items_puts_dev_items_first_in_the_public_entry`, `test_add_items_needs_quiet`.
+
+## *Rev 10* The public name is "Public Beta" (2026-12-22)
+User, 2026-12-22: "let's replace 'public beta 1' with 'public beta'". Rev 7 to 9 above keep the old name as history; from here on
+every public release passes `--version-name "Public Beta"`. The GitHub release titles and texts were renamed the same day; the
+existing tags (`public-beta-1`, `-v69`, `-v71`) stay, because links and downloads use them. New tags are `public-beta-v<version>`.
+- **Renaming in a quiet update:** `tools/release-stable.sh --quiet --rename-from "Public Beta 1" --version-name "Public Beta"
+  "<summary>"`, with or without `--add-items`. `--rename-from` must equal public stable's current `version-name`, otherwise the
+  script stops before committing. It writes the new name in `metadata.json` and on the public What's New entry that carries the
+  old name; everything else is as in Rev 8 and 9. It only goes with `--quiet`. Without it, a quiet release still refuses a new name.
+- **Still quiet:** `updateNotice()` treats a saved "Public Beta 1" build as the same name as "Public Beta", so the update that
+  carries the rename shows no "Update installed" notice.
+- **When:** the next public update carries the new name. No public update is pushed for the name alone.
+- **Tests:** `tools/release-stable-test.py` (rename with and without `--add-items`; a wrong `--rename-from`; without `--quiet`) and
+  `tools/update-notice-test.js` (Public Beta 1 to Public Beta stays quiet; other name changes still notify).

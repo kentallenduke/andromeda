@@ -116,3 +116,27 @@ chips innermost, so they were the first items to collapse into the dots.
 
 Testing: `tools/panel-overflow-test.js` covers a never-hide item at the inner end with others collapsing past it,
 several never-hide items, and never-hide items alone over the width. A probe step for the overnight sweep is optional.
+
+## Rev 2026-12-22: popup items use the popup's ink
+
+User 12-22, from a light-mode screenshot with white text on the pale popup: "Update the overflow menu items so that
+they're legible on light and dark mode." The popup shows clones of the bar items, which kept the bar's ink. The bar
+picks its ink from the wallpaper and the popup picks its surface from the light/dark style, so either could be
+light on light (light style, dark wallpaper) or dark on dark (dark style, light wallpaper).
+
+- While an item is hidden behind the dots, its labels and symbolic icons use the popup's text color: dark on the
+  light popup, light on the dark one, whatever ink the bar has. This holds for Dynamic Color and the static palettes, for
+  Andromeda's, stock and third-party indicators, and follows a live light/dark or wallpaper change.
+- The item is styled at its source (a class on the hidden item, which is transparent in the bar); the clone follows. It gets
+  the bar's ink back when it returns to the bar, when the feature is disabled, and never shows the popup's ink in the bar.
+- Parts with their own fill keep their own colors: the media chip, the Swoop Share chip, full-color app icons.
+  The bell's unread dot and the Focus ring use the popup palette's version, so they stay visible on both surfaces.
+- Known limit: a third-party indicator that sets its own color on a label or icon, inline or in its stylesheet, keeps it;
+  such colors often carry a status.
+- Known limit: when the wallpaper flips the bar's ink while an icon is hidden, the icon can show the popup's ink for a
+  moment as it returns, until St has loaded its texture in the new color.
+- Known limit: the popup is a single row. With well over a dozen hidden items it is wider than the screen and the
+  innermost ones can't be reached.
+
+Testing: the `panelOverflow` probe step compares a hidden label's and icon's theme color with the popup's text color
+for every style (light, dark) and bar ink (light, dark), and with the bar's ink after the item returns.

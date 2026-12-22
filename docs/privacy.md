@@ -17,10 +17,11 @@ anything about you. It goes online or talks to other devices only for the things
 - **Glint's on-device vision** downloads its models from Hugging Face on first use, and checks each
   one against a pinned hash. After that, it runs on your computer. No model weights ship with
   Andromeda.
-- **Web suggestions** in the app drawer send what you type to your search engine. They're off by
-  default.
-- **Answers from Wikipedia** in the app drawer send what you ask about to Wikipedia. They're off until
-  you allow them.
+- **Web suggestions** in the app drawer send what you type to the search engine you chose, DuckDuckGo
+  (the default) or Google. They're off by default.
+- **Answers from Wikipedia** in the app drawer send what you ask about to Wikipedia. When a definition
+  shows, the word it defines is sent only if you go to the Wikipedia card beside it. They're off until you
+  allow them. The definitions come from a dictionary on your computer, so looking one up sends nothing online.
 - **Translations** in the app drawer run on your computer when you have a local model. Otherwise, choosing
   one opens Google Translate in your browser with your text. The voices that read translations aloud are
   downloaded from GitHub and the Python Package Index, then run on your computer.

@@ -1685,6 +1685,27 @@
     background-color: #c6c6c6;
     color: #1F1F1F;
 }
+/* Clones keep the color of their source. The two IDs beat the bar's pressed states,
+   and inheritance lets the contents of filled chips keep their own palette. */
+#panel #panelRight .andromeda-overflow-source,
+#panel #panelRight .andromeda-overflow-source .panel-button {
+    color: #E3E3E3;
+}
+.andromeda-menus-light #panel #panelRight .andromeda-overflow-source,
+.andromeda-menus-light #panel #panelRight .andromeda-overflow-source .panel-button {
+    color: #1F1F1F;
+}
+#panel #panelRight .andromeda-overflow-source .clock,
+#panel .andromeda-overflow-source .panel-button .andromeda-agents-pill,
+#panel #panelRight .andromeda-overflow-source .chromeos-notifications-button .system-status-icon {
+    color: inherit;
+}
+#panel #panelRight .andromeda-overflow-source .chromeos-notifications-button .system-status-icon {
+    warning-color: #E6D490;
+}
+.andromeda-menus-light #panel #panelRight .andromeda-overflow-source .chromeos-notifications-button .system-status-icon {
+    warning-color: #80331F;
+}
 .andromeda-system-tray .andromeda-tray-grid-row,
 .andromeda-panel-overflow .andromeda-tray-grid-row {
     padding: 0;
@@ -4474,12 +4495,8 @@
     background-color: #ffd6f7; border-color: #ffffff;
 }
 .andromeda-taskbar-light .andromeda-taskbar-notification-dot { background-color: #e2bada; }
-.andromeda-taskbar-attention-fill,
-.andromeda-taskbar-attention-halo,
-.andromeda-taskbar-attention-icon { border-radius: 999px; background-color: #8c1d18; }
+.andromeda-taskbar-attention-fill { border-radius: 999px; background-color: #8c1d18; }
 .andromeda-taskbar-light .andromeda-taskbar-attention-fill { background-color: #f9dedc; }
-.andromeda-taskbar-light .andromeda-taskbar-attention-halo,
-.andromeda-taskbar-light .andromeda-taskbar-attention-icon { background-color: #f2b8b5; }
 .andromeda-taskbar-window.andromeda-taskbar-needs-attention .andromeda-taskbar-window-label {
     color: #f9dedc; font-weight: 600;
 }
@@ -4488,15 +4505,9 @@
 }
 .andromeda-taskbar-app.andromeda-taskbar-needs-attention .andromeda-taskbar-indicator,
 .andromeda-taskbar-app.andromeda-taskbar-needs-attention .andromeda-taskbar-indicator.andromeda-taskbar-minimized,
-.andromeda-taskbar-attention-mark { background-color: #ef4b3f; }
-.andromeda-taskbar-light .andromeda-taskbar-app.andromeda-taskbar-needs-attention .andromeda-taskbar-indicator,
-.andromeda-taskbar-light .andromeda-taskbar-app.andromeda-taskbar-needs-attention .andromeda-taskbar-indicator.andromeda-taskbar-minimized,
-.andromeda-taskbar-attention-mark.andromeda-taskbar-light { background-color: #b3261e; }
-.andromeda-taskbar-attention-icon {
-    min-width: 0; min-height: 0; padding: 0;
-    border: 2px solid #ef4b3f; box-shadow: 0 2px 8px rgba(0,0,0,0.35);
-}
-.andromeda-taskbar-light .andromeda-taskbar-attention-icon { border-color: #b3261e; }
+.andromeda-taskbar .andromeda-taskbar-app.andromeda-taskbar-window.andromeda-taskbar-needs-attention .andromeda-taskbar-indicator,
+.andromeda-taskbar .andromeda-taskbar-app.andromeda-taskbar-window.andromeda-taskbar-needs-attention .andromeda-taskbar-indicator.andromeda-taskbar-minimized,
+.andromeda-taskbar-attention-mark { background-color: #dc3a30; }
 .andromeda-taskbar-attention-mark-bottom { border-radius: 2px 2px 0 0; }
 .andromeda-taskbar-attention-mark-left { border-radius: 0 2px 2px 0; }
 .andromeda-taskbar-attention-mark-right { border-radius: 2px 0 0 2px; }
@@ -4678,8 +4689,7 @@
 .andromeda-taskbar-light .andromeda-taskbar-window-card.andromeda-taskbar-needs-attention .andromeda-taskbar-window-title {
     color: #8c1d18;
 }
-.andromeda-taskbar-attention-preview-ring { border: 2px solid #ef4b3f; border-radius: 14px; }
-.andromeda-taskbar-light .andromeda-taskbar-attention-preview-ring { border-color: #b3261e; }
+.andromeda-taskbar-attention-preview-ring { border: 2px solid #dc3a30; border-radius: 14px; }
 .andromeda-taskbar-previews .andromeda-taskbar-window-preview {
     padding: 0; border: 0; border-radius: 12px; background-color: #202020;
 }
@@ -4921,6 +4931,23 @@
 
 .andromeda-drawer-result.andromeda-drawer-dictionary {
     min-height: 0; border-radius: 28px; padding: 20px 24px 16px;
+}
+.andromeda-drawer-result.andromeda-drawer-answer-mask {
+    min-height: 0; border-radius: 28px; padding: 0;
+}
+.andromeda-app-drawer .andromeda-drawer-answer-carousel .andromeda-drawer-result.andromeda-drawer-dictionary,
+.andromeda-app-drawer .andromeda-drawer-answer-carousel .andromeda-drawer-result.andromeda-drawer-dictionary:hover,
+.andromeda-app-drawer .andromeda-drawer-answer-carousel .andromeda-drawer-result.andromeda-drawer-dictionary:active {
+    background-color: transparent;
+}
+.andromeda-app-drawer .andromeda-drawer-answer-carousel .andromeda-drawer-result.andromeda-drawer-dictionary:focus {
+    background-color: rgba(127, 127, 127, 0.01);
+}
+.andromeda-drawer-answer-edge { border-radius: 28px; }
+.andromeda-drawer-answer-edge:hover { background-color: rgba(229, 225, 230, 0.08); }
+.andromeda-app-drawer.andromeda-drawer-light .andromeda-drawer-answer-edge:hover { background-color: rgba(34, 34, 38, 0.08); }
+.andromeda-drawer-answer-edge:focus {
+    border: 2px solid -st-accent-color;
 }
 .andromeda-drawer-dictionary-word { font-size: 19.5pt; font-weight: 500; }
 .andromeda-drawer-dictionary-part { margin-top: 10px; spacing: 4px; }
@@ -7337,11 +7364,18 @@
 }
 .andromeda-desktop-widget-outline { border-radius: 32px; }
 .andromeda-desktop-resize-handle {
-    background-color: white;
-    border-radius: 4px;
-    width: 8px;
-    height: 8px;
+    background-color: transparent;
+    border: 0;
+    width: 24px;
+    height: 24px;
     box-shadow: none;
+}
+.andromeda-desktop-resize-dot {
+    background-color: white;
+    border-radius: 8px;
+    width: 16px;
+    height: 16px;
+    box-shadow: 0 0 0 2px #1b1c22;
 }
 .andromeda-desktop-rev2 {
     -arrow-rise: 0;
@@ -8638,6 +8672,14 @@
 #panel.chromeos-status-bar-light .andromeda-focus-ring { -focus-fill: st-transparentize(-st-accent-color, 0.82); }
 .andromeda-focus-ring.andromeda-focus-break { color: #c7c7c7; }
 #panel.chromeos-status-bar-light .andromeda-focus-ring.andromeda-focus-break { color: #5e5e5e; }
+#panel #panelRight .andromeda-overflow-source .andromeda-focus-ring {
+    -focus-fill: st-transparentize(-st-accent-color, 0.74);
+}
+.andromeda-menus-light #panel #panelRight .andromeda-overflow-source .andromeda-focus-ring {
+    -focus-fill: st-transparentize(-st-accent-color, 0.82);
+}
+#panel #panelRight .andromeda-overflow-source .andromeda-focus-ring.andromeda-focus-break { color: #c7c7c7; }
+.andromeda-menus-light #panel #panelRight .andromeda-overflow-source .andromeda-focus-ring.andromeda-focus-break { color: #5e5e5e; }
 #panel .panel-button.andromeda-focus-chip:active,
 #panel .panel-button.andromeda-focus-chip:checked {
     color: #fff; box-shadow: inset 0 0 0 100px #676767;
@@ -9057,6 +9099,13 @@
     background-color: rgba(255, 255, 255, 0.09);
 }
 .andromeda-agents-row-content { padding: 10px 12px; spacing: 12px; }
+.andromeda-agents-runs { border-top: 1px solid rgba(255, 255, 255, 0.1); }
+.andromeda-menus-light .andromeda-agents-runs { border-color: rgba(0, 0, 0, 0.12); }
+.andromeda-agents-run { padding: 7px 12px 7px 18px; spacing: 12px; }
+.andromeda-agents-run:rtl { padding: 7px 18px 7px 12px; }
+.andromeda-agents-run.andromeda-agents-run-last { padding-bottom: 12px; }
+.andromeda-agents-run-text { spacing: 8px; }
+.andromeda-agents-run-name { font-size: 9.75pt; font-weight: 600; }
 .andromeda-agents-dismiss { margin: 4px; }
 .andromeda-agents-text { spacing: 1px; }
 .andromeda-agents-title { font-size: 10.5pt; font-weight: 600; }
@@ -9244,8 +9293,21 @@
 }
 .andromeda-menus-light .andromeda-agents-plate .andromeda-agents-ring { -andromeda-ring-track: rgba(31, 31, 31, 0.12); }
 .andromeda-agents-row-icon { icon-size: 20px; }
+.andromeda-agents-plate.andromeda-agents-run-plate,
+.andromeda-agents-run-plate .andromeda-agents-ring { width: 28px; height: 28px; }
+.andromeda-agents-plate.andromeda-agents-run-plate { min-width: 28px; border-radius: 14px; }
+.andromeda-agents-run-icon { icon-size: 14px; }
 .andromeda-agents-claude { color: #D97757; }
 
+.andromeda-agents-arrow {
+    width: 32px;
+    min-width: 32px;
+    height: 32px;
+    min-height: 32px;
+    border-radius: 16px;
+    background-color: rgba(255, 255, 255, 0.13);
+}
+.andromeda-agents-arrow-icon { icon-size: 18px; }
 .andromeda-agents-action {
     border-radius: 22px;
     background-color: rgba(255, 255, 255, 0.13);
@@ -9273,20 +9335,27 @@
     font-weight: 600;
 }
 .andromeda-agents-show:rtl { margin-right: 0; margin-left: 6px; }
+.andromeda-agents-grouped .andromeda-agents-show { margin: 0; }
 
 .andromeda-agents-clickable:hover,
+.andromeda-agents-arrow:hover,
 .andromeda-agents-action:hover { background-color: rgba(255, 255, 255, 0.16); }
 .andromeda-agents-clickable:active,
+.andromeda-agents-arrow:active,
 .andromeda-agents-action:active { background-color: rgba(255, 255, 255, 0.22); }
 .andromeda-menus-light .andromeda-agents-row { background-color: rgba(255, 255, 255, 0.5); }
+.andromeda-menus-light .andromeda-agents-arrow,
 .andromeda-menus-light .andromeda-agents-plate { background-color: rgba(255, 255, 255, 0.75); }
 .andromeda-menus-light .andromeda-agents-clear { background-color: rgba(31, 31, 31, 0.09); }
+.andromeda-menus-light .andromeda-agents-arrow:hover,
 .andromeda-menus-light .andromeda-agents-clickable:hover { background-color: rgba(255, 255, 255, 0.66); }
+.andromeda-menus-light .andromeda-agents-arrow:active,
 .andromeda-menus-light .andromeda-agents-clickable:active { background-color: rgba(255, 255, 255, 0.8); }
 .andromeda-menus-light .andromeda-agents-action:hover { background-color: rgba(31, 31, 31, 0.14); }
 .andromeda-menus-light .andromeda-agents-action:active { background-color: rgba(31, 31, 31, 0.2); }
 
 .andromeda-agents-row:focus,
+.andromeda-agents-arrow:focus,
 .andromeda-agents-action:focus { box-shadow: inset 0 0 0 2px -st-accent-color; }
 .andromeda-agents-gear:focus { box-shadow: none; border-color: -st-accent-color; }
 .andromeda-agents-menu .andromeda-agents-waiting-row { background-color: rgba(245, 194, 107, 0.18); }

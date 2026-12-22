@@ -24,6 +24,7 @@ import {currentApp} from '../lib/appIdentity.js';
 import {placeInStatusArea} from '../lib/panelOrder.js';
 import {audioDeviceName, streamPort} from '../lib/audioDevice.js';
 import {cubicBezier, setTimelineBezier} from '../lib/easing.js';
+import {ITEM_TRAVEL, rubberBandPosition, scrollVelocity, projectPosition} from '../lib/carouselMotion.js';
 import {addSoftShadow, removeSoftShadow} from '../lib/softShadow.js';
 import {animationsEnabled as mediaAnimationsEnabled} from '../lib/titlePan.js';
 import {LabelMarquee} from '../lib/labelMarquee.js';
@@ -2179,30 +2180,12 @@ export class MediaCard {
 
 // Every carousel item uses the same mask, expanding from a middle-cropped sliver to hero.
 // Material 3's smallest carousel item: heroes are 352 at the ends and 304 between.
-const ITEM_TRAVEL = 200;
-
 function interpolateKeylines(from, to, progress) {
     return to.map((state, i) => ({
         x: from[i].x + (state.x - from[i].x) * progress,
         width: from[i].width + (state.width - from[i].width) * progress,
         contentWidth: from[i].contentWidth + (state.contentWidth - from[i].contentWidth) * progress,
     }));
-}
-
-function rubberBandPosition(position, count) {
-    const end = Math.clamp(position, 0, count - 1);
-    return end + Math.clamp((position - end) * 0.3, -0.12, 0.12);
-}
-
-function scrollVelocity(samples) {
-    const first = samples[0], last = samples.at(-1);
-    const elapsed = last.time - first.time;
-    return elapsed > 0 ? (last.position - first.position) / elapsed : 0;
-}
-
-function projectPosition(position, velocity, startIndex, count) {
-    return Math.clamp(Math.round(position + velocity * 150),
-        Math.max(0, startIndex - 1), Math.min(count - 1, startIndex + 1));
 }
 
 const MediaSliver = GObject.registerClass(
