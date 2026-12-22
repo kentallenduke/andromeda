@@ -85,9 +85,9 @@ here is a tool like scrcpy, which needs Android's wireless debugging (ADB). That
 secure: developer options have to stay on, and a computer paired through ADB can control the phone,
 install apps and read a lot of what's on it. I don't want Andromeda asking you to open that door.
 
-It also wouldn't work that well. Phone apps have scaling problems in a desktop window, wireless debugging
-turns itself off when the phone restarts or changes networks, and some banking and work apps complain
-while developer options are on.
+It also didn't work that well when I tried it. Phone apps had scaling problems in a desktop window, and
+with two open at once, the windows went black. Wireless debugging also turns itself off when the phone
+restarts or changes networks, and some banking and work apps complain while developer options are on.
 
 [Phone Link](docs/install.md#phone-link-and-swoop-share) doesn't need any of that. It handles notifications
 and replies, incoming call alerts, battery level, finding your phone and browsing its files.
