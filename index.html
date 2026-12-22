@@ -529,7 +529,7 @@ function showClip(video, id) {
 // A group of buttons. With `view`, it also steps through its buttons by itself while the view is on screen, and stops
 // once a button in it (or in `also`) is clicked. The pause button stops and restarts it. Pointing at it or tabbing into
 // it only holds it for that long.
-function choose(group, pick, {view = null, src = null, also = null, every = 4000} = {}) {
+function choose(group, pick, {view = null, src = null, also = null, every = 2000} = {}) {
   const box = $(group), buttons = [...box.querySelectorAll('button')];
   const current = () => buttons.findIndex(button => button.getAttribute('aria-pressed') === 'true');
   const select = button => {
@@ -602,7 +602,7 @@ choose('times', id => {
 choose('walls', (id, button) => {
   showImage($('wall'), `media/${id}.webp`,
     `Quick Settings and the Up next widget tinted ${button.dataset.tint} to match the ${button.textContent.trim()} wallpaper`);
-}, {view: 'wall', src: id => `media/${id}.webp`, every: 2500});
+}, {view: 'wall', src: id => `media/${id}.webp`});
 
 const scenes = {
   qs: ['Quick Settings over a photo of the Pillars of Creation, full of stars', 'right'],
