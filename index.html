@@ -101,7 +101,9 @@ h1 { max-width: 920px; font-family: Sora, sans-serif; font-size: clamp(44px, 7vw
 .bar .txt { flex: 1 1 420px; max-width: 640px; min-width: 0; display: flex; flex-direction: column; gap: 14px; }
 .bar .txt p { font-size: 17px; line-height: 1.6; color: var(--body); }
 .bar .seg { background: #FFF; }
-#barnote { text-align: center; }
+#search > .txt { flex: none; }
+#search > .seg { align-self: center; }
+.note { text-align: center; }
 .shot { border-radius: 24px; box-shadow: 0 24px 70px rgba(43, 47, 119, 0.2); min-width: 0; width: 100%; }
 .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 24px; }
 .cards figure { padding: 12px; border-radius: 28px; background: #FFF; display: flex; flex-direction: column; gap: 16px; }
@@ -154,6 +156,7 @@ footer nav a { padding: 10px 0; }
   .get { background-size: auto 62%, auto; background-position: right -110px bottom -60px, 0 0; }
   .walls img { width: 96px; height: 60px; }
   .seg button { padding: 0 12px; font-size: 13px; }
+  .note { min-height: 4.8em; }
   #glassshot { aspect-ratio: 1; }
   #bar { aspect-ratio: 1; object-position: left bottom; }
 }
@@ -282,7 +285,26 @@ footer nav a { padding: 10px 0; }
 </div>
 </div>
 <img class="shot wide" id="bar" src="media/taskbar-titles.webp" width="1920" height="1200" loading="lazy" alt="">
-<p class="small" id="barnote" aria-live="polite"></p>
+<p class="small note" id="barnote"></p>
+</div>
+
+<div class="bar" id="search">
+<div class="txt">
+<h3 class="big">App drawer search that answers</h3>
+<p>Every app is in one drawer, and its search does more than find them. Ask a question, check the weather, do some math or run a command without opening anything else.</p>
+</div>
+<div class="seg" id="answers" role="group" aria-label="Choose a search to see">
+<button type="button" data-id="apps" aria-pressed="true">Apps</button>
+<button type="button" data-id="wikipedia" aria-pressed="false">Wikipedia</button>
+<button type="button" data-id="weather" aria-pressed="false">Weather</button>
+<button type="button" data-id="time" aria-pressed="false">Time</button>
+<button type="button" data-id="math" aria-pressed="false">Math</button>
+<button type="button" data-id="translate" aria-pressed="false">Translate</button>
+<button type="button" data-id="define" aria-pressed="false">Dictionary</button>
+<button type="button" data-id="command" aria-pressed="false">Commands</button>
+</div>
+<img class="shot wide" id="answer" src="media/search-apps.webp" width="1600" height="1000" loading="lazy" alt="">
+<p class="small note" id="answernote"></p>
 </div>
 
 <div class="feature">
@@ -303,7 +325,6 @@ footer nav a { padding: 10px 0; }
 
 <div class="cards">
 <figure><img class="wide" src="media/overview.webp" width="1600" height="1000" loading="lazy" alt="The desks overview: a desk thumbnail along the top and the open windows of Desktop 1 below"><figcaption><b>Desks</b><span class="small">Named desks for work, school and play, and an overview to move between them.</span></figcaption></figure>
-<figure><img class="wide" src="media/drawer.webp" width="1600" height="1000" loading="lazy" alt="The app drawer open over the desktop, with a search field above a grid of apps"><figcaption><b>Taskbar and app drawer</b><span class="small">Every app in one drawer. Its search also answers questions from Wikipedia, checks the weather and the time in any city, does math, translates, finds open windows and runs commands.</span></figcaption></figure>
 <figure><img class="wide" src="media/lock.webp" width="1600" height="1000" loading="lazy" alt="The lock screen with a large two-line clock over the wallpaper"><figcaption><b>Lock screen</b><span class="small">A large clock, with an optional boot animation and sign-in screen designed to match.</span></figcaption></figure>
 </div>
 
@@ -408,25 +429,76 @@ for (const video of document.querySelectorAll('video[data-auto]')) {
   if (still) video.controls = true; else seen.observe(video);
 }
 
-function choose(group, pick) {
-  $(group).addEventListener('click', event => {
-    const button = event.target.closest('button');
-    if (!button) return;
-    for (const other of $(group).querySelectorAll('button'))
+// A group of buttons. With `view`, it also steps through its buttons by itself while the view is on screen, and
+// stops for good once a button in it (or in `also`) is clicked. Pointing at it or tabbing into it only pauses it.
+function choose(group, pick, {view = null, src = null, also = null} = {}) {
+  const box = $(group), buttons = [...box.querySelectorAll('button')];
+  const current = () => buttons.findIndex(button => button.getAttribute('aria-pressed') === 'true');
+  const select = button => {
+    for (const other of buttons)
       other.setAttribute('aria-pressed', String(other === button));
     pick(button.dataset.id, button);
+  };
+  let stop = () => {};
+  box.addEventListener('click', event => {
+    const button = event.target.closest('button');
+    if (!button) return;
+    stop();
+    select(button);
   });
+  if (!view || still) return;
+
+  const screen = $(view), video = screen.tagName === 'VIDEO', zones = [box, screen];
+  let onScreen = false, over = false, focused = false, stopped = false, timer = 0;
+  const running = () => !stopped && onScreen && !over && !focused && !document.hidden;
+  const next = () => buttons[(current() + 1) % buttons.length];
+  const update = () => {
+    clearTimeout(timer);
+    if (video || !running()) return;
+    const button = next(), image = new Image();
+    image.src = src(button.dataset.id);
+    const turn = timer = setTimeout(async () => {
+      await image.decode().catch(() => {});
+      if (turn !== timer || !running()) return;
+      select(button);
+      update();
+    }, 4000);
+  };
+  stop = () => {
+    stopped = true;
+    clearTimeout(timer);
+    watcher.disconnect();
+    if (video) screen.loop = true;
+  };
+  const watcher = new IntersectionObserver(entries => {
+    onScreen = entries.at(-1).isIntersecting;
+    update();
+  }, {threshold: 0.4});
+  watcher.observe(screen);
+  document.addEventListener('visibilitychange', update);
+  for (const zone of zones) {
+    zone.addEventListener('pointerenter', event => { if (event.pointerType === 'mouse') { over = true; update(); } });
+    zone.addEventListener('pointerleave', () => { over = false; update(); });
+  }
+  box.addEventListener('focusin', event => { focused = event.target.matches(':focus-visible'); update(); });
+  box.addEventListener('focusout', () => { focused = false; update(); });
+  if (also) $(also).addEventListener('click', event => { if (event.target.closest('button')) stop(); });
+  if (video) {
+    // Clips move on when they end.
+    screen.loop = false;
+    screen.addEventListener('ended', () => { if (running()) select(next()); else if (!stopped) screen.play().catch(() => {}); });
+  }
 }
 
 const layout = ': the Up next widget on the left, folders and Andromeda Settings on the right, the top bar and the taskbar';
 choose('times', id => {
   $('hero').src = `media/desktop-${id}.webp`;
   $('hero').alt = `The default Andromeda desktop ${id === 'night' ? 'at night' : `in the ${id}`}${layout}`;
-});
+}, {view: 'hero', src: id => `media/desktop-${id}.webp`});
 choose('walls', (id, button) => {
   $('wall').src = `media/${id}.webp`;
   $('wall').alt = `Quick Settings and the Up next widget tinted ${button.dataset.tint} to match the ${button.textContent.trim()} wallpaper`;
-});
+}, {view: 'wall', src: id => `media/${id}.webp`});
 
 const scenes = {
   qs: ['Quick Settings over a photo of the Pillars of Creation, full of stars', 'right'],
@@ -442,7 +514,8 @@ function showGlass() {
   $('glassshot').style.objectPosition = `${scenes[scene][1]} top`;
 }
 showGlass();
-choose('scenes', id => { scene = id; showGlass(); });
+choose('scenes', id => { scene = id; showGlass(); },
+  {view: 'glassshot', src: id => `media/glass-${id}-${surface}.webp`, also: 'glassmode'});
 choose('glassmode', id => { surface = id; showGlass(); });
 
 const bars = {
@@ -457,7 +530,25 @@ function showBar(id) {
   $('barnote').textContent = bars[id][1];
 }
 showBar('titles');
-choose('bars', showBar);
+choose('bars', showBar, {view: 'bar', src: id => `media/taskbar-${id}.webp`});
+
+const answers = {
+  apps: ['a search field above a grid of apps', 'Every app in one drawer, with search at the top.'],
+  wikipedia: ['who is Ada Lovelace, answered with a short summary and a portrait', 'Ask who or what something is for a short answer from Wikipedia. It\u2019s off until you allow it.'],
+  weather: ['weather in Honolulu, answered with the temperature and the next hours', 'The forecast for the next hours, where you are or in any other city.'],
+  time: ['time in Tokyo, answered with 2:28 AM tomorrow, 14 hours ahead', 'The time in any city, or a time converted from one city to another.'],
+  math: ['18% of 64, answered with 11.52', 'Math, percentages and unit conversions, worked out on your computer.'],
+  translate: ['translate good morning to Japanese, answered with the Japanese and how to say it', 'Translates on your computer if you have a local AI model, or opens Google Translate.'],
+  define: ['define serendipity, answered with its meaning', 'Definitions from a built-in dictionary that works offline.'],
+  command: ['> sudo dnf upgrade, offered as a command to run in a terminal', 'Start with > to run a command in a terminal.'],
+};
+function showAnswer(id) {
+  $('answer').src = `media/search-${id}.webp`;
+  $('answer').alt = `The app drawer: ${answers[id][0]}`;
+  $('answernote').textContent = answers[id][1];
+}
+showAnswer('apps');
+choose('answers', showAnswer, {view: 'answer', src: id => `media/search-${id}.webp`});
 
 const labels = {
   glint: 'Glint demo: pressing Super and G, dragging across the Up next widget, then typing a question about it',
@@ -472,7 +563,7 @@ choose('toollist', id => {
   video.src = `media/${id}.mp4`;
   video.setAttribute('aria-label', labels[id]);
   if (!still) video.play().catch(() => {});
-});
+}, {view: 'tool'});
 
 $('copy').addEventListener('click', async () => {
   try {
