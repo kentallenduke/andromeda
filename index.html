@@ -63,6 +63,19 @@ h1 { max-width: 920px; font-family: Sora, sans-serif; font-size: clamp(44px, 7vw
 .seg { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px; padding: 4px; border-radius: 24px; background: var(--lilac); }
 .seg button { height: 40px; padding: 0 20px; border-radius: 20px; font-size: 14px; font-weight: 600; color: var(--nav); background: transparent; }
 .seg button[aria-pressed=true] { color: #FFF; background: var(--ink); }
+.view { position: relative; width: 100%; min-width: 0; }
+.view > img, .view > video { display: block; }
+.view > .fading { position: absolute; inset: 0; width: 100%; height: 100%; aspect-ratio: auto; object-fit: cover; box-shadow: none; pointer-events: none; }
+/* Pause button: a Material 3 filled tonal icon button (40 px container, 48 px target, 24 px icon) with its state layer and plain tooltip. */
+.motion { position: absolute; z-index: 1; right: 16px; bottom: 16px; width: 40px; height: 40px; padding: 8px; border-radius: 20px; background: #E4E0FA; color: #1B1650; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 1px 3px 1px rgba(0, 0, 0, 0.15); }
+.motion svg { display: block; width: 24px; height: 24px; fill: currentColor; }
+.motion::before { content: ""; position: absolute; inset: 0; border-radius: inherit; background: currentColor; opacity: 0; transition: opacity 150ms cubic-bezier(0.2, 0, 0, 1); }
+.motion::after { content: ""; position: absolute; inset: -4px; }
+.motion:hover::before { opacity: 0.08; }
+.motion:focus-visible::before, .motion:active::before { opacity: 0.1; }
+.motion .tip { position: absolute; left: 50%; bottom: calc(100% + 8px); transform: translateX(-50%); height: 24px; padding: 0 8px; border-radius: 4px; background: #313033; color: #F4EFF4; font-size: 12px; line-height: 24px; opacity: 0; pointer-events: none; transition: opacity 150ms cubic-bezier(0.2, 0, 0, 1); }
+.motion:focus-visible .tip { opacity: 1; }
+@media (hover: hover) { .motion:hover .tip { opacity: 1; transition-delay: 500ms; } }
 .stage img { border-radius: 28px 28px 0 0; box-shadow: 0 -2px 0 var(--line), 0 40px 120px rgba(43, 47, 119, 0.22); }
 
 .dark { background: var(--ink); color: #FFF; }
@@ -196,7 +209,7 @@ footer nav a { padding: 10px 0; }
 <button type="button" data-id="evening" aria-pressed="false">Evening</button>
 <button type="button" data-id="night" aria-pressed="false">Night</button>
 </div>
-<img class="wide" id="hero" src="media/desktop-afternoon.webp" width="2560" height="1600" fetchpriority="high" alt="The default Andromeda desktop in the afternoon: the Up next widget on the left, folders and Andromeda Settings on the right, the top bar and the taskbar">
+<div class="view"><img class="wide" id="hero" src="media/desktop-afternoon.webp" width="2560" height="1600" fetchpriority="high" alt="The default Andromeda desktop in the afternoon: the Up next widget on the left, folders and Andromeda Settings on the right, the top bar and the taskbar"></div>
 </div>
 </section>
 
@@ -208,7 +221,7 @@ footer nav a { padding: 10px 0; }
 <p class="lede">No other extensions to hunt for. They come with Andromeda and work in every app.</p>
 </div>
 <div class="toolrow">
-<div class="frame"><video class="wide" id="tool" src="media/glint.mp4" poster="media/glint.webp" muted loop playsinline preload="metadata" data-auto></video></div>
+<div class="frame"><div class="view"><video class="wide" id="tool" src="media/glint.mp4" poster="media/glint.webp" muted loop playsinline preload="metadata" data-auto></video></div></div>
 <div class="toollist" id="toollist" role="group" aria-label="Choose a tool to watch">
 <button type="button" data-id="glint" aria-pressed="true"><span class="t">Glint<span class="k">Super + G</span></span><span class="b">Point at or drag across anything on screen, then ask Gemini, ChatGPT or Claude about it.</span></button>
 <button type="button" data-id="dropin" aria-pressed="false"><span class="t">Drop-in<span class="k">Super + Q</span></span><span class="b">Insert emoji, symbols and files into whatever you are typing.</span></button>
@@ -228,7 +241,7 @@ footer nav a { padding: 10px 0; }
 </div>
 <p class="lede">Change the wallpaper and the whole desktop follows: widgets, Quick Settings, the taskbar and your apps. Pick one.</p>
 </div>
-<img class="wide" id="wall" src="media/qs-afternoon.webp" width="1920" height="1200" loading="lazy" alt="Quick Settings and the Up next widget tinted violet to match the Andromeda wallpaper">
+<div class="view"><img class="wide" id="wall" src="media/qs-afternoon.webp" width="1920" height="1200" loading="lazy" alt="Quick Settings and the Up next widget tinted violet to match the Andromeda wallpaper"></div>
 <div class="walls" id="walls" role="group" aria-label="Choose a wallpaper">
 <button type="button" data-id="qs-afternoon" data-tint="violet" aria-pressed="true"><img src="media/thumb-outline.webp" alt=""><span>Andromeda</span></button>
 <button type="button" data-id="color-eclipse" data-tint="lavender" aria-pressed="false"><img src="media/thumb-eclipse.webp" alt=""><span>Eclipse</span></button>
@@ -252,7 +265,7 @@ footer nav a { padding: 10px 0; }
 <button type="button" data-id="solid" aria-pressed="false">Solid</button>
 </div>
 </div>
-<img class="wide" id="glassshot" src="media/glass-qs-glass.webp" width="1920" height="1200" loading="lazy" alt="">
+<div class="view"><img class="wide" id="glassshot" src="media/glass-qs-glass.webp" width="1920" height="1200" loading="lazy" alt=""></div>
 <div class="walls" id="scenes" role="group" aria-label="Choose a scene">
 <button type="button" data-id="qs" aria-pressed="true"><img src="media/thumb-glass-qs.webp" alt="" loading="lazy"><span>Quick Settings</span></button>
 <button type="button" data-id="drawer" aria-pressed="false"><img src="media/thumb-glass-drawer.webp" alt="" loading="lazy"><span>App drawer</span></button>
@@ -284,7 +297,7 @@ footer nav a { padding: 10px 0; }
 <button type="button" data-id="side" aria-pressed="false">Side</button>
 </div>
 </div>
-<img class="shot wide" id="bar" src="media/taskbar-titles.webp" width="1920" height="1200" loading="lazy" alt="">
+<div class="view"><img class="shot wide" id="bar" src="media/taskbar-titles.webp" width="1920" height="1200" loading="lazy" alt=""></div>
 <p class="small note" id="barnote"></p>
 </div>
 
@@ -303,7 +316,7 @@ footer nav a { padding: 10px 0; }
 <button type="button" data-id="define" aria-pressed="false">Dictionary</button>
 <button type="button" data-id="command" aria-pressed="false">Commands</button>
 </div>
-<img class="shot wide" id="answer" src="media/search-apps.webp" width="1600" height="1000" loading="lazy" alt="">
+<div class="view"><img class="shot wide" id="answer" src="media/search-apps.webp" width="1600" height="1000" loading="lazy" alt=""></div>
 <p class="small note" id="answernote"></p>
 </div>
 
@@ -312,7 +325,7 @@ footer nav a { padding: 10px 0; }
 <h3 class="big">Quick Settings, the way your phone does it</h3>
 <p>Make any tile small or wide, add the ones you use and drag them into order. A quick note and a focus timer are built in, with the volume and brightness sliders on top.</p>
 </div>
-<video class="shot" src="media/qs-edit.mp4" poster="media/qs-edit.webp" muted loop playsinline preload="metadata" data-auto style="flex: 1 1 460px; max-width: 500px; aspect-ratio: 944 / 1040; object-fit: cover" aria-label="Quick Settings demo: opening Edit tiles, making Dark theme small with its resize handle, then wide again, and going back to the panel"></video>
+<div class="view" style="flex: 1 1 460px; max-width: 500px"><video id="qsedit" class="shot" src="media/qs-edit.mp4" poster="media/qs-edit.webp" muted loop playsinline preload="metadata" data-auto style="aspect-ratio: 944 / 1040; object-fit: cover" aria-label="Quick Settings demo: opening Edit tiles, making Dark theme small with its resize handle, then wide again, and going back to the panel"></video></div>
 </div>
 
 <div class="feature rev">
@@ -422,16 +435,91 @@ const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const seen = new IntersectionObserver(entries => {
   for (const {target, isIntersecting} of entries) {
     target.dataset.seen = isIntersecting ? '1' : '';
-    if (isIntersecting) target.play().catch(() => {}); else target.pause();
+    if (!isIntersecting) target.pause(); else if (!target.dataset.held) target.play().catch(() => {});
   }
 }, {threshold: 0.25});
 for (const video of document.querySelectorAll('video[data-auto]')) {
   if (still) video.controls = true; else seen.observe(video);
 }
 
-// A group of buttons. With `view`, it also steps through its buttons by itself while the view is on screen, and
-// stops for good once a button in it (or in `also`) is clicked. Pointing at it or tabbing into it only pauses it.
-function choose(group, pick, {view = null, src = null, also = null} = {}) {
+// The pause button on a picture or clip. Returns a function that sets whether it reads Pause or Play.
+const icons = {Pause: 'M6 19h4V5H6v14zm8-14v14h4V5h-4z', Play: 'M8 5v14l11-7z'};
+function motionButton(view, toggle) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'motion';
+  button.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path/></svg><span class="tip" aria-hidden="true"></span>';
+  button.addEventListener('click', toggle);
+  view.parentElement.append(button);
+  return moving => {
+    const name = moving ? 'Pause' : 'Play';
+    button.setAttribute('aria-label', `${name} ${view.tagName === 'VIDEO' ? 'video' : 'slideshow'}`);
+    button.querySelector('path').setAttribute('d', icons[name]);
+    button.querySelector('.tip').textContent = name;
+  };
+}
+function videoButton(video) {
+  const show = motionButton(video, () => hold(!video.dataset.held));
+  const hold = held => {
+    video.dataset.held = held ? '1' : '';
+    if (held) video.pause(); else video.play().catch(() => {});
+    show(!held);
+  };
+  show(true);
+  return hold;
+}
+
+// Crossfade: the old picture stays on top and fades out once the new one is ready.
+const turns = new WeakMap();
+const fade = ghost => ghost.animate([{opacity: 1}, {opacity: 0}], {duration: 250, easing: 'cubic-bezier(0.2, 0, 0, 1)', fill: 'forwards'})
+  .finished.catch(() => {}).then(() => ghost.remove());
+function cover(view, ghost) {
+  ghost.classList.add('fading');
+  ghost.style.borderRadius = getComputedStyle(view).borderRadius;
+  view.after(ghost);
+}
+async function showImage(view, src, alt, position = '') {
+  const turn = {};
+  turns.set(view, turn);
+  const apply = () => {
+    view.src = src;
+    view.alt = alt;
+    view.style.objectPosition = position;
+  };
+  if (still || view.getAttribute('src') === src) {
+    apply();
+    return;
+  }
+  const image = new Image(), ghost = view.cloneNode();
+  image.src = src;
+  ghost.removeAttribute('id');
+  ghost.alt = '';
+  ghost.loading = 'eager';
+  await Promise.all([image.decode(), ghost.decode()]).catch(() => {});
+  if (turns.get(view) !== turn) return;
+  cover(view, ghost);
+  apply();
+  await view.decode().catch(() => {});
+  fade(ghost);
+}
+function showClip(video, id) {
+  if (!still && video.readyState > 1) {
+    const ghost = document.createElement('canvas');
+    ghost.width = video.videoWidth;
+    ghost.height = video.videoHeight;
+    ghost.getContext('2d').drawImage(video, 0, 0);
+    cover(video, ghost);
+    const ready = new Promise(resolve => video.addEventListener('loadeddata', resolve, {once: true}));
+    Promise.race([ready, new Promise(resolve => setTimeout(resolve, 2000))]).then(() => fade(ghost));
+  }
+  video.poster = `media/${id}.webp`;
+  video.src = `media/${id}.mp4`;
+}
+
+// A group of buttons. With `view`, it also steps through its buttons by itself while the view is on screen, and stops
+// once a button in it (or in `also`) is clicked. The pause button stops and restarts it. Pointing at it or tabbing into
+// it only holds it for that long.
+function choose(group, pick, {view = null, src = null, also = null, every = 4000} = {}) {
   const box = $(group), buttons = [...box.querySelectorAll('button')];
   const current = () => buttons.findIndex(button => button.getAttribute('aria-pressed') === 'true');
   const select = button => {
@@ -448,9 +536,9 @@ function choose(group, pick, {view = null, src = null, also = null} = {}) {
   });
   if (!view || still) return;
 
-  const screen = $(view), video = screen.tagName === 'VIDEO', zones = [box, screen];
-  let onScreen = false, over = false, focused = false, stopped = false, timer = 0;
-  const running = () => !stopped && onScreen && !over && !focused && !document.hidden;
+  const screen = $(view), video = screen.tagName === 'VIDEO';
+  let onScreen = false, over = false, focused = false, cycling = true, timer = 0;
+  const running = () => cycling && onScreen && !over && !focused && !document.hidden;
   const next = () => buttons[(current() + 1) % buttons.length];
   const update = () => {
     clearTimeout(timer);
@@ -462,43 +550,49 @@ function choose(group, pick, {view = null, src = null, also = null} = {}) {
       if (turn !== timer || !running()) return;
       select(button);
       update();
-    }, 4000);
+    }, every);
+  };
+  const hold = video ? videoButton(screen) : null;
+  const show = video ? null : motionButton(screen, () => {
+    // The pointer is on the picture here, which must not hold what was just started.
+    over = false;
+    setCycling(!cycling);
+  });
+  const setCycling = on => {
+    cycling = on;
+    if (video) screen.loop = !on; else show(on);
+    update();
   };
   stop = () => {
-    stopped = true;
-    clearTimeout(timer);
-    watcher.disconnect();
-    if (video) screen.loop = true;
+    setCycling(false);
+    hold?.(false);
   };
-  const watcher = new IntersectionObserver(entries => {
+  setCycling(true);
+  new IntersectionObserver(entries => {
     onScreen = entries.at(-1).isIntersecting;
     update();
-  }, {threshold: 0.4});
-  watcher.observe(screen);
+  }, {threshold: 0.4}).observe(screen);
   document.addEventListener('visibilitychange', update);
-  for (const zone of zones) {
+  for (const zone of [box, screen.parentElement]) {
     zone.addEventListener('pointerenter', event => { if (event.pointerType === 'mouse') { over = true; update(); } });
     zone.addEventListener('pointerleave', () => { over = false; update(); });
   }
   box.addEventListener('focusin', event => { focused = event.target.matches(':focus-visible'); update(); });
   box.addEventListener('focusout', () => { focused = false; update(); });
   if (also) $(also).addEventListener('click', event => { if (event.target.closest('button')) stop(); });
-  if (video) {
-    // Clips move on when they end.
-    screen.loop = false;
-    screen.addEventListener('ended', () => { if (running()) select(next()); else if (!stopped) screen.play().catch(() => {}); });
-  }
+  // Clips move on when they end.
+  if (video) screen.addEventListener('ended', () => { if (running()) select(next()); else if (cycling) screen.play().catch(() => {}); });
 }
+if (!still) videoButton($('qsedit'));
 
 const layout = ': the Up next widget on the left, folders and Andromeda Settings on the right, the top bar and the taskbar';
 choose('times', id => {
-  $('hero').src = `media/desktop-${id}.webp`;
-  $('hero').alt = `The default Andromeda desktop ${id === 'night' ? 'at night' : `in the ${id}`}${layout}`;
+  showImage($('hero'), `media/desktop-${id}.webp`, `The default Andromeda desktop ${id === 'night' ? 'at night' : `in the ${id}`}${layout}`);
 }, {view: 'hero', src: id => `media/desktop-${id}.webp`});
 choose('walls', (id, button) => {
-  $('wall').src = `media/${id}.webp`;
-  $('wall').alt = `Quick Settings and the Up next widget tinted ${button.dataset.tint} to match the ${button.textContent.trim()} wallpaper`;
-}, {view: 'wall', src: id => `media/${id}.webp`});
+  showImage($('wall'), `media/${id}.webp`,
+    `Quick Settings and the Up next widget tinted ${button.dataset.tint} to match the ${button.textContent.trim()} wallpaper`);
+}, {view: 'wall', src: id => `media/${id}.webp`, every: 2500});
 
 const scenes = {
   qs: ['Quick Settings over a photo of the Pillars of Creation, full of stars', 'right'],
@@ -509,9 +603,8 @@ const scenes = {
 };
 let scene = 'qs', surface = 'glass';
 function showGlass() {
-  $('glassshot').src = `media/glass-${scene}-${surface}.webp`;
-  $('glassshot').alt = `${scenes[scene][0]}, ${surface === 'glass' ? 'with frosted glass' : 'with solid panels'}`;
-  $('glassshot').style.objectPosition = `${scenes[scene][1]} top`;
+  showImage($('glassshot'), `media/glass-${scene}-${surface}.webp`,
+    `${scenes[scene][0]}, ${surface === 'glass' ? 'with frosted glass' : 'with solid panels'}`, `${scenes[scene][1]} top`);
 }
 showGlass();
 choose('scenes', id => { scene = id; showGlass(); },
@@ -525,8 +618,7 @@ const bars = {
   side: ['The taskbar on the left edge of the screen', 'Put the taskbar on the left or right edge to leave more height for your windows.'],
 };
 function showBar(id) {
-  $('bar').src = `media/taskbar-${id}.webp`;
-  $('bar').alt = `The taskbar with Files, Text Editor and Calculator open. ${bars[id][0]}.`;
+  showImage($('bar'), `media/taskbar-${id}.webp`, `The taskbar with Files, Text Editor and Calculator open. ${bars[id][0]}.`);
   $('barnote').textContent = bars[id][1];
 }
 showBar('titles');
@@ -543,8 +635,7 @@ const answers = {
   command: ['> sudo dnf upgrade, offered as a command to run in a terminal', 'Start with > to run a command in a terminal.'],
 };
 function showAnswer(id) {
-  $('answer').src = `media/search-${id}.webp`;
-  $('answer').alt = `The app drawer: ${answers[id][0]}`;
+  showImage($('answer'), `media/search-${id}.webp`, `The app drawer: ${answers[id][0]}`);
   $('answernote').textContent = answers[id][1];
 }
 showAnswer('apps');
@@ -559,8 +650,7 @@ const labels = {
 $('tool').setAttribute('aria-label', labels.glint);
 choose('toollist', id => {
   const video = $('tool');
-  video.poster = `media/${id}.webp`;
-  video.src = `media/${id}.mp4`;
+  showClip(video, id);
   video.setAttribute('aria-label', labels[id]);
   if (!still) video.play().catch(() => {});
 }, {view: 'tool'});
