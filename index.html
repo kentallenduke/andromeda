@@ -368,7 +368,7 @@ footer nav a { padding: 10px 0; }
 </div>
 </div>
 <dl>
-<dt>Version</dt><dd>Public Beta 1 (69)</dd>
+<dt>Version</dt><dd id="version">Public Beta 1 (71)</dd>
 <dt>Needs</dt><dd>GNOME Shell 51 and GDM</dd>
 <dt>Best on</dt><dd>Fedora 45</dd>
 <dt>Also works on</dt><dd>Fedora Silverblue, Ubuntu 26.10, CachyOS and Arch</dd>
@@ -484,6 +484,16 @@ $('copy').addEventListener('click', async () => {
   }
   setTimeout(() => { $('copy').textContent = 'Copy'; }, 2000);
 });
+
+// Version: read from the newest GitHub release, titled "Andromeda <name> (version <number>)".
+// The number typed in the page stays when GitHub can't be reached or the title looks different.
+fetch('https://api.github.com/repos/kentallenduke/andromeda/releases/latest')
+  .then(r => r.ok ? r.json() : null)
+  .then(release => {
+    const m = /^Andromeda (.+) \(version (\d+)\)$/.exec(release?.name ?? '');
+    if (m) document.getElementById('version').textContent = `${m[1]} (${m[2]})`;
+  })
+  .catch(() => {});
 </script>
 </body>
 </html>
