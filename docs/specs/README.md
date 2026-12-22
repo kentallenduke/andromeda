@@ -153,6 +153,8 @@ GNOME, Material, public videos and help pages); never a local copy of a propriet
 
 [Spec 157](157-drawer-run-command.md) (2026-12-21, user lifted the freeze for this one) runs a terminal command typed in app drawer search, such as `claude`, in a terminal window; `>` in front always runs it.
 
+[Spec 158](158-drawer-search-switches.md) (2026-12-21, user lifted the freeze for these three) adds switches for open windows, desks and keyboard shortcuts in app drawer search and groups every search switch under one Search results row.
+
 ## Workflow (per spec)
 
 When a feature is removed for good, move its spec to `archive/`. Its number stays taken.

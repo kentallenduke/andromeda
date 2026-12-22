@@ -377,6 +377,31 @@ export async function drawerCommands(ext, check) {
     });
 }
 
+export async function drawerSearchSwitches(ext, check) {
+    await withSearch(ext, check, 'drawerSearchSwitches', async ({settings, save, search, rows, until}) => {
+        save(settings, 'drawer-search-windows', 'drawer-search-desks', 'drawer-search-shortcuts');
+        const client = spawnTaskbarWindow(ext, 'org.gnome.AndromedaSwitchProbe', '--title=Zebra crossing');
+        try {
+            const pid = Number(client.get_identifier());
+            await until('window mapped', () => global.display.list_all_windows()
+                .some(window => window.get_pid() === pid && window.get_compositor_private()?.mapped));
+            for (const [section, query] of [['windows', 'zebra'], ['desks', 'desks'], ['shortcuts', 'screenshot shortcut']]) {
+                await search(query);
+                await until(`${section} show by default`, () => rows(section).length > 0);
+                settings.set_boolean(`drawer-search-${section}`, false);
+                await until(`${section} hide in open results`, () => !rows(section).length);
+                await search('zz');
+                await search(query);
+                check(`drawerSearchSwitches: ${section} stay hidden on a new search`, !rows(section).length);
+                settings.set_boolean(`drawer-search-${section}`, true);
+                await until(`${section} come back in open results`, () => rows(section).length > 0);
+            }
+        } finally {
+            client.force_exit();
+        }
+    });
+}
+
 export async function drawerDownloadsDesks(ext, check) {
     const busName = 'org.freedesktop.FileManager1';
     const shown = [];

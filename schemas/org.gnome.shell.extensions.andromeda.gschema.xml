@@ -531,6 +531,18 @@
       <default>true</default>
       <summary>Show clipboard history, notes and recent downloads in app drawer search</summary>
     </key>
+    <key name="drawer-search-windows" type="b">
+      <default>true</default>
+      <summary>Show open windows in app drawer search</summary>
+    </key>
+    <key name="drawer-search-desks" type="b">
+      <default>true</default>
+      <summary>Show desks in app drawer search</summary>
+    </key>
+    <key name="drawer-search-shortcuts" type="b">
+      <default>true</default>
+      <summary>Show keyboard shortcuts in app drawer search</summary>
+    </key>
     <key name="drawer-commands" type="b">
       <default>true</default>
       <summary>Run terminal commands from app drawer search</summary>

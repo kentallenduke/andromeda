@@ -134,6 +134,7 @@ export class ShortcutsScope {
         const source = Gio.SettingsSchemaSource.get_default();
         this._schemas = new Map([[ANDROMEDA, this._settings]]);
         this._bindings = [];
+        this._settings.connectObject('changed::drawer-search-shortcuts', this._changed, this);
         for (const {rows} of SHORTCUT_GROUPS) {
             for (const row of rows) {
                 if (!this._schemas.has(row.schema)) {
@@ -157,6 +158,8 @@ export class ShortcutsScope {
     }
 
     match(query) {
+        if (!this._settings.get_boolean('drawer-search-shortcuts'))
+            return [];
         const read = ({schema, key}) => this._schemas.get(schema).get_value(key).deep_unpack();
         return shortcutMatches(this._bindings, scopeQuery(query, 2), read).map(({row, keys}) => ({
             key: `shortcuts:${row.schema}:${row.key}`, title: row.title, subtitle: '',
@@ -295,12 +298,14 @@ export class CommandScope {
 }
 
 export class DesksScope {
-    constructor({changed}) {
+    constructor({settings, changed}) {
+        this._settings = settings;
         this._changed = changed;
     }
 
     enable() {
         this._wm = new Gio.Settings({schema_id: 'org.gnome.desktop.wm.preferences'});
+        this._settings.connectObject('changed::drawer-search-desks', this._changed, this);
         this._wm.connectObject('changed::workspace-names', this._changed, this);
         global.workspace_manager.connectObject('notify::n-workspaces', this._changed,
             'workspaces-reordered', this._changed, 'active-workspace-changed', this._changed, this);
@@ -308,13 +313,14 @@ export class DesksScope {
 
     disable() {
         global.workspace_manager.disconnectObject(this);
+        this._settings.disconnectObject(this);
         this._wm.disconnectObject(this);
         this._wm = null;
     }
 
     match(query) {
         const text = scopeQuery(query, 2);
-        if (!text)
+        if (!text || !this._settings.get_boolean('drawer-search-desks'))
             return [];
         const manager = global.workspace_manager;
         const tracker = Shell.WindowTracker.get_default();

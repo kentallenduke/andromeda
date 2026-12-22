@@ -157,6 +157,7 @@ class SearchEntry extends Node {
     set text(value) { this._text = value; this.textWrites = (this.textWrites ?? 0) + 1; }
     set_position(position) { this.position = position; }
 }
+class Revealer extends Node {}
 class Viewport extends Node {
     constructor() {
         super();
@@ -197,7 +198,7 @@ const Adw = {PreferencesPage: Node, Clamp: Node, PreferencesGroup: Node, Prefere
     SwitchRow, ExpanderRow, EntryRow, ComboRow, SpinRow: Row, Banner: Node, HeaderBar, ToolbarView, NavigationPage,
     WindowTitle: Node, StyleManager: {get_default: () => styleManager},
     NavigationView: Object.assign(class extends Node {}, {$gtype: 'NavigationView'})};
-const gtk = {Button, Switch: Node, Label: Node, Image: Node, Box: Node, LinkButton: Node, Viewport, Spinner: Node,
+const gtk = {Button, Switch: Node, Label: Node, Image: Node, Box: Node, LinkButton: Node, Viewport, Revealer, Spinner: Node,
     Picture, ContentFit: {COVER: 2}, Overflow: {HIDDEN: 1},
     Scale, Adjustment: Node, GestureClick: Node, ToggleButton, SearchEntry, MenuButton: Node,
     ListBox, ListBoxRow: Node, SelectionMode: {NONE: 0}, PropagationPhase: Gtk.PropagationPhase,
@@ -1167,8 +1168,12 @@ try {
     assert(desktopLayout.children.map(row => row.title).join('|') ===
         'Layout picker|Window suggestions|Resize placeholder|Round window corners|Show tips while I work' &&
         appDrawerGroup.children.map(row => row.title).join('|') ===
-        'Web search engine|Web suggestions in search|Dictionary in search|Calculator in search|Clipboard, notes and downloads in search|Translate in search|Translation voices|Commands in search|Show recent apps',
+        'Web search engine|Search results|Show recent apps',
     'Desktop layout and App drawer hold the expected rows in order');
+    assert(appDrawerGroup.children[1].children.map(row => row.title).join('|') ===
+        'Translate in search|Translation voices|Calculator in search|Dictionary in search|Open windows in search|Commands in search|Desks in search|' +
+        'Keyboard shortcuts in search|Web suggestions in search|Clipboard, notes and downloads in search',
+    'Search results holds every search switch in drawer order');
     const themeColors = appearanceGroups.find(group => group.title === 'Theme colors');
     assert(themeColors.description === 'Theme the shell and apps with colors from the wallpaper or a color you choose' &&
         themeColors.header_suffix.boundKey === 'dynamic-color-enabled' &&
@@ -1819,8 +1824,17 @@ try {
     assert(window.selectedPage === 'top-bar' && clipboardExpander.expanded, 'already open prefs expands the parent');
     assert([...clipboardIcon.signals.values()].filter(({name}) => name === 'map').length === 1 && !clipboardIcon.focused,
         'already open prefs also waits for mapping');
+    const revealer = new Revealer({reveal_child: true, child_revealed: false});
+    revealer.parent = clipboardIcon.parent;
+    clipboardIcon.parent = revealer;
     clipboardIcon.map();
     allocate(clipboardIcon);
+    assert(!clipboardIcon.focused, 'a nested row waits while its fold-out opens');
+    revealer.child_revealed = true;
+    clipboardIcon.tick();
+    assert(!clipboardIcon.focused, 'the finished fold-out gets one layout before the scroll');
+    clipboardIcon.tick();
+    clipboardIcon.parent = revealer.parent;
     assert(clipboardIcon.focused && viewports.get('top-bar').vadjustment.value === 774 &&
         clipboardIcon.pointTarget === viewports.get('top-bar').get_child(), 'expanded child row is centered and focused');
     for (const row of [drawerRow, addCustom]) {

@@ -1032,6 +1032,9 @@ export class AppDrawerFeature {
         'changed::drawer-recent-apps', () => {
             if (this._settings.get_boolean('drawer-show-recent'))
                 this._syncRecentRow();
+        }, 'changed::drawer-search-windows', () => {
+            this._windowSearch.matches = null;
+            this._queueResultsRender();
         }, 'changed::drawer-calculator', () => {
             if (this.isOpen && this._terms.length && !this._translate)
                 this._queryChanged();
@@ -3902,6 +3905,11 @@ export class AppDrawerFeature {
         const search = this._windowSearch;
         if (search.matches !== null)
             return search.matches;
+        if (!this._settings.get_boolean('drawer-search-windows')) {
+            search.matches = [];
+            this._watchSearchWindows(new Set());
+            return search.matches;
+        }
         const showDesk = global.workspace_manager.n_workspaces > 1;
         const tracker = Shell.WindowTracker.get_default();
         const names = this._windowSearchNames.get_strv('workspace-names');

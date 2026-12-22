@@ -374,20 +374,33 @@ export class PreferencesPages {
             if (!this._uninstalling && settings.get_string('setup-stage') === 'finished')
                 settings.set_boolean('drawer-web-suggestions-asked', true);
         });
-        page.add(this._group('App drawer', [
-            searchEngine,
-            webSuggestions,
-            this._switch(settings, 'drawer-dictionary', 'Dictionary in search',
-                'Shows definitions from a built-in dictionary. Nothing is sent online.'),
-            this._switch(settings, 'drawer-calculator', 'Calculator in search',
-                'Answers math and unit conversions. Nothing is sent online.'),
-            this._switch(settings, 'drawer-search-personal', 'Clipboard, notes and downloads in search',
-                'Shows matches from your clipboard history, notes and recent downloads'),
+        const searchResults = new Adw.ExpanderRow({name: 'drawer-search-results', title: 'Search results',
+            subtitle: 'Choose what shows when you search in the app drawer'});
+        // In the order the drawer shows them.
+        for (const row of [
             this._switch(settings, 'drawer-translate', 'Translate in search',
                 'Translates "translate … to …" with your local model, or opens Google Translate'),
             this._createTranslationVoicesRow(page),
+            this._switch(settings, 'drawer-calculator', 'Calculator in search',
+                'Answers math and unit conversions. Nothing is sent online.'),
+            this._switch(settings, 'drawer-dictionary', 'Dictionary in search',
+                'Shows definitions from a built-in dictionary. Nothing is sent online.'),
+            this._switch(settings, 'drawer-search-windows', 'Open windows in search',
+                'Shows open windows by title or app name'),
             this._switch(settings, 'drawer-commands', 'Commands in search',
                 'Runs terminal commands you type, such as "htop". Start with > to always run.'),
+            this._switch(settings, 'drawer-search-desks', 'Desks in search',
+                'Shows desks by name or by the apps open on them'),
+            this._switch(settings, 'drawer-search-shortcuts', 'Keyboard shortcuts in search',
+                'Shows the keys for shortcuts that match'),
+            webSuggestions,
+            this._switch(settings, 'drawer-search-personal', 'Clipboard, notes and downloads in search',
+                'Shows matches from your clipboard history, notes and recent downloads'),
+        ])
+            searchResults.add_row(row);
+        page.add(this._group('App drawer', [
+            searchEngine,
+            searchResults,
             this._switch(settings, 'drawer-show-recent', 'Show recent apps'),
         ]));
         const restoreRow = this._choice(settings, 'session-restore-mode', 'Restore apps on sign-in',

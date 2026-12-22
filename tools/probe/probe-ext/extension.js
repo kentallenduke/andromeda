@@ -130,7 +130,7 @@ import {
     untrustedLauncher,
 } from './steps/desktop.js';
 import {keepDisplayOn} from './steps/display-awake.js';
-import {drawerCalculator, drawerClipboardNotes, drawerCommands, drawerDownloadsDesks, drawerShortcuts} from './steps/drawer-scopes.js';
+import {drawerCalculator, drawerClipboardNotes, drawerCommands, drawerDownloadsDesks, drawerSearchSwitches, drawerShortcuts} from './steps/drawer-scopes.js';
 import {dictationIntro, drawerMic, drawerMicDetect, drawerTranslate, drawerTranslateVoice} from './steps/drawer-voice.js';
 import {
     appDrawer,
@@ -2125,12 +2125,13 @@ async function run() {
     }
     if (['', 'shots', 'app-drawer', 'drawer-search'].includes(mode) ||
         only.some(name => ['drawerCalculator', 'drawerClipboardNotes', 'drawerShortcuts', 'drawerDownloadsDesks',
-            'drawerCommands'].includes(name))) {
+            'drawerCommands', 'drawerSearchSwitches'].includes(name))) {
         await step('drawerCalculator', () => drawerCalculator(ext, check));
         await step('drawerClipboardNotes', () => drawerClipboardNotes(ext, check));
         await step('drawerShortcuts', () => drawerShortcuts(ext, check));
         await step('drawerDownloadsDesks', () => drawerDownloadsDesks(ext, check));
         await step('drawerCommands', () => drawerCommands(ext, check));
+        await step('drawerSearchSwitches', () => drawerSearchSwitches(ext, check));
     }
     if (!mode || mode === 'shots' || mode === 'magic-pointer' || only.includes('glintDictation')) {
         await step('glintDictation', async () => {

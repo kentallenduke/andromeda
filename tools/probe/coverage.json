@@ -553,12 +553,12 @@
         "tools/drawer-calculator-test.js", "tools/drawer-scopes-test.js", "tools/probe/probe-ext/steps/drawer-scopes.js"],
       "css": ["andromeda-drawer-calculator", "andromeda-drawer-dictionary", "andromeda-drawer-keycap",
         "andromeda-drawer-result", "andromeda-drawer-fill-in"],
-      "steps": ["drawerCalculator", "drawerClipboardNotes", "drawerShortcuts", "drawerDownloadsDesks", "drawerCommands"],
+      "steps": ["drawerCalculator", "drawerClipboardNotes", "drawerShortcuts", "drawerDownloadsDesks", "drawerCommands", "drawerSearchSwitches"],
       "modes": ["shots"],
       "needs": [],
       "scaled": true,
       "lanes": ["s1", "s1667", "s2", "lt"],
-      "secs": {"drawerCalculator": 8, "drawerClipboardNotes": 10, "drawerShortcuts": 7, "drawerDownloadsDesks": 15, "drawerCommands": 8}
+      "secs": {"drawerCalculator": 8, "drawerClipboardNotes": 10, "drawerShortcuts": 7, "drawerDownloadsDesks": 15, "drawerCommands": 8, "drawerSearchSwitches": 8}
     },
     "settings-drawer": {
       "globs": ["lib/settingsIndex.js", "features/appDrawer.js", "features/dynamicColor.js", "lib/adwaitaTint.js",

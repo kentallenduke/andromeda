@@ -185,10 +185,16 @@ async function frostedGlassBasics(ext, check) {
         menu._boxPointer.add_effect(counter);
         await paintFrame();
         await wait(300);
-        const idle = {...glassStats};
-        await wait(2000);
-        check('frosted glass: two idle seconds do no glass work',
-            Object.entries(idle).every(([key, value]) => glassStats[key] === value), {before: idle, after: {...glassStats}});
+        // A fresh profile can still add the Andromeda Settings icon behind the panel, which is a real redraw.
+        // That happens once, while glass that never rests fails every window.
+        const windows = [];
+        for (let i = 0; i < 4 && !windows.at(-1)?.still; i++) {
+            const before = {...glassStats};
+            await wait(2000);
+            windows.push({still: Object.entries(before).every(([key, value]) => glassStats[key] === value),
+                before, after: {...glassStats}});
+        }
+        check('frosted glass: two idle seconds do no glass work', windows.at(-1).still, windows);
         const paints = contentPaints;
         const chains = glassStats.chains;
         client.send_signal(10);

@@ -1128,3 +1128,11 @@ terminal command from drawer search), 36 Rev 2026-12-21 (Copy, Swoop Share and t
 (Swoop Share on clipboard history rows), 39 Q (Send tile on the Phone Link card), 103 Rev 7 (other audio gets quieter while dictating),
 145 Rev 7 and 8 (no line at Picture-in-Picture corners, soft shadow). The user lifted the feature freeze for each new feature.
 Checked with targeted probes; no full sweep (user's choice). Known: `drawerDictionary` can log "Can't update stage views" (pre-existing).
+
+## *Rev 79* nightly-12212026-7, version 69 (2026-12-21)
+Dev: `"version": 69` (and `Release: 69` in `packaging/andromeda.spec`), `"version-name": "nightly-12212026-7"`. Public: the same tree
+as a quiet update that keeps the name "Public Beta 1" and puts this release's What's New item at the top of the public
+"Public Beta 1" entry, as in Rev 78: `tools/release-stable.sh --quiet --add-items --version-name "Public Beta 1"`. **In:** 158 (one
+"Search results" row with every drawer search switch, new switches for open windows, desks and keyboard shortcuts; Settings scrolls to a
+row in a fold-out only after it has opened), 136 probe (the `frostedGlass` idle check failed about half the time at scale 1 because a
+fresh profile adds the Andromeda Settings icon behind the panel while it counts; the glass itself does no idle work). Checked with targeted probes; no full sweep (user's choice).

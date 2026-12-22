@@ -360,8 +360,16 @@ class SettingsWindow extends Adw.ApplicationWindow {
                 row.disconnect(this._focusMappedSignal);
             this._focusMappedSignal = 0;
             // Ticks precede layout, so a newly mapped row may need another frame.
+            let opening = false;
             this._focusTick = row.add_tick_callback(() => {
                 if (!row.get_mapped() || row.get_width() <= 0 || row.get_height() <= 0)
+                    return GLib.SOURCE_CONTINUE;
+                // While a fold-out opens the page is still growing, and its last frame needs a layout too.
+                const waited = opening;
+                opening = false;
+                for (let parent = row.get_parent(); parent; parent = parent.get_parent())
+                    opening ||= parent instanceof Gtk.Revealer && parent.reveal_child && !parent.child_revealed;
+                if (opening || waited)
                     return GLib.SOURCE_CONTINUE;
                 this._focusTick = 0;
                 this._focusRow = null;

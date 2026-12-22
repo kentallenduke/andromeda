@@ -427,7 +427,7 @@ const [AppDrawerFeature, addResultStops] = new Function('isUserSession', 'Gio', 
         if (row._drawerDeskPill)
             settledDeskPillVisibility.set(row, row._drawerDeskPill.visible);
     }, glassFor, unregisterGlassProvider);
-const settings = new Settings([['drawer-web-suggestions', false], ['drawer-web-suggestions-asked', false],
+const settings = new Settings([['drawer-search-windows', true], ['drawer-web-suggestions', false], ['drawer-web-suggestions-asked', false],
     ['drawer-search-engine', 'duckduckgo'], ['screen-corners-enabled', true], ['dark-theme-schedule', 'sunset'],
     ['tips-used', []]]);
 const drawer = new AppDrawerFeature({path: root.get_path(), metadata: {}}, settings);
