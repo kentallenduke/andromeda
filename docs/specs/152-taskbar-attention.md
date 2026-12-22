@@ -28,7 +28,8 @@ Precedent (public sources):
 - Ignore windows that are `skip_taskbar`, not `NORMAL`/`DIALOG`/`MODAL_DIALOG`, hidden players
   (`isHiddenPlayerWindow`), or the focus window at the time of the request. A transient dialog counts for its
   root ancestor's app (`find_root_ancestor()`); clear it when that ancestor or the dialog is focused.
-- Windows that already need attention when the feature starts get the held state with no hops.
+- Windows that already need attention when the feature starts get the held state with no hops at once; on a
+  shown bar their repeat (Hops) starts 4 s later.
 - An app button needs attention while any of its app's windows does (`appWindows(app)`, all desks); a window
   button (`taskbar-window-titles`) while its own window does.
 - New key `taskbar-attention` (b, default true), summary "Show apps that need attention", description
@@ -76,6 +77,24 @@ Colors are Material error roles. `dynamicColor.js` supplies them from the scheme
   on the path, as for the launch ring), and it must not change the bar's allocation or input region.
 - A second request from a window that already needs attention does nothing. A request from another window of
   the same app starts a new sequence only if none is running on that button.
+- **Repeat** (user request 2026-12-22): while the button still needs attention, the 3-hop sequence plays again
+  **4 s** after the previous one ended (a **6.46 s** cycle; hops fill 38% of it), until the state clears. Why 4 s:
+  the gap is clearly longer than the 2.46 s run, so each run reads as a fresh call and not as a constant wobble
+  (3 s puts motion at 45% of the cycle), yet a glance back at the screen still meets a run within about 6 s
+  (5 s stretches that to 7.5 s). Precedent: a critical macOS request bounces until the app is activated; Windows
+  keeps the button flashing or highlighted until the window comes to the foreground.
+  - The pause is one `GLib.timeout_add` per looping button (`ATTENTION_REPEAT_PAUSE` in `lib/attentionMotion.js`),
+    armed when a run ends and removed when the state clears, the button or bar goes away, or the feature
+    disables. No timeline or frame runs during the pause.
+  - Repeat runs use the same curve and lift; the fill doesn't fade again (only the first run fades it in).
+  - A repeat plays only where a first run may: bar shown (`taskbar-always-show`), not fullscreen, animations on,
+    no menu or previews of that bar open, button mapped, no launch hop, bounce or drag on it. If a run is due
+    while one of these blocks it, it is skipped and the loop rests; the next `_syncAttention()` with nothing
+    blocking (menu or previews closed, fullscreen left, desk shown) arms a fresh 4 s pause.
+  - A new request from another window of the same app while the pause runs plays at once and restarts the cycle.
+  - The overflow button and window buttons (titles on) repeat the same way.
+  - A hidden bar does not repeat, also while it is revealed (edge hover, overview): the lone icon jumps once, then the edge mark holds, as below. Jumping out of the
+    screen edge over the user's work every few seconds would be far more intrusive than a hop on a shown bar.
 - The overflow button hops (its `iconBox`) when the button that needs attention is in the overflow popup; the
   row in the popup gets the held state, no hops.
 
@@ -142,8 +161,8 @@ The bar stays hidden. A **lone icon** jumps out of the screen edge instead:
 - A monitor hotplug while a request waits behind fullscreen drops the queued sequence (Shell rebuilds its monitor
   objects); the button stays red and the edge mark still follows the bar. Rare: needs a display change during
   fullscreen. (review c1)
-- A request that arrives while a menu or this bar's previews are open plays no hops after they close; the red
-  shows at once. Intended (Hops section).
+- A request that arrives while a menu or this bar's previews are open plays no hops when they close; the red
+  shows at once, and the repeat starts 4 s after they close. Intended (Hops section).
 - Titles on, bar stashed: if a second window of the same app asks while the lone icon still jumps from the first
   window's slot, clicking the icon opens the latest waiting window (the second), not the first. Both are waiting;
   rare. (review fix1)
@@ -160,9 +179,13 @@ The bar stays hidden. A **lone icon** jumps out of the screen edge instead:
 ## Testing
 - Unit tests: put the timing curve (hop and jump offset at time t, sequence length) in a pure `lib/` module
   (for example `lib/attentionMotion.js`) and test it for real.
+  Also test `ATTENTION_REPEAT_PAUSE` (4000) there.
 - Probe steps (add to `tools/probe/probe-ext/extension.js` and `tools/probe/coverage.json`):
   1. open a test window, focus another, call `window.set_demands_attention()`; expect the app button to carry
      the attention style class and accessible description, and an attention hop timeline to run;
+     after the run ends, expect a repeat pause armed (`_attentionRepeatId`) and no timeline; with the pause cut
+     short by the probe, expect a second run; open the button's menu while a run is due and expect no run and
+     no pause until it closes;
   2. focus the window; expect the state gone;
   3. with `taskbar-always-show` false and the bar stashed, request again; expect the lone icon actor, then the
      edge mark after the sequence, and no bar reveal;

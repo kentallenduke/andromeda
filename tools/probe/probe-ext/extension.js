@@ -1489,10 +1489,31 @@ async function taskbarAttention(ext, check) {
         check('taskbarAttention: visible button hops and describes the request', await poll(() =>
             hasAttention(button()) && button().get_accessible().get_description() === 'Needs attention' &&
             button()._attentionTimeline));
+        const repeatArmed = () => button()._attentionRepeatId > 0 && !button()._attentionTimeline;
+        const fireRepeat = () => {
+            const target = button();
+            const id = target._attentionRepeatId;
+            if (!id)
+                return false;
+            target._attentionRepeatId = 0;
+            GLib.source_remove(id);
+            target._bar._repeatAttention(target);
+            return true;
+        };
+        check('taskbarAttention: the first run ends with a repeat pause', await poll(repeatArmed, 5000));
+        check('taskbarAttention: the pause leads to another run with the fill held',
+            fireRepeat() && button()._attentionTimeline && button()._attentionFill.opacity === 255);
+        button().popupMenu();
+        const menu = button()._menu;
+        check('taskbarAttention: the open menu skips a due repeat',
+            await poll(repeatArmed, 5000) && menu.isOpen && fireRepeat() &&
+            !button()._attentionTimeline && !button()._attentionRepeatId);
+        menu.close({animate: false});
+        check('taskbarAttention: closing the menu arms a fresh pause', await poll(repeatArmed));
         button().emit('clicked', Clutter.BUTTON_PRIMARY);
         check('taskbarAttention: click focuses the waiting window and clears the state', await poll(() =>
             global.display.focus_window === waiting && !hasAttention(button()) &&
-            !button().get_accessible().get_description() && !button()._attentionTimeline));
+            !button().get_accessible().get_description() && !button()._attentionTimeline && !button()._attentionRepeatId));
 
         Main.activateWindow(cover);
         if (!await poll(() => global.display.focus_window === cover && windowMotionDone(cover), 5000))

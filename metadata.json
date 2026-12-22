@@ -3,7 +3,7 @@
   "name": "Andromeda",
   "description": "An Android-style desktop for GNOME, with wallpaper-based dynamic color",
   "shell-version": ["51"],
-  "version": 70,
+  "version": 71,
   "version-name": "Public Beta 1",
   "session-modes": [
     "user",

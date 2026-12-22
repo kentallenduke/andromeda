@@ -134,6 +134,7 @@ class TaskbarPreviews extends St.BoxLayout {
         if (opensAfresh)
             glass.invalidate();
         const wasVisible = this.visible && !opensAfresh;
+        const switchedBars = this.visible && this._button._bar !== button._bar;
         const previous = wasVisible && this._button !== button ? {
             center: this._geometry.center + this[flow],
             width: this._geometry.width * this.scale_x,
@@ -189,7 +190,7 @@ class TaskbarPreviews extends St.BoxLayout {
             const card = second && first._previewWindow === global.display.focus_window ? second : first;
             card?.grab_key_focus();
         }
-        this._onVisibilityChanged();
+        this._onVisibilityChanged(switchedBars);
     }
 
     _capturedEvent(event) {
@@ -721,6 +722,7 @@ class TaskbarPreviews extends St.BoxLayout {
     }
 
     _dismiss() {
+        const wasVisible = this.visible;
         this._pinned = false;
         this._releaseGrab();
         this._hiding = false;
@@ -737,7 +739,7 @@ class TaskbarPreviews extends St.BoxLayout {
         this.set({opacity: 255, scale_x: 1, scale_y: 1, translation_x: 0, translation_y: 0});
         this._geometry = null;
         this._clearRows();
-        this._onVisibilityChanged?.();
+        this._onVisibilityChanged?.(wasVisible);
     }
 
     destroy() {

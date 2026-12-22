@@ -1,4 +1,4 @@
-import {attentionHopOffset, attentionJumpOffset, HOP_SEQUENCE, JUMP_SEQUENCE} from '../lib/attentionMotion.js';
+import {ATTENTION_REPEAT_PAUSE, attentionHopOffset, attentionJumpOffset, HOP_SEQUENCE, JUMP_SEQUENCE} from '../lib/attentionMotion.js';
 
 function equal(actual, expected) {
     if (!Number.isFinite(actual) || Math.abs(actual - expected) > 0.00001)
@@ -7,6 +7,7 @@ function equal(actual, expected) {
 
 equal(HOP_SEQUENCE, 2460);
 equal(JUMP_SEQUENCE, 2320);
+equal(ATTENTION_REPEAT_PAUSE, 4000);
 for (const start of [0, 840, 1680]) {
     for (const lift of [12, 16]) {
         equal(attentionHopOffset(start, lift), 0);
@@ -27,4 +28,4 @@ for (const start of [0, 840, 1680]) {
 }
 equal(attentionHopOffset(2520, 16), 0);
 equal(attentionJumpOffset(2520, 64), 0);
-print('Taskbar attention: hop and jump curves, peaks, gaps and sequence lengths PASS');
+print('Taskbar attention: hop and jump curves, sequence lengths and repeat pause PASS');

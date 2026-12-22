@@ -1142,3 +1142,10 @@ Dev: `"version": 70` (and `Release: 70` in `packaging/andromeda.spec`), `"versio
 city and time conversions, weather, Wikipedia answers and spoken math in app drawer search). The user lifted the feature freeze for each.
 Checked with targeted probes at scale 1, 1.667, 2 and Large Text; no full sweep. Known: `drawerDictionary` can log "Can't update stage views"
 (pre-existing, seen on version 69 too).
+
+## *Rev 81* nightly-12222026-2, version 71 (2026-12-22)
+Dev: `"version": 71` (and `Release: 71` in `packaging/andromeda.spec`), `"version-name": "nightly-12222026-2"`. Public: the same tree
+as a quiet update that keeps the name "Public Beta 1" and puts this release's What's New item at the top of the public
+"Public Beta 1" entry, as in Rev 79: `tools/release-stable.sh --quiet --add-items --version-name "Public Beta 1"`. **In:** 152 repeat
+(the attention hops play again 4 s after each run until the window is focused; always-shown bar only). Dev's What's New drops
+nightly-12202026-3 (cap 10). Checked with unit tests, lint and targeted probes (`taskbarAttention` at scale 1, 1.667 and 2); no full sweep.
