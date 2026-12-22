@@ -1,0 +1,42 @@
+# Privacy
+
+Andromeda has no accounts, analytics or telemetry, and there's no Andromeda server collecting
+anything about you. It goes online or talks to other devices only for the things below.
+
+- **Update checks** ask GitHub, at `github.com/kentallenduke/andromeda`, for a newer Andromeda
+  every hour and when you sign in, on installs built from source by the one-line installer. The check doesn't
+  include anything about you, though GitHub sees your IP address, as with any website you visit.
+  You can turn it off with **Check for updates automatically** in
+  Andromeda Settings > About.
+- **Weather** comes from GNOME's own weather service, the same one GNOME's clock uses. GNOME asks
+  MET Norway (the Norwegian Meteorological Institute), OpenWeatherMap and aviation weather reports
+  (METAR) for the weather at your weather location, or in a city you search for in the app drawer. Andromeda adds no weather sources of its own.
+- **Album art** for what's playing is downloaded from the address your music app provides.
+- **Glint** sends what you select to the assistant you chose, on that assistant's website and under
+  your account there. You sign in to it in a separate window.
+- **Glint's on-device vision** downloads its models from Hugging Face on first use, and checks each
+  one against a pinned hash. After that, it runs on your computer. No model weights ship with
+  Andromeda.
+- **Web suggestions** in the app drawer send what you type to your search engine. They're off by
+  default.
+- **Answers from Wikipedia** in the app drawer send what you ask about to Wikipedia. They're off until
+  you allow them.
+- **Translations** in the app drawer run on your computer when you have a local model. Otherwise, choosing
+  one opens Google Translate in your browser with your text. The voices that read translations aloud are
+  downloaded from GitHub and the Python Package Index, then run on your computer.
+- **Phone Link** talks to your phone over your local network, with an encrypted connection, after
+  you pair them and compare a verification key on both screens. Your phone's notifications and
+  battery level come to this computer. Its files show up in Files only while **Show my phone's files
+  in Files** is on.
+- **Swoop Share** sends and receives files directly with nearby devices over your local network.
+  When Bluetooth is on, it also scans for nearby devices that are sharing, so it can tell you about
+  them. You can turn that scan off in Andromeda's Devices preferences. You're hidden by default, and
+  you compare a PIN before accepting a file, unless it comes from a paired phone you've marked as
+  trusted. Its logs never record device names or addresses, PINs or file names.
+- **Dictation** is off by default. Turning it on downloads a speech engine from the Python Package
+  Index (about 320 MB) and a speech model from Hugging Face: English (about 260 MB) or a larger
+  multilingual model (about 830 MB) for German, Spanish, French, Italian, Dutch, Portuguese,
+  Japanese and Chinese (Simplified and Traditional). After that, your speech is turned into text on
+  your computer and never leaves it. The microphone is on only while you dictate, and transcripts
+  are never written to logs.
+- **Clipboard history and Stash** are kept on your computer.

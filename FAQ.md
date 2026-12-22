@@ -81,13 +81,13 @@ language you use.
 ## Does it send my data anywhere?
 
 No analytics, no telemetry, and no Andromeda server collecting anything. Some features do go online,
-like update checks, weather and Glint. The README's [Privacy](README.md#privacy) section lists every
+like update checks, weather and Glint. The [privacy page](docs/privacy.md) lists every
 one, and what each sends.
 
 ## Can I remove it cleanly?
 
 Yes. **Uninstall** in Andromeda Settings > About restores your GNOME settings, the login screen and
-the boot animation, then removes Andromeda. The README's [Uninstall](README.md#uninstall) section
+the boot animation, then removes Andromeda. The [install guide](docs/install.md#uninstall)
 has the details.
 
 ## Troubleshooting

@@ -643,9 +643,9 @@ class InstallWallpaperTest(unittest.TestCase):
                 self.assert_version_block(self.run_installer(option, status=1, **old), '50.7', [SHELL_VERSION_COMMAND])
         self.assert_version_block(self.atomic_install(status=1, **old), '50.7', [SHELL_VERSION_COMMAND])
 
-    def test_readme_checkout_checks_gnome_before_installing_or_building(self):
-        readme = (INSTALLER.parent / 'README.md').read_text()
-        commands = readme.split('### From a checkout\n', 1)[1].split('```sh\n', 1)[1].split('```', 1)[0]
+    def test_install_guide_checkout_checks_gnome_before_installing_or_building(self):
+        guide = (INSTALLER.parent / 'docs/install.md').read_text()
+        commands = guide.split('### From a checkout\n', 1)[1].split('```sh\n', 1)[1].split('```', 1)[0]
         vendor = self.root / 'tools/vendor-connect.sh'
         vendor.parent.mkdir()
         vendor.symlink_to(self.bin / 'stub')
