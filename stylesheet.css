@@ -2152,41 +2152,41 @@
     background-color: rgba(29, 25, 43, 0.12);
 }
 
-.chromeos-calendar-glance.chromeos-glance-boarding,
-.chromeos-glance-badge.chromeos-glance-boarding {
+.chromeos-calendar-glance.chromeos-glance-urgent,
+.chromeos-glance-badge.chromeos-glance-urgent {
     background-color: #633b48;
     color: #ffd8e4;
 }
-.chromeos-calendar-light .chromeos-calendar-glance.chromeos-glance-boarding,
-.andromeda-menus-light .chromeos-glance-badge.chromeos-glance-boarding,
-.chromeos-lock-light .chromeos-glance-badge.chromeos-glance-boarding {
+.chromeos-calendar-light .chromeos-calendar-glance.chromeos-glance-urgent,
+.andromeda-menus-light .chromeos-glance-badge.chromeos-glance-urgent,
+.chromeos-lock-light .chromeos-glance-badge.chromeos-glance-urgent {
     background-color: #ffd8e4;
     color: #31111d;
 }
-.chromeos-calendar-glance.chromeos-glance-boarding .chromeos-calendar-row.chromeos-calendar-glance-open,
-.chromeos-calendar-glance.chromeos-glance-boarding .chromeos-calendar-event-title,
-.chromeos-calendar-glance.chromeos-glance-boarding .chromeos-calendar-event-time,
-.chromeos-calendar-glance.chromeos-glance-boarding StIcon,
-.chromeos-glance-badge.chromeos-glance-boarding StLabel,
-.chromeos-glance-badge.chromeos-glance-boarding StIcon,
-.chromeos-glance-boarding .chromeos-glance-close,
-.chromeos-glance-boarding .chromeos-glance-close StIcon { color: inherit; }
-.chromeos-calendar-glance.chromeos-glance-boarding .chromeos-calendar-glance-second {
+.chromeos-calendar-glance.chromeos-glance-urgent .chromeos-calendar-row.chromeos-calendar-glance-open,
+.chromeos-calendar-glance.chromeos-glance-urgent .chromeos-calendar-event-title,
+.chromeos-calendar-glance.chromeos-glance-urgent .chromeos-calendar-event-time,
+.chromeos-calendar-glance.chromeos-glance-urgent StIcon,
+.chromeos-glance-badge.chromeos-glance-urgent StLabel,
+.chromeos-glance-badge.chromeos-glance-urgent StIcon,
+.chromeos-glance-urgent .chromeos-glance-close,
+.chromeos-glance-urgent .chromeos-glance-close StIcon { color: inherit; }
+.chromeos-calendar-glance.chromeos-glance-urgent .chromeos-calendar-glance-second {
     border-top-color: rgba(255, 216, 228, 0.16);
 }
-.chromeos-calendar-light .chromeos-calendar-glance.chromeos-glance-boarding .chromeos-calendar-glance-second {
+.chromeos-calendar-light .chromeos-calendar-glance.chromeos-glance-urgent .chromeos-calendar-glance-second {
     border-top-color: rgba(49, 17, 29, 0.16);
 }
-.andromeda-widget-glance-headline-row.chromeos-glance-boarding .chromeos-glance-close {
+.andromeda-widget-glance-headline-row.chromeos-glance-urgent .chromeos-glance-close {
     background-color: #633b48;
     color: #ffd8e4;
 }
-.andromeda-desktop-light .andromeda-widget-glance-headline-row.chromeos-glance-boarding .chromeos-glance-close,
-.andromeda-widget-light .andromeda-widget-glance-headline-row.chromeos-glance-boarding .chromeos-glance-close {
+.andromeda-desktop-light .andromeda-widget-glance-headline-row.chromeos-glance-urgent .chromeos-glance-close,
+.andromeda-widget-light .andromeda-widget-glance-headline-row.chromeos-glance-urgent .chromeos-glance-close {
     background-color: #ffd8e4;
     color: #31111d;
 }
-.chromeos-glance-badge.chromeos-glance-boarding { border-radius: 999px; padding: 0 6px; }
+.chromeos-glance-badge.chromeos-glance-urgent { border-radius: 999px; padding: 0 6px; }
 
 .chromeos-glance-join {
     min-height: 32px;
@@ -2221,32 +2221,32 @@
     background-color: st-mix(#6750a4, #ffffff, 88%);
 }
 
-.chromeos-glance-boarding .chromeos-glance-join {
+.chromeos-glance-urgent .chromeos-glance-join {
     background-color: #ffd8e4;
     color: #633b48;
 }
-.chromeos-glance-boarding .chromeos-glance-join:hover, .chromeos-glance-boarding .chromeos-glance-join:focus {
+.chromeos-glance-urgent .chromeos-glance-join:hover, .chromeos-glance-urgent .chromeos-glance-join:focus {
     background-color: st-mix(#ffd8e4, #633b48, 92%);
 }
-.chromeos-glance-boarding .chromeos-glance-join:active { background-color: st-mix(#ffd8e4, #633b48, 88%); }
+.chromeos-glance-urgent .chromeos-glance-join:active { background-color: st-mix(#ffd8e4, #633b48, 88%); }
 
-.chromeos-calendar-light .chromeos-glance-boarding .chromeos-glance-join,
-.andromeda-desktop-light .chromeos-glance-boarding .chromeos-glance-join,
-.andromeda-widget-light .chromeos-glance-boarding .chromeos-glance-join {
+.chromeos-calendar-light .chromeos-glance-urgent .chromeos-glance-join,
+.andromeda-desktop-light .chromeos-glance-urgent .chromeos-glance-join,
+.andromeda-widget-light .chromeos-glance-urgent .chromeos-glance-join {
     background-color: #31111d;
     color: #ffd8e4;
 }
-.chromeos-calendar-light .chromeos-glance-boarding .chromeos-glance-join:hover,
-.chromeos-calendar-light .chromeos-glance-boarding .chromeos-glance-join:focus,
-.andromeda-desktop-light .chromeos-glance-boarding .chromeos-glance-join:hover,
-.andromeda-desktop-light .chromeos-glance-boarding .chromeos-glance-join:focus,
-.andromeda-widget-light .chromeos-glance-boarding .chromeos-glance-join:hover,
-.andromeda-widget-light .chromeos-glance-boarding .chromeos-glance-join:focus {
+.chromeos-calendar-light .chromeos-glance-urgent .chromeos-glance-join:hover,
+.chromeos-calendar-light .chromeos-glance-urgent .chromeos-glance-join:focus,
+.andromeda-desktop-light .chromeos-glance-urgent .chromeos-glance-join:hover,
+.andromeda-desktop-light .chromeos-glance-urgent .chromeos-glance-join:focus,
+.andromeda-widget-light .chromeos-glance-urgent .chromeos-glance-join:hover,
+.andromeda-widget-light .chromeos-glance-urgent .chromeos-glance-join:focus {
     background-color: st-mix(#31111d, #ffd8e4, 92%);
 }
-.chromeos-calendar-light .chromeos-glance-boarding .chromeos-glance-join:active,
-.andromeda-desktop-light .chromeos-glance-boarding .chromeos-glance-join:active,
-.andromeda-widget-light .chromeos-glance-boarding .chromeos-glance-join:active {
+.chromeos-calendar-light .chromeos-glance-urgent .chromeos-glance-join:active,
+.andromeda-desktop-light .chromeos-glance-urgent .chromeos-glance-join:active,
+.andromeda-widget-light .chromeos-glance-urgent .chromeos-glance-join:active {
     background-color: st-mix(#31111d, #ffd8e4, 88%);
 }
 
@@ -8292,6 +8292,8 @@
 .andromeda-widget-glance-headline-row .andromeda-widget-glance-join:rtl { margin: 0 8px 0 0; }
 .andromeda-widget-glance-headline { font-size: 19.5pt; font-weight: 400; }
 .andromeda-widget-glance-detail { font-size: 10.5pt; }
+.andromeda-widget-glance-travel-detail { padding-left: 60px; }
+.andromeda-widget-glance-travel-detail:rtl { padding: 0 60px 0 0; }
 .andromeda-widget-glance-footer { padding-left: 60px; }
 .andromeda-widget-glance-footer:rtl { padding: 0 60px 0 0; }
 .andromeda-widget-glance-footer StIcon { icon-size: 18px; }
@@ -8302,14 +8304,14 @@
     background-color: #e8def8;
     color: #1d192b;
 }
-.andromeda-widget-glance-pill.chromeos-glance-boarding, .andromeda-widget-glance-circle.chromeos-glance-boarding {
+.andromeda-widget-glance-pill.chromeos-glance-urgent, .andromeda-widget-glance-circle.chromeos-glance-urgent {
     background-color: #633b48;
     color: #ffd8e4;
 }
-.andromeda-desktop-light .andromeda-widget-glance-pill.chromeos-glance-boarding,
-.andromeda-desktop-light .andromeda-widget-glance-circle.chromeos-glance-boarding,
-.andromeda-widget-light .andromeda-widget-glance-pill.chromeos-glance-boarding,
-.andromeda-widget-light .andromeda-widget-glance-circle.chromeos-glance-boarding {
+.andromeda-desktop-light .andromeda-widget-glance-pill.chromeos-glance-urgent,
+.andromeda-desktop-light .andromeda-widget-glance-circle.chromeos-glance-urgent,
+.andromeda-widget-light .andromeda-widget-glance-pill.chromeos-glance-urgent,
+.andromeda-widget-light .andromeda-widget-glance-circle.chromeos-glance-urgent {
     background-color: #ffd8e4;
     color: #31111d;
 }
@@ -8326,11 +8328,11 @@
 .andromeda-desktop-light .andromeda-widget-glance-flight, .andromeda-widget-light .andromeda-widget-glance-flight {
     color: #6750a4;
 }
-.andromeda-widget-glance-pill.chromeos-glance-boarding .andromeda-widget-glance-open.andromeda-widget-local-button,
-.andromeda-widget-glance-pill.chromeos-glance-boarding .andromeda-widget-glance-title,
-.andromeda-widget-glance-pill.chromeos-glance-boarding .andromeda-widget-glance-status,
-.andromeda-widget-glance-pill.chromeos-glance-boarding .andromeda-widget-glance-flight,
-.andromeda-widget-glance-circle.chromeos-glance-boarding .andromeda-widget-glance-flight { color: inherit; }
+.andromeda-widget-glance-pill.chromeos-glance-urgent .andromeda-widget-glance-open.andromeda-widget-local-button,
+.andromeda-widget-glance-pill.chromeos-glance-urgent .andromeda-widget-glance-title,
+.andromeda-widget-glance-pill.chromeos-glance-urgent .andromeda-widget-glance-status,
+.andromeda-widget-glance-pill.chromeos-glance-urgent .andromeda-widget-glance-flight,
+.andromeda-widget-glance-circle.chromeos-glance-urgent .andromeda-widget-glance-flight { color: inherit; }
 .andromeda-desktop-light .andromeda-widget-glance-accent, .andromeda-widget-light .andromeda-widget-glance-accent,
 .andromeda-desktop-light .andromeda-widget-glance-next-accent, .andromeda-widget-light .andromeda-widget-glance-next-accent {
     background-color: #6750a4;

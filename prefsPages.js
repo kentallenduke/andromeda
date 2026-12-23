@@ -46,6 +46,7 @@ import {createSpeechStatusRow} from './lib/speechStatusRow.js';
 import {hasVoicePacks, removeVoices, voiceDirectory, voiceDiskSize, VOICE_ERRORS, VOICES_TITLE} from './lib/translationVoice.js';
 import {createClockPicker} from './lib/prefsClockPicker.js';
 import {createSurfacePicker} from './lib/prefsSurfacePicker.js';
+import {createTravelGroup} from './lib/prefsTravelGroup.js';
 import {resetAndromedaSettings} from './lib/settingsReset.js';
 import {collectSystemInfo, formatSystemInfo} from './lib/systemInfo.js';
 import {Hct} from './lib/material-color-utilities/hct/hct.js';
@@ -250,6 +251,7 @@ export class PreferencesPages {
             this._switch(settings, 'system-tray-enabled', 'System tray',
                 'Show icons from apps that use the legacy tray'),
         ]));
+        page.add(this._createTravelGroup(settings));
         page.add(this._createMenuGroup(settings));
         page.add(this._createDictationGroup(settings));
         page.add(this._group('Files', [
@@ -273,6 +275,10 @@ export class PreferencesPages {
                 'Mouse, keyboard, headphones and other wireless devices'),
         ]));
         return page;
+    }
+
+    _createTravelGroup(settings) {
+        return createTravelGroup(settings, this, {Adw, Gtk});
     }
 
     _createSoundsPage(settings) {

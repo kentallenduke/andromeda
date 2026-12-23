@@ -2136,13 +2136,13 @@ for (const style of ['standard', 'vivid', 'neutral']) {
                 }
                 const calendar = actor('chromeos-calendar-panel',
                     actor('chromeos-calendar-menu chromeos-calendar-light', ancestor));
-                const card = actor('chromeos-calendar-glance chromeos-glance-boarding', calendar);
+                const card = actor('chromeos-calendar-glance chromeos-glance-urgent', calendar);
                 const open = actor('chromeos-calendar-row chromeos-calendar-glance-open test-focus test-hover', card);
                 const second = actor('chromeos-calendar-glance-second', card);
                 const desktop = actor('andromeda-desktop-light', ancestor);
-                const pill = actor('andromeda-widget-glance-pill chromeos-glance-boarding', desktop);
-                const circle = actor('andromeda-widget-glance-circle chromeos-glance-boarding', desktop);
-                const badge = actor('chromeos-glance-badge chromeos-glance-boarding', ancestor);
+                const pill = actor('andromeda-widget-glance-pill chromeos-glance-urgent', desktop);
+                const circle = actor('andromeda-widget-glance-circle chromeos-glance-urgent', desktop);
+                const badge = actor('chromeos-glance-badge chromeos-glance-urgent', ancestor);
                 const ink = deps.hexFromArgb(roles.onTertiaryContainer);
                 const fill = deps.hexFromArgb(roles.tertiaryContainer);
                 for (const surface of [card, pill, circle, badge]) {
@@ -2158,7 +2158,7 @@ for (const style of ['standard', 'vivid', 'neutral']) {
                     actor('', badge, null, 'StIcon'), actor('chromeos-glance-close', pill)])
                     assert(computed(target, pillSheet).color === ink,
                         `boarding ${target.type ?? [...target.classes].join(' ')} uses the live container foreground`);
-                const headline = actor('andromeda-widget-glance-headline-row chromeos-glance-boarding', desktop);
+                const headline = actor('andromeda-widget-glance-headline-row chromeos-glance-urgent', desktop);
                 const tallClose = computed(actor('chromeos-glance-close', headline), pillSheet);
                 assert(tallClose.color === ink && tallClose['background-color'] === fill,
                     'the tall boarding close button preserves contrast on its own container');

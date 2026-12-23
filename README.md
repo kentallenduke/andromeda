@@ -83,6 +83,10 @@ Because of that, it can't be on extensions.gnome.org, which doesn't accept AI-ge
 
 Want to look inside? Start with the [development guide](docs/development.md).
 
+Time to leave uses map data from [© OpenStreetMap contributors](https://www.openstreetmap.org/copyright),
+driving directions from [routing.openstreetmap.de](https://routing.openstreetmap.de/), and public transit
+directions from [Transitous](https://transitous.org/).
+
 ## License
 
 Andromeda's own code is GPL-3.0-or-later. The combined distribution with the Quick Share protocol

@@ -1035,6 +1035,32 @@
       <default>[]</default>
       <summary>Checksums and expiry times of dismissed At a Glance entries</summary>
     </key>
+    <key name="glance-travel" type="b">
+      <default>false</default>
+      <summary>Show time to leave for saved places</summary>
+    </key>
+    <key name="glance-travel-mode" type="s">
+      <choices><choice value="car"/><choice value="transit"/></choices>
+      <default>'car'</default>
+      <summary>Travel mode for time to leave</summary>
+    </key>
+    <key name="glance-travel-start" type="s">
+      <choices><choice value="location"/><choice value="address"/></choices>
+      <default>'location'</default>
+      <summary>Starting location for time to leave</summary>
+    </key>
+    <key name="glance-travel-start-address" type="s">
+      <default>''</default>
+      <summary>Starting address for time to leave</summary>
+    </key>
+    <key name="glance-travel-start-place" type="(sdd)">
+      <default>('', 0.0, 0.0)</default>
+      <summary>Matched starting place for time to leave</summary>
+    </key>
+    <key name="glance-travel-cleared" type="x">
+      <default>0</default>
+      <summary>When saved travel places were cleared</summary>
+    </key>
     <key name="status-bar-enabled" type="b">
       <default>true</default>
       <summary>Android-style top bar: a gradient over the wallpaper, black icons over bright wallpapers and a black bar when a window reaches it</summary>

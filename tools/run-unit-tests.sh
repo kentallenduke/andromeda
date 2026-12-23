@@ -1,5 +1,5 @@
 #!/bin/bash
 # Run the display-free unit suite in this checkout or the optional checkout.
-# unit_suite.py discovers tools/*-test.js, including the At a Glance model tests.
+# unit_suite.py discovers tools/*-test.js, including travel-time-test.js and travel-service-test.js.
 set -euo pipefail
 exec python3 -B "$(dirname "$(realpath "$0")")/unit_suite.py" "$@"

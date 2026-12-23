@@ -1,4 +1,5 @@
 import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
 import {lookupEventDetails} from '../lib/glanceMeeting.js';
 import {createGlanceSourceRegistry, GlanceSource} from '../lib/glanceSource.js';
 import {glanceFooterEvent} from '../lib/glance.js';
@@ -186,10 +187,10 @@ check(staleOther.cancellable.is_cancelled(), 'removing an event cancels its requ
 staleOther.resolve({link: meet});
 await flush();
 check(!source.current.action, 'a stale removed event cannot publish its link');
-request(review.id).resolve({link: null, address: true, place: '214 Oak St', boarding: null});
+request(review.id).resolve({link: null, address: true, place: '214 Oak St', location: '214 Oak St, Springfield', boarding: null});
 await flush();
-check(source.current.action.label === 'Map' && source.current.action.target === '214 Oak St',
-    'an address without a link publishes Map');
+check(source.current.action.label === 'Map' && source.current.action.target === '214 Oak St, Springfield' &&
+    source.current.action.name === '214 Oak St', 'Map uses the full address and names the short place');
 
 const symbol = (name, offset) => ({
     is_valid: () => true, get_icon_name: () => name, get_value_update: () => [true, +at(offset) / 1000],
@@ -319,12 +320,12 @@ passApp = true;
 appMonitor.emit('changed');
 check(source.current.action.label === 'Pass', 'Pass appears when a handler is installed');
 tick(at(325));
-check(source.current.state.kind === 'boarding' && source.current.clockLine.boarding, 'the pass starts the boarding state');
+check(source.current.state.kind === 'boarding' && source.current.clockLine.urgent, 'the pass starts the boarding state');
 sessionMode.isLocked = true;
 sessionMode.emit('updated');
-check(watches[0].stopped && !source.current.action && source.current.lockLine.boarding, 'lock releases Downloads but keeps known boarding');
+check(watches[0].stopped && !source.current.action && source.current.lockLine.urgent, 'lock releases Downloads but keeps known boarding');
 watches[0].changed(new Map());
-check(source.current.lockLine.boarding, 'an obsolete Downloads reply cannot wipe the known pass');
+check(source.current.lockLine.urgent, 'an obsolete Downloads reply cannot wipe the known pass');
 sessionMode.isLocked = false;
 sessionMode.emit('updated');
 check(watches.length === 2, 'an active flight watch restarts at unlock');
@@ -354,7 +355,7 @@ const phones = [{id: 'phone', type: 'phone', paired: true, connected: true, batt
 const timer = deadline => ({kind: 'clock-timer', config: {state: {deadline: +deadline}}});
 const alarm = {kind: 'clock-alarm', config: {alarm: {enabled: true, hour: 7, minute: 0, repeat: 'daily'}}};
 const reservation = event('dinner', 110, 180, 'Reservation at The Oak');
-const addressDetails = {address: true, place: '214 Oak St', link: meet};
+const addressDetails = {address: true, place: '214 Oak St', location: '214 Oak St, Springfield', link: meet};
 const lookups = [];
 let publishEvents;
 const registrySources = [];
@@ -435,7 +436,7 @@ localRegistry.setClocks([]);
 check(!renewed.current.state, 'desktop widgets off clears the alarm');
 publish(at(60), [reservation]);
 await flush();
-check(renewed.current.action?.label === 'Map' && renewed.current.action.target === addressDetails.place,
+check(renewed.current.action?.label === 'Map' && renewed.current.action.target === addressDetails.location,
     'restaurant bookings with addresses open Map');
 const stay = event('hotel', 180, 720, 'Stay at Oak Lodge');
 publish(at(1080), [stay]);
@@ -453,5 +454,88 @@ await flush();
 check(renewed.current.state.kind === 'timer' && renewed.current.secondary.kind === 'phone-low',
     'both producers can also publish after a consumer starts');
 secondUse.release();
+
+const travelSettings = new Signals();
+const travelSession = Object.assign(new Signals(), {isLocked: false, isGreeter: false});
+const travelClock = new Signals();
+const tripEvent = event('dentist', 180, 220, 'Dentist');
+const tripDetails = {address: true, place: 'Dentist', location: 'Dentist, 214 Oak St, Springfield', link: null};
+let calendarUpdate, snapshots, route, pressedEvent, undone, stopped;
+let travelLookups = 0, travelActive = false, busy = false, edge = Infinity;
+const travel = {
+    changed: null,
+    setActive(active) { travelActive = active; },
+    setEvents(events) { snapshots = events; },
+    travel: (_event, _details, time) => route && time >= edge ? route : {offer: true},
+    nextEdge: () => edge,
+    busy: () => busy,
+    press: async item => { pressedEvent = item; return {kind: 'saved'}; },
+    undo: token => { undone = token; return true; },
+    destroy: () => { stopped = true; },
+};
+now = at(0);
+const tripSource = new GlanceSource(travelSettings, {
+    now: () => now, sessionMode: travelSession, wallClock: travelClock, weather: null, notifications, clockSettings,
+    loadEvents: async () => (_owner, callback) => {
+        calendarUpdate = callback;
+        callback({events: [tripEvent], available: true, loading: false, pending: false, now});
+        return () => { calendarUpdate = null; };
+    },
+    lookup: async () => { travelLookups++; return tripDetails; },
+    travel,
+});
+await flush();
+check(!travelLookups && !travelActive && !tripSource.current.action, 'travel off keeps the normal details lead');
+travelSession.isLocked = true;
+travelSession.emit('updated');
+travelSettings.settings['glance-travel'] = true;
+travelSettings.emit('changed::glance-travel');
+await flush();
+check(!travelLookups && !travelActive && !tripSource.current.action, 'enabling while locked does not look up details');
+travelSession.isLocked = false;
+travelSession.emit('updated');
+await flush();
+const target = tripSource.current.action?.target;
+check(travelLookups === 1 && travelActive && snapshots[0].details.location === tripDetails.location &&
+    tripSource.current.state.kind === 'travel-offer' && tripSource.current.action?.name === 'Dentist' &&
+    tripSource.current.action.label === 'Travel time' && !tripSource.current.action.busy && !tripSource.current.lockLine.text,
+    'unlock uses the three-hour lead and publishes a named offer without a lock line');
+const offerToken = tripSource.dismiss(tripSource.current.state);
+check(expiresAt(offerToken, tripEvent.date) && snapshots[0].offerDismissed && !snapshots[0].dismissed && !tripSource.current.state,
+    'offer dismissal is passed to the service separately from the event dismissal');
+tripSource.undo(offerToken);
+busy = true;
+travel.changed();
+check(tripSource.current.action.busy && tripSource.current.action.target === target, 'busy updates keep the action target and label');
+const replacementTrip = {...tripEvent};
+calendarUpdate({events: [replacementTrip], available: true, loading: false, pending: false, now});
+await flush();
+check(tripSource.current.action.target === target && await tripSource.pressTravel(target).then(value => value.kind) === 'saved' &&
+    pressedEvent === replacementTrip, 'press resolves the latest event with the same target and needs no actor');
+check(tripSource.undoTravel('place') && undone === 'place', 'the source forwards travel Undo');
+route = {leaveBy: at(60), mode: 'car', minutes: 20};
+now = at(60);
+edge = +now + 20;
+travel.changed();
+check(!tripSource.current.clockLine.urgent, 'no tertiary line before leave-by');
+now = new Date(edge + 1);
+await new Promise(resolve => GLib.timeout_add(GLib.PRIORITY_DEFAULT, 40, () => {
+    resolve();
+    return GLib.SOURCE_REMOVE;
+}));
+check(tripSource.current.state.kind === 'leave' && tripSource.current.clockLine.urgent &&
+    tripSource.current.lockLine.urgent && tripSource.current.calendarTitle === 'Leave now',
+    'the service edge is scheduled without a new clock minute');
+travelSession.isLocked = true;
+travelSession.emit('updated');
+check(!travelActive && tripSource.current.lockLine.text === 'Dentist leave now' && !tripSource.current.action,
+    'locking preserves the cached route line and removes actions');
+pressedEvent = null;
+check((await tripSource.pressTravel(target)).kind === 'cancelled' && !pressedEvent, 'a stale press cannot call the locked service');
+travelSettings.settings['glance-travel'] = false;
+travelSettings.emit('changed::glance-travel');
+check(!tripSource.current.lockLine.text, 'turning off drops cached travel from the source immediately');
+tripSource.destroy();
+check(stopped, 'destroy releases the injected travel service');
 
 print(`glance-source-test: ${checks} checks passed`);

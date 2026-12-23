@@ -1177,3 +1177,9 @@ Dev: `"version": 73` stays, `"version-name": "nightly-12232026-2"`. Public: a qu
 of the "Public Beta" entry: `tools/release-stable.sh --quiet --add-items --version-name "Public Beta"`.
 **In:** 66 Rev 5 (leave the low-battery Power Saver when the charger connects) and Rev 6 (yellow battery with a bolt while charging in Power Saver).
 Dev's What's New drops nightly-12212026-3 (cap 10). Checked with unit tests, lint and targeted probes; no full sweep.
+
+## *Rev 86* nightly-12232026-3, still version 73 (2026-12-23)
+Dev: `"version": 73` stays, `"version-name": "nightly-12232026-3"`. **In:** 121 Rev 7 (time to leave, off by default).
+Public: a quiet update under the same name on the same day (user: "Time to leave should be in public"), with this entry's item at the top of the
+"Public Beta" entry: `tools/release-stable.sh --quiet --add-items --version-name "Public Beta"`. **Not in:** spec 161 (widgets), Dev only for now.
+Dev's What's New drops its oldest entry (cap 10). Checked with unit tests, lint and targeted probes; no full sweep (user's choice).

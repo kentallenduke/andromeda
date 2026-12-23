@@ -287,7 +287,7 @@ The boards give the look; this text wins where they differ. No model or assistan
 |---|---|---|
 | 5 | 1 weather, 2 place, 3 whole meeting, 4 tomorrow, 5 lead times, 10 flight day, 11 boarding | A: pure modules and tests. B: source and surfaces |
 | 6 | 6 dismiss, 7 second line | B, with the surfaces |
-| 7 | 8 time to leave (opt-in) | C, held for the release after version 73 (Fable, 2026-12-23): service terms, contact string and a test against the real services need the user |
+| 7 | 8 time to leave (opt-in) | C, at the end of this file. Held out of version 73; the user said yes on 2026-12-23 |
 | 8 | 9 timers, alarms, phone battery, hotel, restaurant | D, specified before it is built |
 
 ### Model: a ranked list (`lib/glance.js`, still pure)
@@ -443,4 +443,102 @@ Pure tests cover each window edge, two timers, snoozed and weekday alarms, DST n
 - At 150% text on a four-column large widget, a long headline loses its first letters ("… er · 5 min left"). The number always stays whole.
 - Bookings are recognized only by the two English titles above, which are unconfirmed against real Gmail events.
 - A timer's countdown changes with the clock's minute, so it can read up to a minute high.
-- Time to leave (Rev 7) is not built. It sends location data and waits for the user's decision.
+
+## Rev 7 (2026-12-23): time to leave
+Board 8. Status: built 2026-12-23. The user approved the board, and on 2026-12-23 said yes to building it after reading the limits below: the services' terms, the public
+repo's issues page as the contact in requests, and one press per place. Off by default. **This is the only part of At a Glance that sends anything.**
+
+### Services
+| For | Service | Sent | When |
+|---|---|---|---|
+| Finding an address | `nominatim.openstreetmap.org/search` | the event's address, and a box rounded to whole degrees | only when **Travel time** is pressed, or a starting address is saved in Settings |
+| Driving | `routing.openstreetmap.de/routed-car/route/v1/driving/` | two coordinates | see Requests |
+| Public transit | `api.transitous.org/api/v6/plan` | two coordinates, the event's start | see Requests |
+
+- Request shapes were checked against the real services with public landmarks on 2026-12-23. OSRM: `lon,lat;lon,lat?overview=false`, `code === 'Ok'`, `routes[0].duration` in seconds. MOTIS: `fromPlace=lat,lon&toPlace=lat,lon&time=<UTC ISO>&arriveBy=true&detailedLegs=false&maxTravelTime=120`,
+  `itineraries[]` with `startTime`, `endTime`, `duration` in seconds. Nominatim: `q`, `format=jsonv2`, `limit=1`, `accept-language`, `viewbox=west,north,east,south` (never `bounded`); `lat` and `lon` are strings.
+- User-Agent on every request: `Andromeda/<version> (GNOME Shell extension; +https://github.com/kentallenduke/andromeda/issues)`. HTTPS only, no cookies, no cache, no redirects to another host, 10 s timeout, replies up to 1 MB.
+- **Rules for every request:** one at a time, at least 2 s apart, at most 12 routes and 6 address searches a day, counted in the saved file so that a restart doesn't reset it. A failure waits 15 min, then 1 h, 6 h and 24 h, or longer if `Retry-After` says so. 403, 410, 418 or 451 turns that service off for
+  7 days, so an operator can stop Andromeda from their side. A press skips the backoff wait but never the daily limit or the 7 days.
+- Never request anything when the setting is off, the screen is locked, on the login screen, offline, or for an event that is a flight, a hotel stay, all-day, has a meeting link, or is dismissed.
+- No request, address, place or coordinate is ever logged, also not in an error.
+
+### Requests
+1. An event with an address and an unsaved place shows a **Travel time** button where Map would be. Pressing it searches for the address, saves the place, then does step 2 at once.
+2. For a saved place: one route when the event is 3 h away, or at the first allowed moment after that.
+3. One more, 60 min before the leave-by time, only when the start is the current location and it has moved more than 1 km. If the first request failed, it is tried once more after the service's wait instead. At most two per event.
+- Under 1.2 km in a straight line: walking, worked out here with no request (1.3 × the straight line at 4.5 km/h).
+- Car durations are kept for 30 days per place and start, since there is no live traffic. Transit is per event and only in memory.
+- A route under 1 min or over 120 min counts as none. No route: the ordinary Rev 5 card, never an error on a surface. Transit without a connection doesn't fall back to driving.
+
+### Address search (`lib/travelPlaces.js`, pure)
+- `eventDetails` also returns `location`: every line of `LOCATION` joined with `, `, at most 200 characters, `''` for a URL. `place` stays as it is. Map also opens `location`, so a long address isn't cut.
+- At most three searches per press, stopping at the first match: the whole text; without its first comma part, when a later part has a street number; without parts that name a suite, floor, room, unit or apartment.
+- A match counts only at street level or finer (`place_rank` 26 or more) with finite coordinates in range, and within 150 km when the start is known.
+- Places are keyed by the lowercased text with single spaces.
+
+### Where the start comes from
+- **Start from** in Settings: *Current location* (default) or *An address*. The address is searched for once, when the user applies it in Settings; the row then shows the match it found, or "Couldn't find this address". With an address set, the location service is never asked.
+- Current location: GeoClue (`Geoclue.Simple`, `org.gnome.Shell`, street level), only after reading that GNOME's own Location Services switch is on, only at steps 1 to 3, then released. A fix worse than 1000 m isn't used. Requests carry three decimals (about 110 m).
+- GeoClue is loaded with a dynamic import. Missing, off, denied or too rough all mean "no start".
+
+### Leave-by
+- Car: start − travel − the larger of 5 min and 10% of the travel, rounded down to 5 min. Walking: start − travel − 5 min, rounded down to 5 min.
+- Transit: the latest itinerary that arrives by the start; its own departure − 2 min, not rounded.
+- The event's `details` entry gets `travel: {leaveBy: Date, minutes, mode: 'car' | 'transit' | 'walk'}`, or `offer: true` when Travel time can be pressed. The model stays pure.
+
+### Model
+| Kind | Window | Clock | Lock | Rank |
+|---|---|---|---|---|
+| `leave` | from 15 min before leave-by until the start | replace | replace | after `boarding`, before `event-soon` |
+| `leave-ahead` | from 60 to 15 min before leave-by | replace | replace | just before `event-ahead` |
+| `travel-offer` | from 3 h before the start until the event's ordinary lead time, while `offer` is set | none | none | after `hotel-out` |
+
+- With `travel` set, the event's own `event-ahead` and `event-soon` don't show. From the start on it is an ordinary event. The handoff ("next at") stays.
+- `leave` and `leave-ahead` share the event's dismissal, which hides the event as before. `travel-offer` has its own key and expires at the start, so hiding the offer doesn't hide the event.
+- `${mode}` is `by car`, `by transit` or `on foot`. The minutes are rounded up to 5 above 10 min for a car, and are never shown without "about".
+
+| Surface | More than 15 min | 15 min or less | At or after leave-by |
+|---|---|---|---|
+| Top bar | `${title} · leave by ${time}` | `${title} · leave in ${n} min` | `${title} · leave now`, tertiary container |
+| Top bar, Hide details | `leave by ${time}` | `leave in ${n} min` | `leave now` |
+| Lock screen | `${title}` + `leave by ${time}` | `leave in ${n} min` | `leave now` |
+| Lock screen, Hide details | `Leave by ${time}` | `Leave in ${n} min` | `Leave now` |
+| Calendar card | `Leave by ${time}` / `${title} · about ${m} min ${mode}` | `Leave in ${n} min` / same | `Leave now` / same, tertiary |
+| Small widget | `${title}` / `Leave by ${time}` | `Leave in ${n} min` | `Leave now`, tertiary |
+| Large widget | the card's title / `${title} · about ${m} min ${mode}` | same | same, tertiary |
+
+`travel-offer` reads `${title}` / `At ${time} · ${place}` like `event-ahead`, without "At" in the calendar card, where Large Text would cut the time. In the calendar card's and large widget's detail, a title over 24 characters is cut with "…" so the minutes stay visible; screen readers get all of it in the calendar. The wrapping headlines never break inside a time. Icon: `mark-location-symbolic`, the pin on the board, also with details hidden, since the text already says you are leaving; `travel-offer` keeps the calendar's look. The small widget differs from the board, which had "Leave now" over "Dentist 3:00":
+a long title would have cut the time.
+
+### Buttons and replies
+- **Travel time** takes Map's place only while `offer` is set, on the calendar card and both widgets, never on the lock screen. While its search runs it is insensitive and keeps its width. Accessible name `Find the travel time to ${place}`.
+- Reply in `DesktopSnackbar` (the calendar's own area when the menu is open):
+  `${match} · about ${m} min ${mode}` or `${match} saved` with Undo, which forgets the place; `${match}` is the first two parts of the service's name for it, with a house number joined to its street.
+  Otherwise, without Undo: `Couldn't find this address`, `Couldn't find a route`, `Set a starting address in Settings to see travel times` (no usable location; after a new match it starts with `${match} saved. ` and has Undo), `You're offline`, or `Travel times aren't available right now`.
+- An address that wasn't found stops offering the button for 30 days, and Map comes back.
+- A location problem doesn't remember anything as failed; the place stays saved.
+
+### Settings (Top Bar page, a new group "Time to leave" after "Bar")
+- Group description, one sentence per string: "When you press Travel time on an event, its address goes to OpenStreetMap Nominatim. So does a starting address you enter here. Before events at places you've looked up, your rounded location and the place go to routing.openstreetmap.de for driving or to Transitous for public transit. These services see your IP address and may keep logs for a few days. Nothing is sent while this is off or the screen is locked."
+- `Time to leave` switch, subtitle "Sends your location and the event's address to a routing service". The other rows show only while it is on:
+  `Travel by` (Car, Public transit), `Start from` (Current location, An address), `Starting address` (an entry with an apply button, only for An address), `Clear saved places`.
+- Links row: "© OpenStreetMap contributors" (openstreetmap.org/copyright), "Fix the map" (openstreetmap.org/fixthemap), "Transit data sources" (transitous.org/sources).
+- Keys: `glance-travel` (b, false), `glance-travel-mode` (`car` | `transit`), `glance-travel-start` (`location` | `address`), `glance-travel-start-address` (s), `glance-travel-start-place` ((sdd): matched name, lat, lon; empty name = none), `glance-travel-cleared` (x, no row).
+- Saved places, durations, the daily counts and the services' waits are in `travel.json` (mode 0600) in Andromeda's data folder, never in dconf and never in a log or copied report. Uninstall removes it with the other data.
+- Turning it off drops every pending request at once and keeps the file.
+
+### Checks
+- Pure tests with the saved replies in `tools/fixtures/travel/`: request URLs, each parser with truncated, wrong-typed and oversized replies, the address fallbacks, leave-by rounding, backoff, daily limits across a restart, DST days, `nextGlanceEdge` against a minute-by-minute scan, every text shown and hidden.
+- Source tests with a stub service: never a request while locked, off, offline or before the press; at most two routes per event; turning off mid-request; a late reply for a changed event; Undo.
+- Probe `spec121Leave` with a stub in place of the network (no real request from a probe): the three stages on every surface, the offer and its replies, nothing on `gdm`. Scales 1, 1.667 and 2, text 1.25 and 1.5, dark.
+- By hand, once: a real address on a laptop and on a desktop.
+
+### Known limits
+- Durations have no live traffic. Moving far in the last hour before leave-by isn't noticed.
+- Many computers get only a rough, internet-based location; they need a starting address.
+- Finding the location at street level makes GeoClue send nearby Wi-Fi networks to BeaconDB, under GNOME's own Location Services switch. A starting address avoids it.
+- The driving service's full German terms couldn't be read (blocked for automated readers). The limits above follow the excerpt on its about page: attribution, a "fix the map" link, a valid User-Agent, one request a second, no heavy use.
+- At text size 1.5, the 4×1 widget shows Travel time and the event's time whole and cuts the date to a few letters.
+- At text size 1.5, a four-column large widget cuts most of a long event name in the detail line ("…t wit… · about 20 min by car"). The minutes always stay whole.
+- No manual travel minutes and no remote off switch: refusals by the services are honored instead.

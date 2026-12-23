@@ -13,7 +13,20 @@ anything about you. It goes online or talks to other devices only for the things
   (METAR) for the weather at your weather location, or in a city you search for in the app drawer. Andromeda adds no weather sources of its own.
 - **At a Glance** reads your calendar, and on the day of a flight any boarding passes in Downloads, on this
   computer only. Pressing **Map** on an event opens its address in GNOME Maps or, if that isn't installed,
-  on openstreetmap.org in your browser.
+  on openstreetmap.org in your browser. **Time to leave** is a separate, optional part of At a Glance.
+- **Time to leave** is off by default. Pressing **Travel time** sends the event's address to OpenStreetMap
+  Nominatim (`nominatim.openstreetmap.org`) with a search area rounded to whole degrees when a start is known.
+  Applying a starting address in Settings sends that address to Nominatim once. For places you've saved,
+  Andromeda can check a route within three hours of an event and check again if your current location has moved.
+  Driving sends the start and destination coordinates, rounded to three decimal places, to
+  `routing.openstreetmap.de`. Public transit sends the same coordinates and the event's start time to
+  Transitous (`api.transitous.org`). Those services see your IP address and may keep logs for a few days.
+  Walking estimates are worked out on this computer. Switching the feature off or locking the screen stops its requests.
+  **Current location** uses GNOME's own Location Services at street level. It can send nearby Wi-Fi networks
+  to BeaconDB under GNOME's Location Services switch. Choose **An address** to use a fixed start instead.
+  **Clear saved places** in Andromeda Settings > Top Bar > Time to leave clears saved places, the starting
+  address and cached driving durations. Daily request counts and service waits are kept. Uninstalling removes
+  the local travel file.
 - **Album art** for what's playing is downloaded from the address your music app provides.
 - **Glint** sends what you select to the assistant you chose, on that assistant's website and under
   your account there. You sign in to it in a separate window.

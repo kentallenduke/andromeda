@@ -18,7 +18,7 @@ import {configureShadeReveal} from '../lib/shadeReveal.js';
 import {addSoftShadow, removeSoftShadow} from '../lib/softShadow.js';
 import {weatherGicon} from '../lib/weather.js';
 import {focusFeature} from '../lib/focusAvailability.js';
-import {dismissGlance, glanceControls, glanceFocusRing, openGlanceAction} from '../lib/glanceActions.js';
+import {dismissGlance, glanceControls, glanceFocusRing, openGlanceAction, setGlanceCalendarArea} from '../lib/glanceActions.js';
 import {retainGlanceSource, syncGlanceIcon} from '../lib/glanceShell.js';
 import {GlanceControlsLayout, GlanceSecondLayout} from '../lib/glanceLayout.js';
 import {glanceCanOpen, glanceEvent} from '../lib/glance.js';
@@ -90,6 +90,7 @@ export class CalendarFeature {
             style_class: 'chromeos-calendar-details', layout_manager: new Clutter.BinLayout(),
         }));
         this._panel.add_child(this._right);
+        setGlanceCalendarArea(menu.menu, this._right);
         this._views = {};
         for (const name of ['day', 'weather', 'clocks']) {
             const view = this._box(`chromeos-calendar-${name}-view`);
@@ -334,8 +335,11 @@ export class CalendarFeature {
             layout_manager: new GlanceControlsLayout(true)}));
         main.add_child(this._glanceOpen);
         this._glanceControls = glanceControls(this._glanceCard, 'chromeos-calendar-glance-join', () => {
-            const {action} = this._glance.source.current;
-            if (action) {
+            const {source} = this._glance;
+            const {action} = source.current;
+            if (action?.label === 'Travel time') {
+                openGlanceAction(action, {source, settings: this._settings, anchor: this._glanceCard, current: () => this._enabled});
+            } else if (action) {
                 this._dateMenu.menu.close();
                 openGlanceAction(action);
             }
@@ -368,7 +372,7 @@ export class CalendarFeature {
 
     _syncGlance() {
         const current = this._glance.source.current;
-        const {state, calendarTitle, calendarStatus, calendarStatusLead, calendarPlace, calendarIcon,
+        const {state, urgent, calendarTitle, calendarStatus, calendarStatusLead, calendarPlace, calendarIcon,
             calendarFullTitle, calendarFullStatus,
             secondary, secondaryTitle, secondaryDetail, secondaryIcon} = current;
         this._glanceCard.visible = !!state;
@@ -382,13 +386,13 @@ export class CalendarFeature {
             const place = singleLineText(calendarPlace);
             const detail = hotel ? calendarStatusLead : calendarStatusLead || calendarStatus;
             const oneLineStatus = !!place || hotel;
-            const wrapTitle = boarding || !this._glanceOpen.reactive;
+            const wrapTitle = boarding || !!state.travel || !this._glanceOpen.reactive;
             this._glanceTitle.clutter_text.line_wrap = wrapTitle;
             this._glanceTitle.clutter_text.ellipsize = wrapTitle ? Pango.EllipsizeMode.NONE
                 : state.kind === 'tomorrow' ? Pango.EllipsizeMode.START : Pango.EllipsizeMode.END;
             this._glanceStatus.clutter_text.line_wrap = !oneLineStatus;
             this._glanceStatus.clutter_text.ellipsize = oneLineStatus ? Pango.EllipsizeMode.END : Pango.EllipsizeMode.NONE;
-            this._glanceStatus.opacity = boarding ? 255 : 209;
+            this._glanceStatus.opacity = urgent ? 255 : 209;
             for (const [actor, value] of [[this._glanceTitle, calendarTitle],
                 [this._glanceStatus, detail && place ? `${detail} · ${place}` : detail || place]]) {
                 const text = singleLineText(value);
@@ -409,10 +413,10 @@ export class CalendarFeature {
             if (focus)
                 this._glanceRing.queue_repaint();
         }
-        if (state?.kind === 'boarding')
-            this._glanceCard.add_style_class_name('chromeos-glance-boarding');
+        if (urgent)
+            this._glanceCard.add_style_class_name('chromeos-glance-urgent');
         else
-            this._glanceCard.remove_style_class_name('chromeos-glance-boarding');
+            this._glanceCard.remove_style_class_name('chromeos-glance-urgent');
         if (secondary) {
             syncGlanceIcon(this._glanceSecondIcon, secondaryIcon || 'x-office-calendar-symbolic');
             const titleFirst = secondary.kind === 'tomorrow' || secondary.kind === 'weather';

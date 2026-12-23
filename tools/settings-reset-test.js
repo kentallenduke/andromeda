@@ -10,6 +10,7 @@ const SCHEMA_ID = 'org.gnome.shell.extensions.andromeda';
 
 // Every schema key Reset all settings leaves alone. A new key fails this test until it is put here or behind a row.
 const KEPT = [
+    'glance-travel-cleared',
     // Older running versions can still read these retired settings.
     'app-drawer-enabled', 'desk-label-enabled', 'desk-switcher-placement', 'taskbar-enabled',
     // Always-on features and hidden switches with no row (Simpler preferences).

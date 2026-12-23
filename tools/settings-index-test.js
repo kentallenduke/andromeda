@@ -12,6 +12,7 @@ import {RESET_KEYS} from '../lib/settingsReset.js';
 import {buttonSide, moveButtons} from '../lib/buttonLayout.js';
 import * as ShortcutCatalog from '../lib/shortcutCatalog.js';
 import {installedGreeterDirectory} from '../lib/greeterTheme.js';
+import {createTravelGroup} from '../lib/prefsTravelGroup.js';
 import {ICON_SHAPES, iconShapeOutline} from '../lib/iconShapeGeometry.js';
 import {matchIndex, matchItems} from '../lib/textMatch.js';
 import {ASSISTANTS, assistantIcon, carryAssistantIntoGlint, glintAssistant} from '../lib/assistants.js';
@@ -570,7 +571,7 @@ try {
         'CONNECT_INTERFACE', 'quickShareWifiOnlyNotice', 'WIFI_DIRECT_TITLE', 'watchWifiDirectAccess',
         'wifiDirectAccessAvailable', 'wifiDirectAllowed', 'wifiDirectGrantPresent', 'wifiDirectCleanupPending', 'readDisplayEdids',
         'wifiDirectStatus', 'UpdatesPreferences', 'FirmwarePreferences', 'PublishPreferences', 'DEVELOPER_MODE_KEY', 'ICON_SHAPES', 'iconShapeOutline',
-        'ShortcutPreferences', 'createClockPicker', 'createSurfacePicker', 'Hct', 'hexFromArgb', 'installedGreeterDirectory',
+        'ShortcutPreferences', 'createClockPicker', 'createSurfacePicker', 'createTravelGroup', 'Hct', 'hexFromArgb', 'installedGreeterDirectory',
         'assistantIconFactory', 'localModelRows', 'loopbackModelReady', 'remoteModelHost', 'canRunLocalModel', 'readInstalledFlatpaks',
         'buttonSide', 'moveButtons', 'createUninstallProgress', 'uninstall', 'bootAnimationStatus', 'setupAdminStatus',
         'firewallStatus', 'FIREWALL_FEATURES', 'DICTATION_LANGUAGE_CHOICES', 'dictationLanguageSubtitle',
@@ -587,7 +588,8 @@ try {
         cancellable => new Promise(resolve => { finishEdidRead = {resolve, cancellable}; }), async () => null,
         UpdatesPreferences, FirmwarePreferences, PublishPreferences, 'extension-guard-developer-mode', ICON_SHAPES, iconShapeOutline,
         ShortcutPreferences,
-        () => ({faces: new Node(), chips: new Node(), tone: new Node(), destroy() {}}), createSurfacePicker, Hct, hexFromArgb, installedGreeterDirectory,
+        () => ({faces: new Node(), chips: new Node(), tone: new Node(), destroy() {}}), createSurfacePicker, createTravelGroup,
+        Hct, hexFromArgb, installedGreeterDirectory,
         assistantIconFactory, localModelRows, loopbackModelReady, remoteModelHost, modelFixture.canRunLocalModel,
         async () => [], buttonSide, moveButtons,
         () => ({dialog: Object.assign(new Dialog(), {force_close() { this.close(); }}), setProgress() {}}),
@@ -1389,9 +1391,10 @@ try {
         assert(matches.length === 1, `index entry matches exactly one real row: ${entry.id} (${matches.length})`);
         const {page, row} = matches[0];
         assert(page.title === entry.pageTitle, `page title matches: ${entry.id}`);
+        const subtitle = entry.id === 'travel-links' ? row.subtitle.replace(/<a href="[^"]+">|<\/a>/gu, '') : row.subtitle ?? '';
         // The tiles' group describes Frosted glass, so its row has no subtitle of its own.
         if (entry.page !== 'keyboard' && entry.id !== 'frosted-glass')
-            assert((row.subtitle ?? '') === (runtimeSubtitles.get(entry.id) ?? entry.subtitle), `subtitle matches: ${entry.id}`);
+            assert(subtitle === (runtimeSubtitles.get(entry.id) ?? entry.subtitle), `subtitle matches: ${entry.id}`);
         if (runtimeSubtitles.has(entry.id)) assert(entry.subtitle === '', `runtime subtitle is not frozen: ${entry.id}`);
         assert(['switch', 'expander', 'choice', 'slider', 'entry', 'action'].includes(entry.kind), `valid kind: ${entry.id}`);
         const owner = entry.schema ? Gio.SettingsSchemaSource.get_default().lookup(entry.schema, true) : schema;
@@ -1442,6 +1445,31 @@ try {
         const addon = ADDONS.find(candidate => candidate.pageName === entry.page);
         if (addon && entry.id !== addon.id)
             required.push(addon.key);
+        if (row.get_parent()?.title === 'Time to leave' && entry.id !== 'time-to-leave') {
+            const enabled = row.get_parent().children.find(child => child.boundKey === 'glance-travel');
+            const needsAddress = row instanceof EntryRow;
+            const savedEnabled = settings.get_value('glance-travel');
+            const savedStart = settings.get_value('glance-travel-start');
+            const setEnabled = active => {
+                settings.set_boolean('glance-travel', active);
+                enabled.active = active;
+                enabled.emit('notify::active');
+            };
+            for (const active of [false, true]) {
+                setEnabled(active);
+                for (const start of ['location', 'address']) {
+                    settings.set_string('glance-travel-start', start);
+                    const visible = active && (!needsAddress || start === 'address');
+                    assert(row.visible === visible && requirementsMet(entry, settings) === visible,
+                        `travel row visibility matches search: ${entry.id}/${active}/${start}`);
+                }
+            }
+            setEnabled(savedEnabled.get_boolean());
+            settings.set_value('glance-travel-start', savedStart);
+            required.push('glance-travel');
+            if (needsAddress)
+                required.push('glance-travel-start=address');
+        }
         if (['shell-color-style', 'apps-color-style'].includes(entry.id)) {
             const saved = settings.get_value('dynamic-color-style');
             settings.set_string('dynamic-color-style', 'standard');

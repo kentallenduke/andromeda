@@ -429,6 +429,72 @@ equal(glanceCandidates({...atNoon, events: [event('ahead', 50, 90), table, stay,
 equal(glanceCandidates({now: at(360), events: [event('early', 1140, 1200)], clocks: [alarmWidget]})
     .map(state => state.kind), ['tomorrow', 'alarm'], 'alarm follows tomorrow');
 
+const dentist = event('Dentist', 180, 220);
+const dentistDetails = {place: 'Oak Street Clinic', address: true, location: 'Oak Street Clinic, 214 Oak Street'};
+const offered = {events: [dentist], details: new Map([[dentist.id, {...dentistDetails, offer: true}]])};
+checkWindow(offered, at(0), null, 'travel-offer', 'offer opens three hours ahead');
+checkWindow(offered, at(120), 'travel-offer', 'event-ahead', 'offer gives way at the ordinary lead time');
+const offer = stateAt(offered, 0);
+const offerText = texts(offer, true);
+equal([offer.clock, offer.lock, offerText.clockTitle, offerText.lockTitle, offerText.calendarTitle, offerText.calendarStatus,
+    offerText.widgetTitle, offerText.widgetStatus, offerText.widgetHeadline, offerText.widgetDetail, offerText.widgetIcon],
+    [null, null, '', '', 'Dentist', '15:00 · Oak Street Clinic', 'Dentist', 'At 15:00 · Oak Street Clinic', 'Dentist',
+        'At 15:00 · Oak Street Clinic', ''], 'offer keeps the calendar treatment and does not appear on the clock or lock screen');
+equal(offerText.widgetStatusLead, 'At 15:00', 'the small widget can keep the offer time whole when the place is too wide');
+const offerDismissed = {...offered, dismissed: new Set([glanceDismissKey(offer)])};
+equal([glanceDismissExpiry(offer), stateAt(offerDismissed, 0), stateAt(offerDismissed, 130).kind],
+    [+dentist.date / 1000, null, 'event-ahead'], 'offer dismissal lasts until the start and preserves the ordinary event');
+
+const routed = {events: [dentist], details: new Map([[dentist.id, {...dentistDetails,
+    travel: {leaveBy: at(145), minutes: 20, mode: 'car'}}]])};
+for (const [offset, before, after] of [[85, null, 'leave-ahead'], [130, 'leave-ahead', 'leave'], [145, 'leave', 'leave'],
+    [180, 'leave', 'event-now']])
+    checkWindow(routed, at(offset), before, after, 'leave window edge at ' + offset);
+for (const [offset, upper, lower, urgent] of [
+    [85, 'Leave by 14:25', 'leave by 14:25', false],
+    [130, 'Leave in 15 min', 'leave in 15 min', false],
+    [145, 'Leave now', 'leave now', true],
+]) {
+    const state = stateAt(routed, offset);
+    const full = texts(state);
+    const hidden = texts(state, true);
+    equal([state.clock, state.lock, full.clockTitle, full.clockPlace, full.clockStatus, full.lockTitle, full.lockPlace,
+        full.lockStatus, full.calendarTitle, full.calendarStatus, full.calendarPlace, full.widgetTitle, full.widgetStatus,
+        full.widgetHeadline, full.widgetDetail, full.urgent],
+    ['replace', 'replace', 'Dentist', '', `· ${lower}`, 'Dentist', '', lower, upper, 'Dentist · about 20 min by car',
+        '', 'Dentist', upper, upper, 'Dentist · about 20 min by car', urgent], 'leave text on each surface');
+    equal([hidden.clockTitle, hidden.clockStatus, hidden.lockTitle, hidden.lockStatus, hidden.clockIcon, hidden.lockIcon,
+        hidden.calendarStatus, hidden.widgetStatus, hidden.widgetDetail, hidden.urgent],
+    ['', lower, '', upper, 'mark-location-symbolic', 'mark-location-symbolic', full.calendarStatus,
+        upper, full.widgetDetail, urgent], 'hidden leave text keeps the location icon and status');
+    equal(glanceDismissKey(state), glanceDismissKey({kind: 'event-soon', event: dentist}), 'leave shares the event dismissal');
+    equal(glanceDismissExpiry(state), +dentist.end / 1000, 'leave dismissal lasts until the end');
+}
+for (const [mode, words] of [['transit', 'by transit'], ['walk', 'on foot']]) {
+    const state = stateAt(routed, 145);
+    equal(texts({...state, travel: {...state.travel, mode}}).calendarStatus, `Dentist · about 20 min ${words}`,
+        'mode text always qualifies the duration');
+}
+const longTitle = 'Dentist appointment with a deliberately long title';
+const longText = texts({...stateAt(routed, 85), event: {...dentist, summary: longTitle}});
+equal([longText.calendarStatus, longText.calendarFullStatus, longText.widgetDetail, longText.widgetTitle],
+    ['Dentist appointment wit… · about 20 min by car', `${longTitle} · about 20 min by car`,
+        'Dentist appointment wit… · about 20 min by car', longTitle],
+    'a long title is cut before the minutes, and stays whole for screen readers');
+const spaced = glanceStateTexts(stateAt(routed, 85), {formatTime: () => '2:25 PM'});
+equal([spaced.calendarTitle, spaced.widgetHeadline, spaced.widgetStatus],
+    ['Leave by 2:25\u00a0PM', 'Leave by 2:25\u00a0PM', 'Leave by 2:25 PM'], 'a wrapping headline keeps the time on one line');
+equal(glanceCandidates({...routed, now: at(145), events: [dentist, departure, event('Soon', 169, 180)],
+    details: new Map([...routed.details, ...boardingDetails])}).map(state => state.kind),
+['boarding', 'leave', 'event-soon'], 'leave follows boarding and outranks an event starting soon');
+equal(glanceCandidates({...routed, now: at(85), events: [dentist, event('Ahead', 140, 150)],
+    details: new Map([...routed.details, ['Ahead', {address: true}]])}).map(state => state.kind),
+['leave-ahead', 'event-ahead'], 'leave-ahead outranks event-ahead');
+const beforeDentist = event('Before dentist', 130, 175);
+equal(glanceCandidates({...routed, now: at(170), events: [dentist, beforeDentist]}).map(
+    state => [state.kind, state.next?.id ?? '']),
+[['leave', ''], ['event-ending', dentist.id], ['event-ending', '']], 'a leave state does not erase an event handoff');
+
 const stablePick = pick => JSON.stringify(pick, (key, value) =>
     key === 'minutes' || key === 'fraction' ? undefined : value);
 
@@ -444,7 +510,8 @@ function scanDay(start, end, seed) {
     });
     const dayDetails = new Map(events.map(({id, date: startTime}, i) => [id, i % 4 === 0 ?
         {boarding: {time: formatTime(new Date(+startTime - 40 * minute)), gate: `G${i}`}} :
-        i % 3 === 0 ? {place: '214 Oak St', address: true} :
+        i % 3 === 0 ? {place: '214 Oak St', address: true, location: '214 Oak St, Springfield',
+            ...(i % 2 ? {offer: true} : {travel: {leaveBy: new Date(+startTime - 32 * minute), minutes: 20, mode: 'car'}})} :
             {link: 'https://zoom.us/j/1', place: i % 3 === 1 ? '' : 'Room 4'}]));
     const hourly = Array.from({length: 12}, (_, index) => ({time: date(60 * (index + 1)),
         wet: index >= 2 && index < 5 ? 'rain' : ''}));

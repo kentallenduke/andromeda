@@ -157,7 +157,7 @@ import {extensionSelfGuard} from './steps/extension-guard.js';
 import {setupProbe} from './steps/first-run-setup.js';
 import {frostedGlass} from './steps/frosted-glass.js';
 import {checkSessionBannerEdge} from './steps/gdm-banner-edge.js';
-import {spec121Glance, spec121Greeter, spec121MoreSources, spec121Revisions} from './steps/glance.js';
+import {spec121Glance, spec121Greeter, spec121Leave, spec121MoreSources, spec121Revisions} from './steps/glance.js';
 import {magicPointerAssistants} from './steps/glint-assistants.js';
 import {magicPointerDiag} from './steps/glint-diagnostics.js';
 import {glintLocal} from './steps/glint-local.js';
@@ -3249,6 +3249,16 @@ async function run() {
             : await probeScale(check, requested, false, Number.isInteger(requested) ? 2 : null);
         try {
             await spec121MoreSources(ext, check);
+        } finally {
+            await restoreScale?.();
+        }
+    });
+    await step('spec121Leave', async () => {
+        const requested = Number(GLib.getenv('PROBE_SCALE') || 1);
+        const restoreScale = requested === 1 ? null
+            : await probeScale(check, requested, false, Number.isInteger(requested) ? 2 : null);
+        try {
+            await spec121Leave(ext, check);
         } finally {
             await restoreScale?.();
         }

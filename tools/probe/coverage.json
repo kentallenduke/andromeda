@@ -1851,13 +1851,14 @@
         "lib/eventDetails.js", "lib/icalEvent.js", "lib/settingsReset.js", "features/desktopSnackbar.js",
         "tools/glance-*-test.js", "tools/boarding-*-test.js", "tools/event-details-test.js",
         "tools/clock-glance-test.js", "tools/phone-glance-test.js", "tools/booking-event-test.js",
+        "lib/travel*.js", "lib/prefsTravelGroup.js", "tools/travel-*-test.js",
         "tools/probe/probe-ext/steps/glance.js", "docs/specs/121-at-a-glance.md"],
       "css": ["chromeos-glance-", "chromeos-calendar-glance", "andromeda-widget-glance-"],
-      "steps": ["spec121Glance", "spec121Revisions", "spec121MoreSources", "spec121Greeter", "sourceRegistryExit"],
+      "steps": ["spec121Glance", "spec121Revisions", "spec121MoreSources", "spec121Leave", "spec121Greeter", "sourceRegistryExit"],
       "modes": [],
       "needs": [],
       "scaled": true,
-      "secs": {"spec121Glance": 25, "spec121Revisions": 25, "spec121MoreSources": 25, "spec121Greeter": 2, "sourceRegistryExit": 2}
+      "secs": {"spec121Glance": 25, "spec121Revisions": 25, "spec121MoreSources": 25, "spec121Leave": 25, "spec121Greeter": 2, "sourceRegistryExit": 2}
     },
     "screenshots": {
       "globs": [],

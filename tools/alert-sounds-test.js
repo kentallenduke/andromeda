@@ -1371,9 +1371,9 @@ try {
         add(row) { this.rows.push(row); }
         connect() {}
     }
-    const Pages = new Function('Adw', 'Gio', 'Gtk', `${plain(read('prefsPages.js'))}; return PreferencesPages;`)(
+    const Pages = new Function('Adw', 'Gio', 'Gtk', 'createTravelGroup', `${plain(read('prefsPages.js'))}; return PreferencesPages;`)(
         {SwitchRow: Row, ComboRow: Row, PreferencesGroup: Group, PreferencesPage: Group, Banner: Group}, Gio,
-        {StringList: {new: choices => choices}});
+        {StringList: {new: choices => choices}}, () => new Group({title: 'Time to leave'}));
     const pages = new Pages({});
     pages._createMenuGroup = () => new Group({}); pages._expander = () => new Group({});
     pages._createDictationGroup = () => new Group({});

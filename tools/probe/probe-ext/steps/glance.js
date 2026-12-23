@@ -45,7 +45,7 @@ function spec121BadgeText(badge) {
 }
 
 function spec121TextFits(label, surface, allowEllipsis = false) {
-    const text = label.clutter_text;
+    const text = label instanceof Clutter.Text ? label : label.clutter_text;
     if (!text.mapped || !text.has_allocation() || !surface.has_allocation())
         return false;
     const layout = text.get_layout();
@@ -57,6 +57,25 @@ function spec121TextFits(label, surface, allowEllipsis = false) {
         logical.y + logical.height <= text.allocation.get_height() * scale + 1 &&
         bounds.x >= outer.x - 1 && bounds.right <= outer.right + 1 &&
         bounds.y >= outer.y - 1 && bounds.bottom <= outer.bottom + 1;
+}
+
+function spec121TextKeeps(label, surface, required) {
+    if (!spec121TextFits(label, surface, true))
+        return false;
+    const offset = label.text.indexOf(required);
+    if (offset < 0)
+        return false;
+    const encoder = new TextEncoder();
+    const start = encoder.encode(label.text.slice(0, offset)).length;
+    const end = start + encoder.encode(required).length;
+    const iter = label.clutter_text.get_layout().get_iter();
+    do {
+        const run = iter.get_run_readonly();
+        if (run && (run.item.analysis.flags & Pango.ANALYSIS_FLAG_IS_ELLIPSIS) &&
+            run.item.offset < end && run.item.offset + run.item.length > start)
+            return false;
+    } while (iter.next_run());
+    return true;
 }
 
 function spec121Luminance({red, green, blue}) {
@@ -83,7 +102,16 @@ async function spec121Greeter(ext, check) {
     let events = [{id: 'spec121', date: new Date(now + 60_000),
         end: new Date(now + 600_000), summary: 'Greeter fixture'}];
     const restore = spec121Events(source, () => events);
+    const settings = ext.stateObj._settings;
+    const travel = settings.get_user_value('glance-travel');
+    const {TravelFetch} = await import(`file://${ext.path}/lib/travelFetch.js`);
+    const fetch = TravelFetch.prototype.get;
+    let requests = 0;
     try {
+        TravelFetch.prototype.get = () => {
+            requests++;
+            throw new Error('Travel requests are disabled on gdm');
+        };
         await paintFrame();
         const clock = ext.stateObj._features.get('clock-left')?._clockBox;
         const curtain = ext.stateObj._features.get('login-screen')?._curtain;
@@ -97,8 +125,21 @@ async function spec121Greeter(ext, check) {
         await paintFrame();
         check('spec121: flights show no badge on either login surface',
             !!clock && !spec121Badge(clock) && !spec121Badge(curtain?.dateRow));
+        settings.set_boolean('glance-travel', true);
+        events = [{id: 'spec121-leave', date: new Date(now + 120 * 60_000),
+            end: new Date(now + 150 * 60_000), summary: 'Dentist', location: '214 Oak St'}];
+        source.emit('changed');
+        await paintFrame();
+        check('spec121: enabling Time to leave starts no service or badge on gdm',
+            !requests && retainGlanceSource(settings) === null && !spec121Badge(clock) &&
+            !spec121Badge(curtain?.dateRow) && !curtain?.secondLine);
     } finally {
+        if (travel)
+            settings.set_value('glance-travel', travel);
+        else
+            settings.reset('glance-travel');
         restore();
+        TravelFetch.prototype.get = fetch;
     }
 }
 
@@ -378,7 +419,7 @@ async function spec121Surfaces(ext, {dateMenu, settings, client, meetingLinks, s
                 const oldWidths = [oldDate, oldWeather, remaining - oldWeather];
                 const widths = [date, weather, pill].map(actor => actor.allocation.get_width());
                 const weatherNeed = withWeather ? Math.ceil(natural(weather)) : oldWeather;
-                const eventNeed = Math.ceil(natural(pill) - natural(status.get_parent()) + natural(status));
+                const eventNeed = Math.ceil(natural(pill) - natural(compact._pillTitle.get_parent()) + natural(status));
                 const standard = textScale === 1 && !withJoin;
                 const fullGap = Math.min(gap, Math.max(0, width - fullDate - eventMin) / 4);
                 // Large Text can leave no room for the weather: then it is gone, never half of it, and the date may use its space.
@@ -521,7 +562,7 @@ async function spec121Glance(ext, check) {
         glanceSource._watchPasses = () => () => {};
         glanceSource._lookup = async id => {
             const link = await meetingLinks.get(id);
-            return link ? {link} : null;
+            return link ? {link, location: ''} : null;
         };
         await until('stock calendar watch ready', () => glanceSource._releaseEvents && calendarReady());
         const source = dateMenu._eventSource;
@@ -695,9 +736,9 @@ async function spec121Revisions(ext, check) {
     const late = event('revisions-late', 'Standup', 1230, 1260);
     const running = event('revisions-running', 'Running', -40, 8);
     const details = new Map([
-        [address.id, {place: '214 Oak St', address: true}],
-        [review.id, {place: 'Room 4B', link: 'https://meet.google.com/abc-defg-hij'}],
-        [flight.id, {boarding: {time: '17:35', gate: 'A4'}}],
+        [address.id, {place: '214 Oak St', location: '214 Oak St, Springfield', address: true}],
+        [review.id, {place: 'Room 4B', location: 'Room 4B', link: 'https://meet.google.com/abc-defg-hij'}],
+        [flight.id, {location: '', boarding: {time: '17:35', gate: 'A4'}}],
     ]);
     const notifications = new Gio.Settings({schema_id: 'org.gnome.desktop.notifications'});
     const saved = [[settings, 'glance-hide-details'], [settings, 'glance-dismissed'],
@@ -819,8 +860,8 @@ async function spec121Revisions(ext, check) {
         mapsApp = true;
         compact._pillControls.actionButton.emit('clicked', Clutter.BUTTON_PRIMARY);
         check('spec121: Map uses the browser fallback and the maps handler on press',
-            launched[0] === 'https://www.openstreetmap.org/search?query=214%20Oak%20St' &&
-            launched[1] === 'maps:q=214%20Oak%20St');
+            launched[0] === 'https://www.openstreetmap.org/search?query=214%20Oak%20St%2C%20Springfield' &&
+            launched[1] === 'maps:q=214%20Oak%20St%2C%20Springfield');
         menu.open({animate: false});
 
         await set(0, [review]);
@@ -880,7 +921,7 @@ async function spec121Revisions(ext, check) {
         menu.open({animate: false});
         const after = event('revisions-after', 'Next meeting', 16, 62);
         const first = event('revisions-first', 'Earlier meeting', -60, -20);
-        details.set(after.id, {link: 'https://meet.google.com/abc-defg-hij'});
+        details.set(after.id, {link: 'https://meet.google.com/abc-defg-hij', location: ''});
         await set(0, [first, running, after]);
         await until('the last ten minutes show the handoff on each unlocked surface', () =>
             text(badge) === `Next meeting · next at ${spec121Time(at(16))}` &&
@@ -925,7 +966,7 @@ async function spec121Revisions(ext, check) {
         await until('boarding uses the tertiary look and Pass on all three actionable surfaces', () =>
             text(badge) === 'Gate B12 · boards in 15 min' &&
             [badge, card, compact._glancePillRow, tall._glanceLeads[1].slot].every(actor =>
-                actor.has_style_class_name('chromeos-glance-boarding')) &&
+                actor.has_style_class_name('chromeos-glance-urgent')) &&
             [map, compact._pillControls.actionButton, tall._headlineControls.actionButton].every(button => button.label === 'Pass'));
         await until('the boarding card fits the countdown and detail and keeps the full accessible name', () =>
             calendar._glanceTitle.text === 'Boards in 15 min' && calendar._glanceStatus.text === 'Gate B12 · Seat 14C' &&
@@ -1038,12 +1079,12 @@ async function spec121Revisions(ext, check) {
         lockAt(323, [flight]);
         check('spec121: boarding reaches the lock screen with the gate and tertiary look',
             text(lock._glance.actor) === 'Gate A4 · boards in 12 min' &&
-            lock._glance.actor.has_style_class_name('chromeos-glance-boarding') && !source.current.action);
+            lock._glance.actor.has_style_class_name('chromeos-glance-urgent') && !source.current.action);
         settings.set_boolean('glance-hide-details', true);
         check('spec121: private boarding publishes only the departure time and calendar icon',
             text(lock._glance.actor) === `Event at ${spec121Time(flight.date)}` &&
             spec121Icon(lock._glance.actor.get_first_child(), 'x-office-calendar-symbolic') &&
-            !lock._glance.actor.has_style_class_name('chromeos-glance-boarding'));
+            !lock._glance.actor.has_style_class_name('chromeos-glance-urgent'));
     } finally {
         menu.close({animate: false});
         if (shield.locked)
@@ -1142,7 +1183,7 @@ async function spec121MoreSources(ext, check) {
     try {
         source._now = () => now;
         source._weather = null;
-        source._lookup = async () => ({address: true, place: '214 Oak St'});
+        source._lookup = async () => ({address: true, place: '214 Oak St', location: '214 Oak St'});
         settings.set_boolean('glance-hide-details', false);
         settings.set_strv('glance-dismissed', []);
         settings.set_int('focus-phase-duration', 0);
@@ -1274,4 +1315,301 @@ async function spec121MoreSources(ext, check) {
     }
 }
 
-export {spec121Glance, spec121Greeter, spec121MoreSources, spec121Revisions};
+async function spec121Leave(ext, check) {
+    const {stateObj: {_settings: settings}} = ext;
+    const {TravelFetch} = await import(`file://${ext.path}/lib/travelFetch.js`);
+    const {GlanceWidget} = await import(`file://${ext.path}/lib/widgets/dashboard.js`);
+    const calendar = await featureReady(ext, 'calendar');
+    const lockFeature = await featureReady(ext, 'lock-screen');
+    const clock = (await featureReady(ext, 'clock-left'))._clockBox;
+    const {source} = calendar._glance;
+    const {menu, _eventSource: eventSource} = Main.panel.statusArea.dateMenu;
+    const shield = Main.screenShield;
+    const iface = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
+    const notifications = new Gio.Settings({schema_id: 'org.gnome.desktop.notifications'});
+    const saved = [[settings, 'glance-hide-details'], [settings, 'glance-dismissed'], [settings, 'glance-travel'],
+        [settings, 'focus-phase-duration'], [notifications, 'show-in-lock-screen']]
+        .map(([object, key]) => [object, key, object.get_user_value(key)]);
+    const sample = new Date();
+    sample.setHours(12, 0, 0, 0);
+    const at = minutes => new Date(+sample + minutes * 60_000);
+    const event = {id: 'spec121-leave', date: at(120), end: at(150),
+        summary: 'Dentist appointment with a deliberately long title for the narrow pill'};
+    const place = '214 Oak Street, Springfield';
+    const details = {address: true, place, location: `${place}, Suite 5`};
+    const plan = {leaveBy: at(90), minutes: 20, mode: 'car'};
+    const undo = {};
+    let now = sample, events = [], restoreEvents, active = false, offer = true, travel = null;
+    let pending = null, presses = 0, undos = 0, realRequests = 0, realFixes = 0;
+    const fixtureStart = {lat: 37.779, lon: -122.418};
+    const stub = {
+        locate: () => fixtureStart,
+        setActive(value) { active = value; },
+        setEvents() {},
+        nextEdge: () => Infinity,
+        travel: () => travel ?? (active && offer ? {offer: true} : null),
+        busy: () => !!pending,
+        press: () => new Promise(resolve => {
+            presses++;
+            pending = resolve;
+            source._sync(now);
+        }),
+        undo(token) {
+            if (token !== undo)
+                return false;
+            undos++;
+            offer = true;
+            travel = null;
+            source._sync(now);
+            return true;
+        },
+    };
+    const previous = {_travel: source._travel, _lookup: source._lookup, _now: source._now, _weather: source._weather};
+    const restoreFetch = TravelFetch.prototype.get;
+    const restoreLocate = previous._travel._locate;
+    const finish = (reply, found = null) => {
+        const resolve = pending;
+        pending = null;
+        if (found && stub.locate()) {
+            travel = found;
+            offer = false;
+        } else if (reply.match || reply.kind === 'no-address') {
+            offer = false;
+        }
+        source._sync(now);
+        resolve?.(reply);
+    };
+    const theme = St.ThemeContext.get_for_stage(global.stage);
+    const scale = theme.scale_factor;
+    const textScale = iface.get_double('text-scaling-factor');
+    const textScaleValue = iface.get_user_value('text-scaling-factor');
+    const normalDpi = theme.get_resolution() / textScale;
+    const atTextScale = factor => Math.abs(theme.get_resolution() - normalDpi * factor) < 0.1;
+    let textScaleChanged = false;
+    const restoreTextScale = () => {
+        if (!textScaleChanged)
+            return;
+        if (textScaleValue)
+            iface.set_value('text-scaling-factor', textScaleValue);
+        else
+            iface.reset('text-scaling-factor');
+        textScaleChanged = false;
+    };
+    const board = new St.Widget({layout_manager: new Clutter.FixedLayout(), width: 752 * scale, height: 270 * scale});
+    board.add_accessible_state(Atk.StateType.HORIZONTAL);
+    const badge = spec121Badge(clock);
+    const card = calendar._glanceCard;
+    const lock = () => lockFeature._locks.get(shield._dialog)?._glance.actor;
+    const urgent = actor => actor.has_style_class_name('chromeos-glance-urgent');
+    const bars = parent => parent?.get_children().filter(actor => actor instanceof St.Widget && actor.has_style_class_name('andromeda-desktop-snackbar')) ?? [];
+    const bar = parent => bars(parent).at(-1);
+    const noBars = () => !bar(calendar._right) && !bar(Main.uiGroup);
+    const until = (message, predicate) => waitForCheck(`spec121 leave: ${message}`, predicate, check, () => ({scale, textScale}));
+    const showTime = spec121Time(event.date), leaveTime = spec121Time(plan.leaveBy);
+    const stages = [
+        [45, `Leave by ${leaveTime}`, `leave by ${leaveTime}`, 'leave-ahead', false],
+        [80, 'Leave in 10 min', 'leave in 10 min', 'leave', false],
+        [90, 'Leave now', 'leave now', 'leave', true],
+    ];
+    let compact, tall;
+    const set = minutes => {
+        now = at(minutes);
+        source._sync(now);
+    };
+    const press = async button => {
+        await until('the Travel time button is ready', () => button.mapped && button.reactive && button.label === 'Travel time');
+        const count = presses;
+        button.emit('clicked', Clutter.BUTTON_PRIMARY);
+        await until('press enters the stub', () => !!pending && presses === count + 1);
+    };
+    const expectBar = async (parent, text, withUndo) => {
+        await until(`reply shows ${text}`, () => bar(parent)?.get_first_child().text === text && !!bar(parent)._button === withUndo);
+        return bar(parent);
+    };
+    try {
+        TravelFetch.prototype.get = () => {
+            realRequests++;
+            throw new Error('Travel requests are disabled in this probe');
+        };
+        previous._travel._locate = async () => {
+            realFixes++;
+            return fixtureStart;
+        };
+        previous._travel.setActive(false);
+        Object.assign(source, {_travel: stub, _lookup: async () => details, _now: () => now, _weather: null});
+        settings.set_boolean('glance-hide-details', false);
+        settings.set_strv('glance-dismissed', []);
+        settings.set_int('focus-phase-duration', 0);
+        notifications.set_boolean('show-in-lock-screen', true);
+        settings.set_boolean('glance-travel', true);
+        await until('calendar watch is ready', () => !!source._releaseEvents);
+        restoreEvents = spec121Events(eventSource, () => events);
+        Main.uiGroup.add_child(board);
+        board.set_position(8 * scale, Math.max(72 * scale, global.stage.height - 285 * scale));
+        const weather = {available: false, hasLocation: false, connectObject() {}, disconnectObject() {}, update() {}};
+        [compact, tall] = [[4, 1, 0], [8, 2, 90]].map(([w, h, y]) => {
+            const widget = new GlanceWidget({settings, client: weather, now: () => now, noteItem: {w, h}, saveConfig() {}});
+            widget.set_position(0, y * scale);
+            widget.set_size((w * 96 - 16) * scale, (h * 96 - 16) * scale);
+            board.add_child(widget);
+            return widget;
+        });
+        const buttons = [calendar._glanceControls, compact._pillControls, tall._headlineControls].map(controls => controls.actionButton);
+        const [cardButton, pillButton, largeButton] = buttons;
+        menu.open({animate: false});
+        calendar._calendar.setDate(sample);
+        events = [event];
+        eventSource.emit('changed');
+        const offerFits = () => source.current.state?.kind === 'travel-offer' && !badge.visible && !source.current.lockLine.text &&
+            calendar._glanceTitle.text === event.summary && calendar._glanceStatus.text === `${showTime} · ${place}` &&
+            compact._pillTitle.text === event.summary && compact._pillStatus.text === `At ${showTime}` &&
+            tall._headlineDetail.text === `At ${showTime} · ${place}` &&
+            spec121TextKeeps(calendar._glanceStatus, card, showTime) && spec121TextKeeps(tall._headlineDetail, tall._headlineLayout, showTime) &&
+            spec121TextFits(compact._pillStatus, compact._glancePillRow) && compact._pillTitle.has_allocation() &&
+            compact._pillTitle.clutter_text.get_layout().is_ellipsized() &&
+            buttons.every(button => button.label === 'Travel time' && button.accessible_name === `Find the travel time to ${place}` &&
+                spec121TextFits(button.child, button));
+        await until('the offer fits on the calendar and both widgets, with no clock or curtain line', offerFits);
+        if (GLib.getenv('GSETTINGS_BACKEND') === 'keyfile') {
+            for (const factor of [1.25, 1.5]) {
+                textScaleChanged = true;
+                iface.set_double('text-scaling-factor', factor);
+                await until(`the offer keeps the 4×1 time and button whole at text scale ${factor}`,
+                    () => atTextScale(factor) && offerFits());
+            }
+            restoreTextScale();
+            await until('the offer fits again at the original text scale', () => atTextScale(textScale) && offerFits());
+        }
+        settings.set_boolean('glance-hide-details', true);
+        await until('privacy keeps the offer on the calendar and widgets only', offerFits);
+        settings.set_boolean('glance-hide-details', false);
+        const widths = buttons.map(button => button.allocation.get_width());
+        await press(cardButton);
+        await until('all offer buttons stay the same width while insensitive', () => menu.isOpen &&
+            buttons.every((button, i) => button.has_allocation() && !button.reactive && !button.can_focus &&
+                button.allocation.get_width() === widths[i]));
+        finish({kind: 'estimate', match: '214 Oak Street, Springfield', minutes: 20, mode: 'car', undo}, plan);
+        const estimate = await expectBar(calendar._right, '214 Oak Street, Springfield · about 20 min by car', true);
+        estimate?._button.emit('clicked', Clutter.BUTTON_PRIMARY);
+        await until('Undo forgets the place and brings back the offer everywhere', () => undos === 1 && offerFits());
+
+        await press(cardButton);
+        menu.close({animate: false});
+        finish({kind: 'saved', match: '214 Oak Street, Springfield', undo});
+        const savedBar = await expectBar(Main.uiGroup, '214 Oak Street, Springfield saved', true);
+        savedBar?._button.emit('clicked', Clutter.BUTTON_PRIMARY);
+        await until('the desktop Undo also brings back the offer', () => undos === 2 && source.current.state?.kind === 'travel-offer');
+        await press(pillButton);
+        finish({kind: 'no-start', match: place, undo});
+        const noStartBar = await expectBar(Main.uiGroup, `${place} saved. Set a starting address in Settings to see travel times`, true);
+        noStartBar?._button.emit('clicked', Clutter.BUTTON_PRIMARY);
+        await until('Undo forgets the match found without a start', () => undos === 3 && source.current.state?.kind === 'travel-offer');
+        await press(pillButton);
+        finish({kind: 'no-address'});
+        (await expectBar(Main.uiGroup, "Couldn't find this address", false))?.destroy();
+        set(65);
+        await until('an address miss brings back Map at the ordinary lead time', () => source.current.action?.label === 'Map');
+        offer = true;
+        set(0);
+        menu.open({animate: false});
+        for (const [kind, message] of [
+            ['no-route', "Couldn't find a route"], ['no-start', 'Set a starting address in Settings to see travel times'],
+            ['offline', "You're offline"], ['unavailable', "Travel times aren't available right now"],
+        ]) {
+            await press(largeButton);
+            finish({kind});
+            (await expectBar(calendar._right, message, false))?.destroy();
+        }
+
+        await press(cardButton);
+        settings.set_boolean('glance-travel', false);
+        finish({kind: 'unavailable'});
+        await paintFrame();
+        check('spec121 leave: switching off drops the offer and its late reply', !active && !source.current.action && noBars());
+        settings.set_boolean('glance-travel', true);
+
+        offer = false;
+        travel = plan;
+        tall._context.noteItem.w = 4;
+        tall.width = 368 * scale;
+        for (const [minute, headline, status, kind, tertiary] of stages) {
+            set(minute);
+            const short = 'Dentist appointment wit…';
+            const wrapped = headline.replace(leaveTime, leaveTime.replaceAll(' ', '\u00a0'));
+            const duration = `${short} · about 20 min by car`;
+            const visual = () => source.current.state?.kind === kind && calendar._glanceTitle.text === wrapped &&
+                calendar._glanceStatus.text === duration && compact._pillStatus.text === headline && tall._headline.text === wrapped &&
+                tall._travelDetail.text === duration && [card, compact._glancePillRow, tall._glanceLeads[1].slot, badge]
+                    .every(actor => urgent(actor) === tertiary) &&
+                [badge.get_first_child(), calendar._glanceFlight, ...[compact, tall].map((widget, i) => widget._glanceLeads[i].flight)]
+                    .every(icon => spec121Icon(icon, 'mark-location-symbolic')) &&
+                [[calendar._glanceTitle, card], [calendar._glanceStatus, card], [compact._pillStatus, compact._glancePillRow],
+                    [tall._headline, tall._headlineLayout], [badge.get_last_child(), badge]]
+                    .every(([label, actor]) => spec121TextFits(label, actor)) &&
+                spec121TextKeeps(tall._travelDetail, tall._headlineLayout, 'about 20 min by car');
+            await until(`${headline} keeps the visible time and minutes whole`, () => visual() && spec121BadgeText(badge) === `${event.summary} · ${status}`);
+            settings.set_boolean('glance-hide-details', true);
+            await until(`${headline} hides the title in the clock only`, () => visual() && spec121BadgeText(badge) === status);
+            settings.set_boolean('glance-hide-details', false);
+        }
+        settings.set_boolean('glance-travel', false);
+        await until('switching off restores the ordinary calendar presentation', () => source.current.state?.kind === 'event-soon' &&
+            buttons.every(button => button.label === 'Map') && !urgent(badge));
+        settings.set_boolean('glance-travel', true);
+
+        travel = null;
+        offer = true;
+        set(0);
+        await press(pillButton);
+        compact.destroy();
+        finish({kind: 'unavailable'});
+        await paintFrame();
+        check('spec121 leave: destroying a widget drops its late reply', noBars());
+
+        await press(cardButton);
+        menu.close({animate: false});
+        shield.lock(false);
+        await until('lock curtain is ready and the service is paused', () => !!lock() && !active);
+        finish({kind: 'saved', match: place, undo});
+        await paintFrame();
+        check('spec121 leave: the offer, buttons and late reply are absent while locked',
+            !lock()?.visible && !badge.visible && !source.current.action && noBars());
+        offer = false;
+        travel = plan;
+        for (const [minute, headline, status, , tertiary] of stages) {
+            set(minute);
+            const visual = () => lock()?.visible && urgent(lock()) === tertiary && !source.current.action &&
+                spec121Icon(lock().get_first_child(), 'mark-location-symbolic') && spec121TextFits(lock().get_last_child(), lock());
+            await until(`${headline} fits on the lock curtain`, () => visual() && spec121BadgeText(lock()) === `${event.summary} ${status}`);
+            notifications.set_boolean('show-in-lock-screen', false);
+            await until(`${headline} stays whole with private lock details`, () => visual() && spec121BadgeText(lock()) === headline &&
+                badge.visible && spec121BadgeText(badge) === status);
+            notifications.set_boolean('show-in-lock-screen', true);
+        }
+        check('spec121 leave: no real route or location lookup ran', !realRequests && !realFixes);
+    } finally {
+        try {
+            pending?.({kind: 'cancelled'});
+            restoreTextScale();
+            menu.close({animate: false});
+            if (shield.locked)
+                shield.deactivate(false);
+            board.destroy();
+            restoreEvents?.();
+            for (const [object, key, value] of saved) {
+                if (value)
+                    object.set_value(key, value);
+                else
+                    object.reset(key);
+            }
+            await until('user session restored', () => !shield.locked && Main.sessionMode.currentMode === 'user');
+        } finally {
+            Object.assign(source, previous);
+            previous._travel._locate = restoreLocate;
+            TravelFetch.prototype.get = restoreFetch;
+            source._sync(source._now());
+        }
+    }
+}
+
+export {spec121Glance, spec121Greeter, spec121Leave, spec121MoreSources, spec121Revisions};
