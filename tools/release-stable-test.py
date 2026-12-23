@@ -1,6 +1,8 @@
 """Exercise stable releases against local, temporary bare repositories."""
+import json
 import os
 from pathlib import Path
+import runpy
 import shutil
 import subprocess
 import tempfile
@@ -11,6 +13,18 @@ TOOLS = Path(__file__).resolve().parent
 SCRIPT = TOOLS / "release-stable.sh"
 MESSAGE = "1.0 Beta 7.2: Extend the fixture"
 IDENTITY = "Kent Duke <10662332+kentallenduke@users.noreply.github.com>"
+PARSE_RELEASES = runpy.run_path(str(TOOLS.parent / "helper/andromeda-update"))["parse_releases"]
+CATALOG = "lib/whatsNew.js"
+PUBLIC_NAME = "Public Beta 1"
+DEV_NAME = "nightly-12232026"
+
+
+def entry(name, day, *titles):
+    return {"version": name, "date": f"December {day}, 2026", "items": [{"title": title} for title in titles]}
+
+
+def catalog(entries):
+    return f"export const RELEASES = {json.dumps(entries, indent=4)};\n"
 
 
 class ReleaseStableTest(unittest.TestCase):
@@ -181,98 +195,135 @@ class ReleaseStableTest(unittest.TestCase):
         self.assertEqual(self.git("rev-parse", "HEAD"), master)
         self.assertEqual(self.git("status", "--porcelain"), "")
 
-    def test_version_name_renames_only_the_public_tree(self):
-        (self.checkout / "metadata.json").write_text(
-            '{\n  "version": 63,\n  "version-name": "nightly-12212026",\n  "uuid": "andromeda@kent"\n}\n')
-        (self.checkout / "lib").mkdir()
-        (self.checkout / "lib" / "whatsNew.js").write_text(
-            "export const RELEASES = [\n" + "".join(f"    {{\n        version: '{name}',\n    }},\n" for name in
-            ('nightly-12212026', 'nightly-12202026', 'nightly-12192026', 'nightly-12182026', 'nightly-12172026')) +
-            "];\n")
+    def _write_catalog(self, entries):
+        path = self.checkout / CATALOG
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(entries if isinstance(entries, str) else catalog(entries), encoding="utf-8")
+
+    def _write_metadata(self, name, version):
+        (self.checkout / "metadata.json").write_text(json.dumps({"version": version, "version-name": name}) + "\n")
+
+    def _push_dev(self):
         self.git("add", ".")
-        self.git("commit", "-qm", "Version 63")
+        self.git("commit", "-qm", "Dev build")
         self.git("--git-dir", self.private, "fetch", "-q", self.checkout, "+HEAD:refs/heads/master")
+
+    def _publish_public_beta(self, *, public=None, dev=None, version=63):
+        if public is None:
+            public = [entry(PUBLIC_NAME, 22, "Public item"), entry("nightly-12212026", 21, "Public history")]
+        if dev is None:
+            dev = [entry(DEV_NAME, 23, "Dev item"), entry("nightly-12222026", 22, "Dev from yesterday")]
+        self._write_metadata(PUBLIC_NAME, 63)
+        self._write_catalog(public)
+        self.git("add", ".")
+        self.git("commit", "-qm", "Public Beta 1 tree")
+        parent = self.git("commit-tree", "HEAD^{tree}", "-p", self.old, "-m", "Public Beta 1")
+        self.git("--git-dir", self.public, "fetch", "-q", self.checkout, f"+{parent}:refs/heads/stable")
+        self._write_metadata(DEV_NAME, version)
+        self._write_catalog(dev)
+        self._push_dev()
+        return public
+
+    def _published_catalog(self):
+        return PARSE_RELEASES(self.git("show", f"{self.tip()}:{CATALOG}", cwd=self.public))
+
+    def test_non_quiet_adds_dev_items_to_the_public_tree(self):
+        public = self._publish_public_beta(version=64, dev=[
+            entry(DEV_NAME, 23, "New A"),
+            entry("nightly-12232026-1", 23, "New B"),
+            entry("nightly-12222026", 22, "On the cutoff"),
+            entry("nightly-12212026", 21, "Dev only"),
+        ])
         master_tree = self.git("rev-parse", "HEAD^{tree}")
-        result = self.release("--yes", "--version-name", "Public Beta 1")
+        dev_catalog = self.git("show", f"HEAD:{CATALOG}")
+        result = self.release("--yes", "--version-name", PUBLIC_NAME)
         new = self.tip()
-        self.assertIn("Public version-name: Public Beta 1 (Dev: nightly-12212026)", result.stdout)
+        self.assertIn(f"Public version-name: {PUBLIC_NAME} (Dev: {DEV_NAME})", result.stdout)
         self.assertIn('"version-name": "Public Beta 1"', self.git("show", f"{new}:metadata.json", cwd=self.public))
-        whats_new = self.git("show", f"{new}:lib/whatsNew.js", cwd=self.public)
-        self.assertIn("version: 'Public Beta 1'", whats_new)
-        self.assertIn("version: 'nightly-12202026'", whats_new)
-        self.assertIn("version: 'nightly-12192026'", whats_new)
-        self.assertNotIn("nightly-12182026", whats_new)
-        self.assertEqual(whats_new.count("version: "), 3)
-        self.assertIn("nightly-12172026", self.git("show", "HEAD:lib/whatsNew.js"))
+        self.assertEqual(self._published_catalog(), [
+            entry(PUBLIC_NAME, 23, "New A", "New B"), entry(PUBLIC_NAME, 22, "On the cutoff", "Public item"), public[1],
+        ])
         self.assertEqual(self.git("show", f"{new}:tracked.txt", cwd=self.public), "Next version")
+        self.assertEqual(self.git("show", f"HEAD:{CATALOG}"), dev_catalog)
         self.assertEqual(self.git("rev-parse", "HEAD^{tree}"), master_tree)
         self.assertEqual(self.git("status", "--porcelain"), "")
 
-    def _publish_public_beta(self, *, with_items=False):
-        def entry(name, title=None):
-            items = ""
-            if with_items and title is not None:
-                items = f"        items: [\n            {{\n                title: '{title}',\n            }},\n        ],\n"
-            return f"    {{\n        version: '{name}',\n{items}    }},\n"
+    def test_without_a_public_catalog_quiet_refuses_and_non_quiet_starts_one(self):
+        self._write_metadata(DEV_NAME, 64)
+        self._write_catalog([entry(DEV_NAME, day, f"Day {day}") for day in range(23, 15, -1)])
+        self._push_dev()
+        result = self.release("--yes", "--quiet", "--version-name", PUBLIC_NAME, check=False)
+        self.assertIn(f"Public stable has no {CATALOG} to keep.", result.stderr)
+        self.assertEqual(self.tip(), self.old)
+        self.release("--yes", "--version-name", PUBLIC_NAME)
+        self.assertEqual(self._published_catalog(), [entry(PUBLIC_NAME, day, f"Day {day}") for day in range(23, 16, -1)])
 
-        (self.checkout / "metadata.json").write_text('{\n  "version": 63,\n  "version-name": "Public Beta 1"\n}\n')
-        (self.checkout / "lib").mkdir()
-        header = "export const RELEASES = [\n"
-        entries = entry('Public Beta 1', 'Public item') + entry('nightly-12202026-4') + entry('nightly-12202026-3')
-        (self.checkout / "lib" / "whatsNew.js").write_text(header + entries + entry('nightly-12202026-2') + "];\n")
-        self.git("add", ".")
-        self.git("commit", "-qm", "Public Beta 1 tree")
-        beta = self.git("commit-tree", "HEAD^{tree}", "-p", self.old, "-m", "Public Beta 1")
-        self.git("--git-dir", self.public, "fetch", "-q", self.checkout, f"+{beta}:refs/heads/stable")
-        (self.checkout / "metadata.json").write_text('{\n  "version": 64,\n  "version-name": "nightly-12222026"\n}\n')
-        (self.checkout / "lib" / "whatsNew.js").write_text(
-            header + entry('nightly-12222026', 'Dev item') + entry('nightly-12212026', 'Dev history') + "];\n")
-        self.git("commit", "-qam", "Version 64")
-        self.git("--git-dir", self.private, "fetch", "-q", self.checkout, "+HEAD:refs/heads/master")
-        return header + entries + "];\n"
+    def test_dev_only_items_are_reported_and_excluded(self):
+        dev = entry(DEV_NAME, 23, "New public item")
+        dev["items"].append({"title": "Held back", "channel": "dev"})
+        public = self._publish_public_beta(dev=[dev], version=64)
+        before = self.tip()
+        flags = ("--yes", "--version-name", PUBLIC_NAME)
+        message = "Dev only, not in public What's New: Held back"
+
+        dry_run = self.release(*flags, "--dry-run")
+        self.assertEqual((dry_run.stdout + dry_run.stderr).splitlines().count(message), 1)
+        self.assertEqual(self.tip(), before)
+
+        result = self.release(*flags)
+        self.assertEqual((result.stdout + result.stderr).splitlines().count(message), 1)
+        self.assertEqual(self._published_catalog(), [entry(PUBLIC_NAME, 23, "New public item"), *public])
 
     def test_quiet_keeps_the_public_name_and_whats_new(self):
-        published = self._publish_public_beta()
-        self.release("--yes", "--quiet", "--version-name", "Public Beta 1")
-        new = self.tip()
-        self.assertIn('"version-name": "Public Beta 1"', self.git("show", f"{new}:metadata.json", cwd=self.public))
-        self.assertEqual(self.git("show", f"{new}:lib/whatsNew.js", cwd=self.public), published.rstrip("\n"))
-        self.assertNotIn('nightly-12202026-2', published)
-        self.assertIn("nightly-12222026", self.git("show", "HEAD:lib/whatsNew.js"))
+        public = self._publish_public_beta()
+        self.release("--yes", "--quiet", "--version-name", PUBLIC_NAME)
+        self.assertIn('"version-name": "Public Beta 1"', self.git("show", f"{self.tip()}:metadata.json", cwd=self.public))
+        self.assertEqual(self._published_catalog(), public)
+        self.assertIn(DEV_NAME, self.git("show", f"HEAD:{CATALOG}"))
 
-    def test_quiet_add_items_puts_dev_items_first_in_the_public_entry(self):
-        self._publish_public_beta()
-        item = lambda title: f"            {{\n                title: '{title}',\n            }},\n"
-        entry = lambda name, *titles: (f"    {{\n        version: '{name}',\n        items: [\n" + "".join(map(item, titles)) +
-                                       "        ],\n    },\n")
-        public = "export const RELEASES = [\n" + entry('Public Beta 1', 'Old one') + entry('nightly-12202026-4', 'Older') + "];\n"
-        (self.checkout / "lib" / "whatsNew.js").write_text(public)
-        (self.checkout / "metadata.json").write_text('{\n  "version": 63,\n  "version-name": "Public Beta 1"\n}\n')
-        self.git("commit", "-qam", "Public items")
-        beta = self.git("commit-tree", "HEAD^{tree}", "-p", self.tip(), "-m", "Public Beta 1 items")
-        self.git("--git-dir", self.public, "fetch", "-q", self.checkout, f"+{beta}:refs/heads/stable")
-        (self.checkout / "lib" / "whatsNew.js").write_text(
-            "export const RELEASES = [\n" + entry('nightly-12222026', 'New A', 'New B') + entry('nightly-12212026', 'Dev only') + "];\n")
-        (self.checkout / "metadata.json").write_text('{\n  "version": 64,\n  "version-name": "nightly-12222026"\n}\n')
-        self.git("commit", "-qam", "Version 64 items")
-        self.git("--git-dir", self.private, "fetch", "-q", self.checkout, "+HEAD:refs/heads/master")
-        self.release("--yes", "--quiet", "--add-items", "--version-name", "Public Beta 1")
-        whats_new = self.git("show", f"{self.tip()}:lib/whatsNew.js", cwd=self.public)
-        self.assertLess(whats_new.index("New A"), whats_new.index("New B"))
-        self.assertLess(whats_new.index("New B"), whats_new.index("Old one"))
-        self.assertLess(whats_new.index("Old one"), whats_new.index("nightly-12202026-4"))
-        self.assertNotIn("Dev only", whats_new)
-        self.assertNotIn("nightly-12222026", whats_new)
-        self.assertEqual(whats_new.count("version: "), 2)
+    def test_quiet_add_items_creates_a_day_from_only_the_newest_dev_entry(self):
+        public = self._publish_public_beta(dev=[
+            entry(DEV_NAME, 23, "New A", "New B", "Public history"),
+            entry("nightly-12232026-1", 23, "Dev only"),
+        ])
+        flags = ("--yes", "--quiet", "--add-items", "--version-name", PUBLIC_NAME)
+        self.release(*flags)
+        self.assertEqual(self._published_catalog(), [entry(PUBLIC_NAME, 23, "New A", "New B"), *public])
         before = self.tip()
-        result = self.release("--yes", "--quiet", "--add-items", "--version-name", "Public Beta 1", check=False)
-        self.assertIn("already has this tree", result.stdout + result.stderr)
+        result = self.release(*flags, check=False)
+        self.assertIn("already has this tree", result.stderr)
         self.assertEqual(self.tip(), before)
+
+    def test_quiet_add_items_reads_large_dev_catalogs_from_files(self):
+        title = "a" * (140 * 1024)
+        self._publish_public_beta(dev=[entry(DEV_NAME, 23, title)])
+        self.release("--yes", "--quiet", "--add-items", "--version-name", PUBLIC_NAME)
+        self.assertEqual(self._published_catalog()[0], entry(PUBLIC_NAME, 23, title))
 
     def test_add_items_needs_quiet(self):
         self._publish_public_beta()
-        result = self.release("--yes", "--add-items", "--version-name", "Public Beta 1", check=False)
+        result = self.release("--yes", "--add-items", "--version-name", PUBLIC_NAME, check=False)
         self.assertIn("--add-items only goes with --quiet", result.stderr)
+
+    def test_add_items_needs_both_newest_item_lists(self):
+        dev = {"version": DEV_NAME, "date": "December 23, 2026"}
+        self._publish_public_beta(dev=[dev])
+        before = self.tip()
+        result = self.release("--yes", "--quiet", "--add-items", "--version-name", PUBLIC_NAME, check=False)
+        self.assertIn(f"--add-items needs items in the newest entry of both catalogs in {CATALOG}", result.stderr)
+        self.assertEqual(self.tip(), before)
+
+    def test_quiet_release_can_keep_the_public_catalog_when_dev_has_none(self):
+        public = self._publish_public_beta()
+        (self.checkout / CATALOG).unlink()
+        self._push_dev()
+        before = self.tip()
+        flags = ("--yes", "--quiet", "--version-name", PUBLIC_NAME)
+        result = self.release(*flags, "--add-items", check=False)
+        self.assertIn(f"--add-items needs Dev's {CATALOG}.", result.stderr)
+        self.assertEqual(self.tip(), before)
+        self.release(*flags)
+        self.assertEqual(self._published_catalog(), public)
 
     def test_quiet_refuses_a_new_public_name(self):
         self._publish_public_beta()
@@ -284,35 +335,61 @@ class ReleaseStableTest(unittest.TestCase):
         self.assertIn("needs the current --version-name", result.stderr)
 
     def test_quiet_rename_updates_the_public_name_and_catalog(self):
-        published = self._publish_public_beta(with_items=True)
+        self._publish_public_beta(public=[entry(PUBLIC_NAME, 22, "One"), entry(PUBLIC_NAME, 21, "Two")])
         master = self.git("rev-parse", "HEAD")
-        self.release("--yes", "--quiet", "--rename-from", "Public Beta 1", "--version-name", "Public Beta")
-        new = self.tip()
-        self.assertIn('"version-name": "Public Beta"', self.git("show", f"{new}:metadata.json", cwd=self.public))
-        self.assertEqual(self.git("show", f"{new}:lib/whatsNew.js", cwd=self.public),
-                         published.replace("version: 'Public Beta 1'", "version: 'Public Beta'").rstrip("\n"))
+        self.release("--yes", "--quiet", "--rename-from", PUBLIC_NAME, "--version-name", "Public Beta")
+        self.assertIn('"version-name": "Public Beta"', self.git("show", f"{self.tip()}:metadata.json", cwd=self.public))
+        self.assertEqual(self._published_catalog(), [entry("Public Beta", 22, "One"), entry("Public Beta", 21, "Two")])
         self.assertEqual(self.git("rev-parse", "HEAD"), master)
 
-    def test_quiet_rename_adds_dev_items_to_the_renamed_entry(self):
-        self._publish_public_beta(with_items=True)
+    def test_quiet_rename_and_add_items(self):
+        public = self._publish_public_beta()
         flags = ("--yes", "--quiet", "--add-items", "--version-name", "Public Beta")
-        rename = ("--rename-from", "Public Beta 1")
+        rename = ("--rename-from", PUBLIC_NAME)
         self.release(*flags, *rename)
         new = self.tip()
         self.assertIn('"version-name": "Public Beta"', self.git("show", f"{new}:metadata.json", cwd=self.public))
-        whats_new = self.git("show", f"{new}:lib/whatsNew.js", cwd=self.public)
-        self.assertLess(whats_new.index("version: 'Public Beta'"), whats_new.index("Dev item"))
-        self.assertLess(whats_new.index("Dev item"), whats_new.index("Public item"))
-        self.assertLess(whats_new.index("Public item"), whats_new.index("nightly-12202026-4"))
-        self.assertNotIn("Public Beta 1", whats_new)
-        self.assertNotIn("Dev history", whats_new)
-        self.assertEqual(whats_new.count("Dev item"), 1)
-        self.assertEqual(whats_new.count("version: "), 3)
+        self.assertEqual(self._published_catalog(), [
+            entry("Public Beta", 23, "Dev item"), entry("Public Beta", 22, "Public item"), public[1],
+        ])
         result = self.release(*flags, *rename, check=False)
         self.assertIn('current version-name is "Public Beta"', result.stderr)
         result = self.release(*flags, check=False)
         self.assertIn("already has this tree", result.stderr)
         self.assertEqual(self.tip(), new)
+
+    def test_quiet_catalog_override_uses_the_callers_relative_path(self):
+        self._publish_public_beta()
+        corrected = [entry(PUBLIC_NAME, 22, "Corrected"), entry("nightly-12222026", 22, "Same day")]
+        path = self.root / "corrected catalog.js"
+        path.write_text(catalog(corrected), encoding="utf-8")
+        self.release("--yes", "--quiet", "--catalog", f"../../{path.name}", "--version-name", PUBLIC_NAME)
+        self.assertEqual(self._published_catalog(), [entry(PUBLIC_NAME, 22, "Corrected", "Same day")])
+        self.assertEqual(path.read_text(encoding="utf-8"), catalog(corrected))
+        self.assertEqual(self.git("status", "--porcelain"), "")
+
+    def test_refuses_a_public_check_hit_in_the_catalog_override(self):
+        self._publish_public_beta()
+        before = self.tip()
+        marker = "~" + "/ct/fixture"
+        path = self.root / "blocked catalog.js"
+        path.write_text(catalog([entry(PUBLIC_NAME, 23, marker)]), encoding="utf-8")
+        flags = ("--yes", "--quiet", "--catalog", str(path), "--version-name", PUBLIC_NAME)
+        for extra in (("--dry-run",), ()):
+            with self.subTest(extra=extra):
+                result = self.release(*flags, *extra, check=False)
+                self.assertIn("The release commit failed the public-content check.", result.stderr)
+                self.assertIn(marker, result.stdout)
+                self.assertEqual(self.tip(), before)
+
+    def test_catalog_override_requires_quiet_and_refuses_add_items(self):
+        before = self.tip()
+        flags = ("--yes", "--catalog", "corrected.js", "--version-name", PUBLIC_NAME)
+        result = self.release(*flags, check=False)
+        self.assertIn("--catalog only goes with --quiet", result.stderr)
+        result = self.release(*flags, "--quiet", "--add-items", check=False)
+        self.assertIn("--catalog cannot go with --add-items", result.stderr)
+        self.assertEqual(self.tip(), before)
 
     def test_quiet_rename_refuses_a_wrong_public_name_before_reading_the_catalog(self):
         self._publish_public_beta()
@@ -335,17 +412,20 @@ class ReleaseStableTest(unittest.TestCase):
         self.assertIn("--rename-from uses only letters", result.stderr)
         self.assertEqual(self.tip(), self.old)
 
-    def test_refuses_a_catalog_the_worker_reads_differently(self):
-        (self.checkout / "metadata.json").write_text('{\n  "version": 63,\n  "version-name": "nightly-12212026"\n}\n')
-        (self.checkout / "lib").mkdir()
-        entries = "".join(f"    {{\n        version: '{name}',\n    }}, // note\n" for name in
-            ('nightly-12212026', 'nightly-12202026', 'nightly-12192026', 'nightly-12182026'))
-        (self.checkout / "lib" / "whatsNew.js").write_text(f"export const RELEASES = [\n{entries}    {{\n        version: 'x',\n    }},\n];\n")
-        self.git("add", ".")
-        self.git("commit", "-qm", "Version 63")
-        self.git("--git-dir", self.private, "fetch", "-q", self.checkout, "+HEAD:refs/heads/master")
-        result = self.release("--yes", "--version-name", "Public Beta 1", check=False)
-        self.assertIn("reads lib/whatsNew.js differently", result.stderr)
+    def test_catalog_with_trailing_comments_matches_the_worker(self):
+        self._write_metadata(DEV_NAME, 64)
+        dev = [entry(DEV_NAME, 23, "Today"), entry("nightly-12222026", 22, "Yesterday")]
+        self._write_catalog(catalog(dev).replace("    },\n", "    }, // note\n"))
+        self._push_dev()
+        self.release("--yes", "--version-name", PUBLIC_NAME)
+        self.assertEqual(self._published_catalog(), [entry(PUBLIC_NAME, 23, "Today"), entry(PUBLIC_NAME, 22, "Yesterday")])
+
+    def test_refuses_a_catalog_the_worker_cannot_parse(self):
+        self._write_metadata(DEV_NAME, 64)
+        self._write_catalog("export const RELEASES = getReleases();\n")
+        self._push_dev()
+        result = self.release("--yes", "--version-name", PUBLIC_NAME, check=False)
+        self.assertIn(f"Could not read the release catalog in {CATALOG}", result.stderr)
         self.assertEqual(self.tip(), self.old)
 
     def test_refuses_a_nightly_public_build(self):

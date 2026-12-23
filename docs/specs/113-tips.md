@@ -370,3 +370,6 @@ User: "For What's new, only track the previous 3 updates."
 - A tip's `newIn` must name a listed release, so it is removed at the latest when that release drops off. The two
   `'1.0 Beta 6'` values (keyboard-quarters, dictation) go now; the New badge itself stays for future tips.
 - Accepted: someone more than 3 updates behind sees only the newest 4 in the update card's What's New.
+
+## Rev (2026-12-23): public What's New goes by day
+In public builds the older rows on the What's new page are titled with their date and hide the build name. See spec 122 Rev 12.

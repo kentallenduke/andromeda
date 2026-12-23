@@ -75,15 +75,24 @@ assert(!isTipVisible(webSuggestions, settings), 'Web suggestions are hidden when
 enabledKeys.add('drawer-web-suggestions');
 assert(isTipVisible(webSuggestions, settings), 'Web suggestions are visible when enabled');
 
-assert(RELEASES.length <= 10, 'Drop the oldest entry from the catalog when adding an eleventh release (spec 122 Rev 8)');
-const versions = RELEASES.map(release => release.version);
-const compare = (a, b) => a.localeCompare(b, 'en', {numeric: true});
-assert(versions.every((version, index) => index === 0 || compare(versions[index - 1], version) > 0),
-    'Releases must be unique and newest first');
+const limit = RELEASES[0].version.startsWith('nightly-') ? 10 : 7;
+assert(RELEASES.length <= limit, `Keep at most ${limit} releases in the catalog (spec 122 Rev 12)`);
+let previous;
 for (const release of RELEASES) {
+    assert(nonEmpty(release.version), 'Each release needs a version');
+    const date = release.date === undefined ? -Infinity : Date.parse(release.date);
+    assert(release.date === undefined || Number.isFinite(date), `Invalid release date: ${release.date}`);
+    assert(!previous || previous.date > date || (previous.date === date &&
+        previous.version.localeCompare(release.version, 'en', {numeric: true}) > 0),
+    'Release names and dates must be unique as a pair and ordered newest first by date, then by name');
+    previous = {date, version: release.version};
     assert(release.items.length, `Release has no items: ${release.version}`);
     for (const item of release.items) {
         assert(nonEmpty(item.title) && typeof item.subtitle === 'string', `Invalid item in ${release.version}`);
+        if ('kind' in item)
+            assert(item.kind === 'fix', `Unknown item kind in ${release.version}: ${item.kind}`);
+        if ('channel' in item)
+            assert(item.channel === 'dev', `Unknown item channel in ${release.version}: ${item.channel}`);
         if ('tip' in item)
             assert(ids.includes(item.tip), `Release links to an unknown tip: ${item.tip}`);
         if ('prefs' in item)
@@ -91,7 +100,7 @@ for (const release of RELEASES) {
         checkIcon(item.icon);
     }
 }
-assert(TIPS.every(tip => !tip.newIn || versions.includes(tip.newIn)), 'Each New badge names a known release');
+assert(TIPS.every(tip => !tip.newIn || RELEASES.some(({version}) => version === tip.newIn)), 'Each New badge names a known release');
 // Catalog text is plain: "Lock & Login" must not be parsed as Pango markup (the row would show no subtitle).
 const windowSource = new TextDecoder().decode(root.resolve_relative_path('tips/window.js').load_contents(null)[1]);
 assert(!/new Adw\.(?:ActionRow|ExpanderRow)\(/.test(windowSource) && windowSource.split('textRow(Adw.').length > 5,

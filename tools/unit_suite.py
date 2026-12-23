@@ -26,7 +26,7 @@ PYTHON_TESTS = (
     'check-browser-packages.py', 'browser-packages-test.py', 'fake-android-test.py', 'vision-device-test.py', 'vision-test.py',
     'motion/analyze-test.py', 'probe/runner-test.py', 'probe-sweep-test.py', 'stash-sandbox-host-test.py',
     'update-worker-test.py', 'admin-install-update-test.py', 'publish-dev-test.py',
-    'release-stable-test.py', 'promote-test.py', 'stock-check-test.py',
+    'release-stable-test.py', 'public-whats-new-test.py', 'promote-test.py', 'stock-check-test.py',
     'agents-report-test.py', 'agents-mcp-test.py', 'rambler-cleanup-test.py', 'rambler-helper-test.py', 'voice-helper-test.py',
     'model-server-helper-test.py', 'install-test.py', 'vm-kit-test.py', 'nautilus-menu-test.py',
 )

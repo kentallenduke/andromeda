@@ -19,6 +19,18 @@ export function releaseShortName(version) {
     return version.replace(/^\d+(?:\.\d+)*\s+/, '');
 }
 
+export function releaseHistoryText(releases, isUpdate, newestVersion = NEWEST_RELEASE.version) {
+    const nightly = newestVersion.startsWith('nightly-');
+    return {
+        title: isUpdate ? 'Also in this update' : nightly ? 'Earlier versions' : 'Earlier updates',
+        rows: releases.map(({version, date, items}) => ({
+            title: nightly ? version : date || version,
+            subtitle: nightly ? date : '',
+            items,
+        })),
+    };
+}
+
 // Nightly names carry the date as MMDDYYYY, so compare them year first. A second one that day ends in -1.
 function compareVersions(a, b) {
     const [left, right] = [a, b].map(version => version.replace(/^nightly-(\d{4})(\d{4})(?=-\d+$|$)/, 'nightly-$2$1'));
@@ -34,12 +46,12 @@ function hasStringFields(value, required, optional) {
         optional.every(key => !Object.hasOwn(value, key) || typeof value[key] === 'string');
 }
 
-export function updateReleases(json, installedVersion = NEWEST_RELEASE.version) {
+export function updateReleases(json, installedVersion = NEWEST_RELEASE.version, installedReleases = RELEASES) {
     if (json?.schema !== 1 || typeof json.target !== 'string' || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(json.target) ||
         !Array.isArray(json.releases))
         return null;
 
-    const installedItems = RELEASES.find(({version}) => version === installedVersion)?.items ?? [];
+    const installedItems = installedReleases.filter(({version}) => version === installedVersion).flatMap(({items}) => items);
     const releases = [];
     for (const release of json.releases.slice(0, 20)) {
         if (!hasStringFields(release, 'version', ['date']) || !Array.isArray(release.items) || !release.items.length)

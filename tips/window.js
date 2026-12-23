@@ -9,7 +9,7 @@ import {TIPS} from '../lib/tipsCatalog.js';
 import {RELEASES} from '../lib/whatsNew.js';
 import {createArt} from './art.js';
 import {FEATURE_KEYS, isNewTip, matchesSearch, NEWEST_RELEASE, pagerNeighbors,
-    releaseShortName, shortcutSubtitle, shouldMarkReleaseSeen, STARTER_TIPS, tipDetail, visibleTips} from './model.js';
+    releaseHistoryText, releaseShortName, shortcutSubtitle, shouldMarkReleaseSeen, STARTER_TIPS, tipDetail, visibleTips} from './model.js';
 import {createShortcutReader} from './session.js';
 
 export function installTipsStyle(display) {
@@ -358,10 +358,11 @@ function whatsNewPage({art, icon, showTip, settings, openPrefs}) {
         }
         groups.append(newest);
         if (older.length) {
-            const earlier = new Adw.PreferencesGroup({title: releases ? 'Also in this update' : 'Earlier versions'});
-            for (const release of older) {
-                const row = textRow(Adw.ExpanderRow, {title: release.version, subtitle: release.date});
-                for (const item of release.items)
+            const {title, rows} = releaseHistoryText(older, !!releases);
+            const earlier = new Adw.PreferencesGroup({title});
+            for (const {title, subtitle, items} of rows) {
+                const row = textRow(Adw.ExpanderRow, {title, subtitle});
+                for (const item of items)
                     row.add_row(textRow(Adw.ActionRow, {title: item.title, subtitle: item.subtitle}));
                 earlier.add(row);
             }

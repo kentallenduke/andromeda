@@ -298,3 +298,53 @@ User, 2026-12-23: the version 73 update "shouldn't be a silent beta update, this
 - **Releasing one:** raise `version`, add a What's New entry on Dev, then `tools/release-stable.sh --version-name "Public Beta" --yes
   "<summary>"` without `--quiet`. A quiet update never raises `version`.
 - **Tests:** `tools/update-notice-test.js` (72 to 73, no saved number, same number, rename, body text) and the updateNotice probe steps.
+
+## *Rev 12* Public What's New goes by day (2026-12-23)
+User, 2026-12-23: "We have a lot of new features piling in the what's new for the beta. Should we break these up into dates?", then "yes" to
+one entry per day. Until now each quiet update added its items to one "Public Beta" entry and kept its old date (33 items dated December 21 in
+version 72), and a release without `--quiet` copied Dev's catalog, so public users saw `nightly-` names. Dev's own page doesn't change.
+
+**The public catalog** (`lib/whatsNew.js` in the public tree) is always built from public stable's own catalog, never from a copy of Dev's.
+`tools/public_whats_new.py` does it for `tools/release-stable.sh`, which no longer edits the catalog itself:
+- It reads catalogs with the update worker's `parse_releases` (`helper/andromeda-update`) and writes them back in the style of
+  `lib/whatsNew.js`: `export const RELEASES = [`, 4 spaces per level, single quotes, trailing commas, fields in their original order.
+  A field value that isn't a string (or the `items` list) stops the release. Reading the result back must give the same data.
+- **One entry per date.** Entries with the same `date` become one, items in order, newest first. An entry without a date is left alone.
+- **What a release adds:** `--quiet` adds nothing; `--quiet --add-items` adds the items of Dev's newest entry; a release without `--quiet`
+  adds the items of every Dev entry dated on or after public's newest date (all of them when public has no catalog). An item whose title
+  public already lists is skipped, so a retry adds nothing.
+- **Where they go:** into the entry with the Dev entry's date, before the items already there, or into a new entry in date order. A new
+  entry, and an existing entry that gets items, takes the public name as its `version`. The newest entry must carry the public name.
+- **Fixes last:** an item may have `kind: 'fix'`. Within an entry the script puts those after the others and otherwise keeps the order.
+  `kind` has no other value and shows nowhere; the worker already drops it from the update notes. The catalog test accepts only `'fix'`.
+- **Dev only:** an item may have `channel: 'dev'` (no other value) while its feature is held back from public. A public release never adds it and
+  prints one line per item it held back: `Dev only, not in public What's New: <title>`. An entry left with no items isn't added. When the feature
+  goes public, move the item without the flag to that release's new Dev entry, because older Dev entries aren't looked at again.
+  Dev's page shows it like any other item. This covers the list only, not the code. A `--catalog` file with such an item is refused.
+- **History:** the newest 7 entries, so 7 release days (`PUBLIC_RELEASES=7`, was 3). Dev keeps 10.
+- `--rename-from` renames every entry that carries the old name. All other checks in Rev 8 to 11 stay.
+- **`--catalog <file>`** (only with `--quiet`, not with `--add-items`) starts from this file instead of public stable's catalog, to correct
+  the published list. The same rules then apply to it.
+
+**The page** (`tips/`): in a public build (the newest entry's name doesn't start with `nightly-`) the older rows are titled with their date,
+without a subtitle and without the build name, and their group is called "Earlier updates". The rows of "Also in this update" are titled the same way. An entry
+without a date falls back to its name. Dev builds keep the name as title, the date as subtitle and "Earlier versions". The choice of texts is a
+pure function in `tips/model.js`.
+
+**Update notes** (`updateReleases()`): several entries can now carry the installed name, so an item counts as installed when any installed
+entry with that name has it (it looked only at the first). `find()` in `updateNoticeBody()` still picks the newest day; no change.
+
+**Old names in the list:** the December 21 and 22 entries keep `nightly-` names in the data. The page released with version 73 and before skips
+those when it lists an update, so current users aren't offered old items as new. They leave with the 7-day limit.
+
+**Checks before publishing:** `tools/check-public.sh` also scans the finished release commit, because a `--catalog` file isn't in Dev's tree. A list
+without entries, or with an entry without items, is refused: Explore reads the first entry when it opens.
+
+**Known limits:** (1) A new item that repeats a title from the day the same release drops is skipped, and running that release again would add
+it. (2) The update notes read 30 items per day, so a fix added to a day that already has 30 shows only after the update. (3) `--quiet` doesn't
+check that Dev's `version` stayed the same (Rev 11); a higher one shows "Update installed".
+
+**Tests:** `tools/public-whats-new-test.py` imports the module (merge by date, both kinds of adding, retry, date order, fixes last, limit, rename,
+quotes and backslashes, non-string values refused, no catalog yet). `tools/release-stable-test.py` keeps the end-to-end cases. `tools/tips-model-test.js`:
+row texts for public and Dev, notes with several entries under one name. `tools/tips-catalog-test.js` runs on the public tree too, so
+name plus date must be unique and newest first by date, then by name.

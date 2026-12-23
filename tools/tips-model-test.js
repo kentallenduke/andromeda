@@ -5,7 +5,7 @@ import GLib from 'gi://GLib';
 import {ANDROMEDA, MUTTER, SHORTCUT_GROUPS} from '../lib/shortcutCatalog.js';
 import {GLINT_SHAKE_STEP, TIPS} from '../lib/tipsCatalog.js';
 import {FEATURE_KEYS, formatAccelerator, isNewTip, matchesSearch, NEWEST_RELEASE, pagerNeighbors,
-    releaseShortName, shortcutSubtitle, shouldMarkReleaseSeen, STARTER_TIPS, tipDetail,
+    releaseHistoryText, releaseShortName, shortcutSubtitle, shouldMarkReleaseSeen, STARTER_TIPS, tipDetail,
     updateReleases, visibleTips} from '../tips/model.js';
 import {createShortcutReader, loadSettings} from '../tips/session.js';
 import {removeTempTree} from './temp-dir-test-utils.js';
@@ -39,6 +39,20 @@ assert(!shouldMarkReleaseSeen(newest) && !shouldMarkReleaseSeen('nightly-0105209
 
 const release = (version, items = [{title: 'A change'}]) => ({version, items});
 const notes = (...releases) => ({schema: 1, target: 'a'.repeat(40), releases});
+const dated = {...release('nightly-12222026'), date: 'December 22, 2026'};
+const undated = release('1.0 Beta 11');
+for (const isUpdate of [false, true]) {
+    const publicHistory = releaseHistoryText([dated, undated], isUpdate, 'Public Beta');
+    assert(publicHistory.title === (isUpdate ? 'Also in this update' : 'Earlier updates') && publicHistory.rows[0].title === dated.date &&
+        publicHistory.rows[0].subtitle === '' && publicHistory.rows[0].items === dated.items &&
+        publicHistory.rows[1].title === undated.version && publicHistory.rows[1].subtitle === '',
+    'Public history shows dates and falls back to the version for an undated entry');
+    const devHistory = releaseHistoryText([dated, undated], isUpdate, 'nightly-12232026');
+    assert(devHistory.title === (isUpdate ? 'Also in this update' : 'Earlier versions') &&
+        devHistory.rows[0].title === dated.version && devHistory.rows[0].subtitle === dated.date &&
+        devHistory.rows[1].title === undated.version && devHistory.rows[1].subtitle === undefined,
+    'Dev history keeps version and date labels');
+}
 const offered = updateReleases(notes(release('nightly-12242026'), release('1.0 Beta 11'),
     release('nightly-01052027')), 'nightly-12112026');
 assert(offered.map(({version}) => version).join() === 'nightly-01052027,nightly-12242026',
@@ -55,6 +69,17 @@ assert(sameVersion.length === 1 && sameVersion[0].version === newest && sameVers
     'The installed version keeps new titles and changed subtitles');
 assert(updateReleases(notes({...NEWEST_RELEASE, items: [{...knownItem, icon: 'replacement-icon'}]})) === null,
     'The installed version is omitted when title and subtitle already match');
+const knownToday = {title: 'Installed December 23'};
+const knownYesterday = {title: 'Installed December 22'};
+const installed = [
+    {...release('Public Beta', [knownToday]), date: 'December 23, 2026'},
+    {...release('Public Beta', [knownYesterday]), date: dated.date},
+    {...dated, items: [addedItem]},
+];
+const publicNotes = updateReleases(notes({...installed[0], items: [knownToday, knownYesterday, addedItem]}, installed[1]),
+    'Public Beta', installed);
+assert(publicNotes.length === 1 && publicNotes[0].items.length === 1 && publicNotes[0].items[0] === addedItem,
+    'Installed items are recognized across all days with the installed name');
 const newer = release('nightly-01052027', [knownItem]);
 const mixed = updateReleases(notes(release(newest, [addedItem]), newer));
 assert(mixed.map(({version}) => version).join() === `${newer.version},${newest}` && mixed[0].items[0] === knownItem,

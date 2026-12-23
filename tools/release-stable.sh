@@ -7,7 +7,7 @@ die() {
 }
 
 usage() {
-    die 'Usage: tools/release-stable.sh [--dry-run] [--yes] [--quiet [--add-items] [--rename-from <name>]] [--version-name <name>] "<version-name>: <summary>"'
+    die 'Usage: tools/release-stable.sh [--dry-run] [--yes] [--quiet [--add-items | --catalog <file>] [--rename-from <name>]] [--version-name <name>] "<version-name>: <summary>"'
 }
 
 dry_run=false
@@ -16,12 +16,18 @@ version_name=
 quiet=false
 add_items=false
 public_rename_from=
+catalog_file=
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --dry-run) dry_run=true ;;
         --yes) yes=true ;;
         --quiet) quiet=true ;;
         --add-items) add_items=true ;;
+        --catalog)
+            [[ $# -ge 2 && -n $2 ]] || usage
+            catalog_file=$2
+            [[ $catalog_file == /* ]] || catalog_file=$PWD/$catalog_file
+            shift ;;
         --rename-from)
             [[ $# -ge 2 && $2 =~ ^[A-Za-z0-9][A-Za-z0-9\ .+-]*$ ]] ||
                 die 'A public --rename-from uses only letters, digits, spaces and . + -'
@@ -40,13 +46,18 @@ done
 [[ $# -eq 1 && -n $1 ]] || usage
 # --quiet ships a fix under the public build's current name (spec 122 Rev 8).
 ! $quiet || [[ -n $version_name ]] || die 'A --quiet release needs the current --version-name.'
-# --add-items puts Dev's newest What's New items at the top of public's newest entry (spec 122 Rev 9).
+# --add-items adds Dev's newest What's New items on their date (spec 122 Rev 12).
 ! $add_items || $quiet || die '--add-items only goes with --quiet.'
 [[ -z $public_rename_from ]] || $quiet || die '--rename-from only goes with --quiet.'
+if [[ -n $catalog_file ]]; then
+    $quiet || die '--catalog only goes with --quiet.'
+    ! $add_items || die '--catalog cannot go with --add-items.'
+fi
 message=$1
 
 export GIT_TERMINAL_PROMPT=0
 export LC_ALL=C
+tools_dir=$(dirname "$(realpath "${BASH_SOURCE[0]}")")
 cd "$(git rev-parse --show-toplevel)"
 [[ $(git symbolic-ref --quiet HEAD) == refs/heads/master ]] || die 'Check out master first.'
 changes=$(git status --porcelain)
@@ -98,86 +109,70 @@ check_quiet_name() {
 # Check a quiet rename before looking for the old name in the public catalog (spec 122 Rev 10).
 [[ -z $public_rename_from ]] || check_quiet_name
 tree=$(git rev-parse --verify "$head^{tree}")
-# A public release gets its own version-name (spec 122: never nightly-, which marks Dev builds in Quick Settings).
-# Rename it in metadata.json and on the matching What's New entry; Dev keeps the nightly name.
-# Public What's New keeps the newest PUBLIC_RELEASES entries (spec 122 Rev 8); Dev keeps 10 (tools/tips-catalog-test.js).
-PUBLIC_RELEASES=3
-helper=$(dirname "$(realpath "${BASH_SOURCE[0]}")")/../helper/andromeda-update
-index=$(mktemp "$(git rev-parse --absolute-git-dir)/release-index.XXXXXX")
-trap 'rm -f "$index"' EXIT
+temp=$(mktemp -d "$(git rev-parse --absolute-git-dir)/release.XXXXXX")
+trap 'rm -rf -- "$temp"' EXIT
+index=$temp/index
 GIT_INDEX_FILE=$index git read-tree "$tree"
-dev_name=
+metadata=$head:metadata.json
 if [[ -n $version_name ]]; then
-    dev_name=$(git show "$head:metadata.json" | python3 -c 'import json, sys; print(json.load(sys.stdin)["version-name"])')
-fi
-for path in metadata.json lib/whatsNew.js; do
-    git cat-file -e "$head:$path" 2>/dev/null || continue
-    [[ -n $version_name || $path == lib/whatsNew.js ]] || continue
-    # --quiet starts with public stable's own What's New, trimmed to PUBLIC_RELEASES below.
-    source=$head rename_from=$dev_name rename_to=$version_name
-    if $quiet && [[ $path == lib/whatsNew.js ]]; then
-        git cat-file -e "$parent:$path" 2>/dev/null || die "Public stable has no $path to keep."
-        source=$parent rename_from=$public_rename_from rename_to=${public_rename_from:+$version_name}
-    fi
-    dev_catalog=
-    if $add_items && [[ $path == lib/whatsNew.js ]]; then
-        dev_catalog=$(git show "$head:$path" 2>/dev/null) && [[ -n $dev_catalog ]] ||
-            die "--add-items needs Dev's $path."
-    fi
-    blob=$(git show "$source:$path" | DEV_CATALOG=$dev_catalog python3 -c '
-import os, re, runpy, sys
-dev, public, path, keep, helper = sys.argv[1:]
+    dev_name=$(git show "$metadata" | python3 -c 'import json, sys; print(json.load(sys.stdin)["version-name"])')
+    metadata=$(git show "$metadata" | python3 -c '
+import re, sys
+dev, public = sys.argv[1:]
 text = sys.stdin.read()
-if path == "metadata.json":
-    text, count = re.subn(r"(\"version-name\": )\"[^\"]*\"", lambda m: m.group(1) + "\"" + public + "\"", text, count=1)
-    if not count:
-        sys.exit(f"No {dev} in {path}")
-else:
-    if public:
-        # Hand-written entries use version: 'name'; tools/promote.py writes "version": "name".
-        text, count = re.subn(r"(version: \x27|\"version\": \")" + re.escape(dev) + r"([\x27\"])", lambda m: m.group(1) + public + m.group(2), text, count=1)
-        if not count:
-            sys.exit(f"No {dev} in {path}")
-    catalog = re.fullmatch(r"(export const RELEASES = \[\n)((?:    \{\n.*?^    \},\n)*)(\];\n)", text, re.MULTILINE | re.DOTALL)
-    if catalog is None:
-        sys.exit(f"Could not read the release catalog in {path}")
-    entries = re.findall(r"^    \{\n.*?^    \},\n", catalog[2], re.MULTILINE | re.DOTALL)
-    if os.environ.get("DEV_CATALOG"):
-        items = r"^        items: \[\n(.*?)^        \],\n"
-        newest = re.search(r"^    \{\n.*?^    \},\n", os.environ["DEV_CATALOG"], re.MULTILINE | re.DOTALL)
-        added = newest and re.search(items, newest[0], re.MULTILINE | re.DOTALL)
-        if not added or not entries or not re.search(items, entries[0], re.MULTILINE | re.DOTALL):
-            sys.exit(f"--add-items needs items in the newest entry of both catalogs in {path}")
-        # A retried release must not add the same items twice: skip any item the public entry already has.
-        new = [item for item in re.findall(r"^            \{\n.*?^            \},\n", added[1], re.MULTILINE | re.DOTALL)
-               if item not in entries[0]]
-        entries[0] = re.sub(r"^        items: \[\n", lambda m: m[0] + "".join(new), entries[0], count=1, flags=re.MULTILINE)
-    kept = entries[:int(keep)]
-    text = catalog[1] + "".join(kept) + catalog[3]
-    # The update worker reads the catalog with its own parser; a count it disagrees with would publish the wrong list.
-    try:
-        valid = len(runpy.run_path(helper)["parse_releases"](text)) == len(kept)
-    except ValueError:
-        valid = False
-    if not valid:
-        sys.exit(f"The update worker reads {path} differently")
-sys.stdout.write(text)' "$rename_from" "$rename_to" "$path" "$PUBLIC_RELEASES" "$helper" | git hash-object -w --stdin) ||
-        die "Could not prepare $path for the public release."
-    mode=$(git ls-tree "$head" -- "$path" | cut -d' ' -f1)
-    GIT_INDEX_FILE=$index git update-index --cacheinfo "$mode,$blob,$path"
-done
-tree=$(GIT_INDEX_FILE=$index git write-tree)
-if [[ -n $version_name ]]; then
+text, count = re.subn(r"(\"version-name\": )\"[^\"]*\"", lambda m: m.group(1) + "\"" + public + "\"", text, count=1)
+if not count:
+    sys.exit(f"No {dev} in metadata.json")
+sys.stdout.write(text)' "$dev_name" "$version_name" | git hash-object -w --stdin) ||
+        die 'Could not prepare metadata.json for the public release.'
+    mode=$(git ls-tree "$head" -- metadata.json | cut -d' ' -f1)
+    GIT_INDEX_FILE=$index git update-index --cacheinfo "$mode,$metadata,metadata.json"
     printf 'Public version-name: %s (Dev: %s)\n' "$version_name" "$dev_name"
 fi
-if $quiet && [[ -z $public_rename_from ]]; then
-    check_quiet_name
-fi
 # Never publish a nightly- name: it would show the Dev build label in Quick Settings (spec 122 Rev 7).
-if git cat-file -e "$tree:metadata.json" 2>/dev/null; then
-    public_name=$(git cat-file -p "$tree:metadata.json" | python3 -c 'import json, sys; print(json.load(sys.stdin).get("version-name", ""))') ||
+public_name=
+if git cat-file -e "$metadata" 2>/dev/null; then
+    public_name=$(git cat-file -p "$metadata" | python3 -c 'import json, sys; print(json.load(sys.stdin).get("version-name", ""))') ||
         die 'The public metadata.json does not parse.'
     [[ $public_name != nightly-* ]] || die "The public build would be named $public_name. Pass --version-name."
+fi
+
+# Public history starts from stable and keeps seven days (spec 122 Rev 12).
+PUBLIC_RELEASES=7
+path=lib/whatsNew.js
+base_catalog=$catalog_file
+if git cat-file -e "$parent:$path" 2>/dev/null; then
+    if [[ -z $base_catalog ]]; then
+        base_catalog=$temp/public.js
+        git show "$parent:$path" >"$base_catalog"
+    fi
+elif $quiet; then
+    die "Public stable has no $path to keep."
+fi
+
+dev_catalog=
+if ! $quiet || $add_items; then
+    if git cat-file -e "$head:$path" 2>/dev/null; then
+        dev_catalog=$temp/dev.js
+        git show "$head:$path" >"$dev_catalog"
+    fi
+    if $add_items && [[ ! -s $dev_catalog ]]; then
+        die "--add-items needs Dev's $path."
+    fi
+fi
+if [[ -n $base_catalog || -n $dev_catalog ]]; then
+    blob=$(python3 "$tools_dir/public_whats_new.py" "$base_catalog" "$dev_catalog" "$public_name" \
+        "$PUBLIC_RELEASES" "$quiet" "$add_items" "$public_rename_from" | git hash-object -w --stdin) ||
+        die "Could not prepare $path for the public release."
+    mode=$(git ls-tree "$head" -- "$path" | cut -d' ' -f1)
+    if [[ -z $mode ]]; then
+        mode=$(git ls-tree "$parent" -- "$path" | cut -d' ' -f1)
+    fi
+    GIT_INDEX_FILE=$index git update-index --add --cacheinfo "$mode,$blob,$path"
+fi
+tree=$(GIT_INDEX_FILE=$index git write-tree)
+if $quiet && [[ -z $public_rename_from ]]; then
+    check_quiet_name
 fi
 [[ $tree != "$(git rev-parse --verify "$parent^{tree}")" ]] || die 'Public stable already has this tree.'
 
@@ -185,6 +180,7 @@ name='Kent Duke'
 email='10662332+kentallenduke@users.noreply.github.com'
 new=$(GIT_AUTHOR_NAME="$name" GIT_AUTHOR_EMAIL="$email" GIT_COMMITTER_NAME="$name" GIT_COMMITTER_EMAIL="$email" \
     git commit-tree "$tree" -p "$parent" -m "$message")
+tools/check-public.sh "$new" || die 'The release commit failed the public-content check.'
 printf 'Release commit: %s\n' "$new"
 git diff --stat "$parent" "$new" --
 
