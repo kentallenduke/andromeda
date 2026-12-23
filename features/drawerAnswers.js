@@ -614,7 +614,10 @@ export class DrawerAnswers {
         if (enabled) {
             this._later(query, NET_DELAY, () => {
                 query.wiki.ready = true;
-                this._fetchWiki(query);
+                if (query.carousel)
+                    this._maybeFetchCarouselWiki(query);
+                else
+                    this._fetchWiki(query);
             });
         }
     }
@@ -675,16 +678,27 @@ export class DrawerAnswers {
         }
     }
 
+    _maybeFetchCarouselWiki(query) {
+        const {carousel} = query;
+        if (!query.wiki?.ready || !carousel || carousel.wiki.status !== 'idle')
+            return;
+        const {wiki} = carousel;
+        wiki.automatic = true;
+        wiki.status = 'loading';
+        this._fetchWiki(query, wiki);
+    }
+
     _definitionCarousel(query, definition, reuse, wire, canCopy, open, changed) {
         const row = reuse('dictionary', definition, () => {
             const wiki = {topic: definition.word, ready: true, allowed: true,
-                status: 'idle', answer: null, image: null, cancel: null};
+                status: 'idle', automatic: false, answer: null, image: null, cancel: null};
             const card = new DrawerDictionaryCard(definition, wire, canCopy);
             const pending = wikiStatus('Looking on Wikipedia…', wire);
             const mark = label('W', 'answer-wikipedia-mark', {accessible_role: Atk.Role.REDUNDANT_OBJECT});
             const row = new DrawerAnswerCarousel(card, pending, mark, wire, index => {
                 if (index !== 1 || this._query !== query || !['idle', 'failure'].includes(wiki.status))
                     return;
+                wiki.automatic = false;
                 wiki.status = 'loading';
                 this._fetchWiki(query, wiki);
             }, changed);
@@ -696,6 +710,7 @@ export class DrawerAnswers {
             });
             return row;
         }, query);
+        this._maybeFetchCarouselWiki(query);
         const carousel = query.carousel;
         const {wiki} = carousel;
         if (wiki.status !== carousel.status) {
@@ -705,6 +720,8 @@ export class DrawerAnswers {
                 carousel.card = wiki.answer ? wikiCard(wiki.answer, wire, canCopy, open)
                     : wikiStatus(status === 'failure' ? "Couldn't get an article from Wikipedia" : 'Looking on Wikipedia…', wire);
                 row.setWikipediaCard(carousel.card, status === 'loading');
+                if (status === 'article' && wiki.automatic)
+                    row.showWikipediaAutomatically();
             }
         }
         if (wiki.image)

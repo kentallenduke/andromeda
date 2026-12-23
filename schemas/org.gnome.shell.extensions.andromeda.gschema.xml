@@ -895,6 +895,11 @@
       <summary>Last Andromeda build that ran in this account</summary>
       <description>The version name followed by a space and the full commit when available.</description>
     </key>
+    <key name="last-run-release" type="i">
+      <default>0</default>
+      <summary>Last Andromeda release number that ran in this account</summary>
+      <description>The version number from metadata.json for the last build that ran.</description>
+    </key>
     <key name="os-updates-enabled" type="b">
       <default>true</default>
       <summary>Show system updates in the top bar</summary>
@@ -1020,6 +1025,10 @@
     <key name="glance-hide-details" type="b">
       <default>false</default>
       <summary>Hide event titles in the top bar and on the lock screen</summary>
+    </key>
+    <key name="glance-dismissed" type="as">
+      <default>[]</default>
+      <summary>Checksums and expiry times of dismissed At a Glance entries</summary>
     </key>
     <key name="status-bar-enabled" type="b">
       <default>true</default>

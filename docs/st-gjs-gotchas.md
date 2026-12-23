@@ -169,6 +169,9 @@ Mutter or GJS code. Linked from AGENTS.md.
   and comes back: `meta_wayland_pointer_disable()` can leave the cursor source on "shape" with no shape, and the next window
   the pointer enters draws it. A laptop's touchpad always stays; a headless test shell loses its only virtual pointer after
   each step, so the probe holds one for the whole run.
+- A parent actor keeps a child GObject alive, but its GJS wrapper can be collected and recreated.
+  A `WeakMap` keyed by that wrapper can lose the child's saved opacity or accessible role while it is hidden.
+  Hold the wrapper strongly until the saved state is restored or the actor is destroyed.
 - A JS wrapper keeps its GObject or paint node alive until the next major collection, which the GC pacer can hold back for
   minutes without input. Never fetch an object that changes every frame in a paint path: `paintContext.get_framebuffer()`
   inside an offscreen paint kept one popup-sized texture per resized frame (gigabytes in an unattended shell, spec 23
@@ -192,3 +195,5 @@ Mutter or GJS code. Linked from AGENTS.md.
 - A homogeneous `St.BoxLayout` gives its equal share only to children with `x_expand`; the others are centered at their
   minimum width (a button with wrapping text became a 24 px sliver, and every probe still passed). `St.Button` also
   centers its child at its natural width until the child itself has `x_expand`.
+- A horizontal `St.BoxLayout` requests width-for-height. With `y_align: CENTER` (or any other than `FILL`) it is allocated the height of its
+  *unwrapped* text, so wrapped lines spill over the next row. Set `request_mode = Clutter.RequestMode.HEIGHT_FOR_WIDTH` on it.

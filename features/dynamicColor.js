@@ -1268,11 +1268,25 @@ function widgetRules(c, scheme) {
     const glancePill = strong('glance-pill');
     css += rule(`${glancePill}, ${strong('glance-circle')}`,
         {'background-color': hex(c.secondaryContainer), 'color': hex(c.onSecondaryContainer)});
+    const boardingGlance = `${glancePill}.chromeos-glance-boarding, ${strong('glance-circle')}.chromeos-glance-boarding`;
+    css += rule(boardingGlance, {'background-color': hex(c.tertiaryContainer), 'color': hex(c.onTertiaryContainer)});
+    const pillBoarding = `${glancePill}.chromeos-glance-boarding`;
+    css += rule(`.chromeos-glance-boarding ${strong('glance-flight')}, ` +
+        `${pillBoarding} ${strong('glance-title')}, ${pillBoarding} ${strong('glance-status')}`,
+    {'color': hex(c.onTertiaryContainer)});
     const glanceOpen = strong('glance-open');
     css += rule(`${glanceOpen}:hover, ${glanceOpen}:focus`,
         {'background-color': `st-transparentize(${hex(c.onSecondaryContainer)}, 0.92)`});
     css += rule(`${glanceOpen}:active`,
         {'background-color': `st-transparentize(${hex(c.onSecondaryContainer)}, 0.88)`});
+    const boardingOpen = `${pillBoarding} ${glanceOpen}`;
+    css += rule(boardingOpen, {'color': hex(c.onTertiaryContainer)});
+    css += rule(`${boardingOpen}:hover, ${boardingOpen}:focus`, {'background-color': rgba(c.onTertiaryContainer, 0.08)});
+    css += rule(`${boardingOpen}:active`, {'background-color': rgba(c.onTertiaryContainer, 0.12)});
+    const tallBoardingClose = `${strong('glance-headline-row')}.chromeos-glance-boarding .chromeos-glance-close`;
+    css += rule(tallBoardingClose, {'background-color': hex(c.tertiaryContainer), 'color': hex(c.onTertiaryContainer)});
+    css += rule(`${tallBoardingClose}:hover, ${tallBoardingClose}:focus`,
+        {'background-color': hex(layer(c.tertiaryContainer, c.onTertiaryContainer, 0.08))});
     css += rule(`${strong('glance-ring')}, ${strong('glance-ring-large')}, ${strong('glance-flight')}`,
         {'color': hex(c.primary)});
     css += rule(`${strong('glance-accent')}, ${strong('glance-next-accent')}`, {'background-color': hex(c.primary)});
@@ -2136,11 +2150,31 @@ function extensionRoleRules(c, scheme, light, dark, dotFiles = new Map()) {
         {'background-color': rgba(c.onSecondaryContainer, 0.12)});
     css += rule(`${calendarPanel} .chromeos-calendar-glance-ring, ${calendarPanel} .chromeos-calendar-glance-flight`,
         {'color': hex(c.primary)});
+    const boardingCard = `${glanceCard}.chromeos-glance-boarding`;
+    css += rule(boardingCard, {'background-color': hex(c.tertiaryContainer), 'color': hex(c.onTertiaryContainer)});
+    const boardingOpen = `${boardingCard} .chromeos-calendar-row.chromeos-calendar-glance-open`;
+    css += rule(`${boardingOpen}, ${boardingCard} .chromeos-calendar-event-title, ` +
+        `${boardingCard} .chromeos-calendar-event-time, ${boardingCard} StIcon`,
+    {'color': hex(c.onTertiaryContainer)});
+    css += rule(`${boardingOpen}:hover, ${boardingOpen}:focus, ${boardingOpen}:focus:hover`,
+        {'background-color': rgba(c.onTertiaryContainer, 0.08)});
+    css += rule(`${boardingOpen}:active, ${boardingOpen}:active:hover, ${boardingOpen}:active:focus`,
+        {'background-color': rgba(c.onTertiaryContainer, 0.12)});
+    css += rule(`${glanceCard} .chromeos-calendar-glance-second`, {'border-top-color': rgba(c.onSecondaryContainer, 0.16)});
+    css += rule(`${boardingCard} .chromeos-calendar-glance-second`, {'border-top-color': rgba(c.onTertiaryContainer, 0.16)});
     const glanceJoin = '.chromeos-glance-join.chromeos-glance-join.chromeos-glance-join';
     css += rule(glanceJoin, {'background-color': hex(c.primary), 'color': hex(c.onPrimary)});
     css += rule(`${glanceJoin}:hover, ${glanceJoin}:focus`,
         {'background-color': hex(layer(c.primary, c.onPrimary, 0.08))});
     css += rule(`${glanceJoin}:active`, {'background-color': hex(layer(c.primary, c.onPrimary, 0.12))});
+    const boardingJoin = `.chromeos-glance-boarding ${glanceJoin}`;
+    css += rule(boardingJoin, {'background-color': hex(c.onTertiaryContainer), 'color': hex(c.tertiaryContainer)});
+    css += rule(`${boardingJoin}:hover, ${boardingJoin}:focus`,
+        {'background-color': hex(layer(c.onTertiaryContainer, c.tertiaryContainer, 0.08))});
+    css += rule(`${boardingJoin}:active`, {'background-color': hex(layer(c.onTertiaryContainer, c.tertiaryContainer, 0.12))});
+    const boardingClose = '.chromeos-glance-boarding .chromeos-glance-close.chromeos-glance-close';
+    css += rule(`${boardingClose}, ${boardingClose} StIcon`,
+        {'color': hex(c.onTertiaryContainer)});
     css += rule(`${calendarPanel} .chromeos-calendar-secondary, ${calendarPanel} .calendar .calendar-day-heading`, {
         'color': ink.textVariant,
     });
@@ -2552,6 +2586,9 @@ function extensionRoleRules(c, scheme, light, dark, dotFiles = new Map()) {
     css += rule('.chromeos-lock-light .chromeos-lock-clock', {'color': hex(scheme.secondaryPalette.tone(40))});
     css += rule('.chromeos-lock-clock-ink2', {'color': hex(scheme.primaryPalette.tone(65))});
     css += rule('.chromeos-lock-light .chromeos-lock-clock-ink2', {'color': hex(scheme.secondaryPalette.tone(65))});
+    const boardingBadge = '.chromeos-glance-badge.chromeos-glance-badge.chromeos-glance-boarding.chromeos-glance-boarding';
+    css += rule(boardingBadge, {'background-color': hex(c.tertiaryContainer), 'color': hex(c.onTertiaryContainer)});
+    css += rule(`${boardingBadge} StLabel, ${boardingBadge} StIcon`, {'color': hex(c.onTertiaryContainer)});
     css += notificationCardRules(c, scheme);
     css += qsEditRules(c, scheme);
     for (const name of ['andromeda-system-tray', 'andromeda-panel-overflow']) {

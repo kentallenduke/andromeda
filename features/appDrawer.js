@@ -5382,8 +5382,8 @@ export class AppDrawerFeature {
     _firstSearchResult() {
         const answerRow = this._resultRows.get('dictionary');
         const carousel = answerRow instanceof DrawerAnswerCarousel ? answerRow : null;
-        // Going to the article is a choice; an untouched definition keeps its usual rank.
-        if (carousel?.selectedIndex === 1)
+        // Only choosing the article moves the card ahead of commands and apps.
+        if (carousel?.choseWikipedia)
             return carousel;
         const command = this._resultRows.get('command');
         const enter = command && commandEnter(this._renderedQuery);

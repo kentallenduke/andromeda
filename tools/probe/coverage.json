@@ -41,6 +41,8 @@
     },
     "startup": {
       "globs": ["extension.js", "metadata.json", "lib/desktopStartup.js", "lib/widgetDefinitions.js",
+        "lib/clockFormat.js", "lib/glanceShell.js", "lib/glanceActions.js", "lib/glanceLayout.js",
+        "tools/probe/probe-ext/steps/startup.js",
         "tools/probe/probe-ext/metadata.json", "tools/probe/probe-ext/shellLog.js", "tools/probe/check-shell-log.js"],
       "css": ["andromeda-debug-"],
       "steps": ["startupModules", "animationScale"],
@@ -1827,17 +1829,25 @@
     "glance": {
       "globs": ["lib/flightEvent.js", "lib/glance.js", "lib/glanceSource.js", "lib/glanceMeeting.js", "lib/meetingLink.js",
         "icons/andromeda-flight-*-symbolic.svg", "lib/clockFormat.js", "lib/weather.js", "lib/widgets/contactsData.js",
-        "lib/widgets/dashboard.js", "lib/widgets/upNextData.js",
+        "lib/widgets/dashboard.js", "lib/widgets/resizeLayout.js", "lib/widgets/upNextData.js", "lib/calendarEvent.js",
         "features/calendar.js", "features/desktop.js", "features/dynamicColor.js", "features/lockScreen.js",
         "lib/lockCurtain.js", "prefsPages.js", "schemas/org.gnome.shell.extensions.andromeda.gschema.xml",
         "tools/flight-event-test.js", "tools/glance-test.js", "tools/glance-source-test.js", "tools/up-next-test.js",
-        "tools/meeting-link-test.js", "tools/calendar-test.js", "tools/widgets-test.js"],
+        "tools/meeting-link-test.js", "tools/calendar-test.js", "tools/widgets-test.js",
+        "lib/glanceShell.js", "lib/glanceActions.js", "lib/glanceLayout.js", "lib/glancePasses.js", "lib/glanceWeather.js",
+        "lib/boardingPass.js", "lib/boardingTime.js",
+        "lib/clockGlance.js", "lib/phoneGlance.js", "lib/bookingEvent.js", "lib/desktopStore.js", "features/phone.js",
+        "icons/andromeda-hotel-symbolic.svg", "icons/andromeda-restaurant-symbolic.svg",
+        "lib/eventDetails.js", "lib/icalEvent.js", "lib/settingsReset.js", "features/desktopSnackbar.js",
+        "tools/glance-*-test.js", "tools/boarding-*-test.js", "tools/event-details-test.js",
+        "tools/clock-glance-test.js", "tools/phone-glance-test.js", "tools/booking-event-test.js",
+        "tools/probe/probe-ext/steps/glance.js", "docs/specs/121-at-a-glance.md"],
       "css": ["chromeos-glance-", "chromeos-calendar-glance", "andromeda-widget-glance-"],
-      "steps": ["spec121Glance", "spec121Greeter", "sourceRegistryExit"],
+      "steps": ["spec121Glance", "spec121Revisions", "spec121MoreSources", "spec121Greeter", "sourceRegistryExit"],
       "modes": [],
       "needs": [],
       "scaled": true,
-      "secs": {"spec121Glance": 25, "spec121Greeter": 2, "sourceRegistryExit": 2}
+      "secs": {"spec121Glance": 25, "spec121Revisions": 25, "spec121MoreSources": 25, "spec121Greeter": 2, "sourceRegistryExit": 2}
     },
     "screenshots": {
       "globs": [],

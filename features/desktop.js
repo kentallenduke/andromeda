@@ -39,6 +39,7 @@ import {ItemSwitch} from '../lib/itemSwitch.js';
 import {setTimelineBezier} from '../lib/easing.js';
 import {DESKTOP_PITCH, MAX_WIDGET_COPIES, canAddWidget, widgetCount, desktopChanged, desktopStore, ensureDirectory, enumerate, freeCell, fromDisplay, gridSize, legacyGridSize, groupDragCells,
     defaultLayout, io, keepBothName, nearestFreeCells, overlaps, placeDrives, setDesktopHost, spans, toDisplay} from '../lib/desktopStore.js';
+import {setGlanceClocks} from '../lib/glanceShell.js';
 import {appLauncherName, planAppFiles} from '../lib/desktopAppFiles.js';
 import {desktopComputerIcon} from '../lib/desktopComputerIcon.js';
 import {allWidgets, widgetDefinition, widgetResize} from '../lib/desktopWidgets.js';
@@ -843,6 +844,23 @@ export class DesktopFeature {
         this._folderViews = new Set();
         this._newApps = new Set();
         this._store = desktopStore(undefined, {lookupApp: id => Shell.AppSystem.get_default().lookup_app(id), lookupWidget: widgetDefinition});
+        let clockSnapshot = '';
+        this._syncGlanceClocks = () => {
+            const clocks = this._settings.get_boolean('desktop-widgets-enabled') ? this._store.items
+                .filter(item => item.type === 'widget' && ['clock-timer', 'clock-alarm'].includes(item.kind))
+                .map(({kind, config}) => ({kind, config: kind === 'clock-timer'
+                    ? {state: config?.state} : {alarm: config?.alarm}})) : [];
+            const snapshot = JSON.stringify(clocks);
+            if (clockSnapshot !== snapshot) {
+                clockSnapshot = snapshot;
+                setGlanceClocks(clocks);
+            }
+        };
+        const stopClockWatch = this._store.watchChanges(this._syncGlanceClocks);
+        this._stopGlanceClocks = () => {
+            stopClockWatch();
+            setGlanceClocks([]);
+        };
         this._ready = false;
         const path = directoryOverride ?? GLib.getenv('ANDROMEDA_DESKTOP_DIR') ??
             GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_DESKTOP) ?? `${GLib.get_home_dir()}/Desktop`;
@@ -888,7 +906,8 @@ export class DesktopFeature {
         setThemedIcons(this._settings.get_boolean('themed-icons'));
         this._settings.connectObject('changed::app-icon-circles', syncIconShape,
             'changed::app-icon-shape', syncIconShape,
-            'changed::themed-icons', () => setThemedIcons(this._settings.get_boolean('themed-icons')), this);
+            'changed::themed-icons', () => setThemedIcons(this._settings.get_boolean('themed-icons')),
+            'changed::desktop-widgets-enabled', this._syncGlanceClocks, this);
         this._watchClearRequest();
         this._syncFiles();
         for (const key of ['desktop-icons-enabled', 'desktop-widgets-enabled',
@@ -1180,6 +1199,7 @@ export class DesktopFeature {
             if (!this._enabled || this._generation !== generation)
                 return;
             this._ready = true;
+            this._syncGlanceClocks();
             // Quick note may have loaded the shared store before this host did.
             this._store.migrateGrid(this._geometry());
             // Without a monitor the desktop still shows its files; it only misses live changes.
@@ -6052,6 +6072,8 @@ export class DesktopFeature {
     disable() {
         disconnectShellStyle(this);
         this._enabled = false;
+        this._stopGlanceClocks?.();
+        this._stopGlanceClocks = this._syncGlanceClocks = null;
         this._cancelPixelSnap();
         this._pendingLaunches.clear();
         for (const window of this._iconReturnWindows?.keys() ?? [])

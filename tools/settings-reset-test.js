@@ -56,8 +56,8 @@ const KEPT = [
     'magic-pointer-vision-python', 'prefs-initial-page', 'prefs-initial-search', 'qs-tiles-seen',
     'rambler-ready-notified', 'redundant-apps-notified', 'session-restore-handled', 'setup-choices',
     'setup-rerun-requested', 'setup-stage', 'tips-nudge-state', 'tips-seen-version', 'tips-used', 'tote-last-seen',
-    'firmware-last-check', 'firmware-update-notified', 'last-run-version', 'local-model-ready', 'update-branch',
-    'update-channel', 'update-last-check', 'update-later', 'os-updates-later', 'os-updates-dismissed',
+    'firmware-last-check', 'firmware-update-notified', 'last-run-version', 'last-run-release', 'local-model-ready',
+    'update-branch', 'update-channel', 'update-last-check', 'update-later', 'os-updates-later', 'os-updates-dismissed',
 ];
 
 function assert(condition, message) {

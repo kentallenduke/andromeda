@@ -4,6 +4,7 @@ import GObject from 'gi://GObject';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as MessageTray from 'resource:///org/gnome/shell/ui/messageTray.js';
 
+import {setGlancePhones} from '../lib/glanceShell.js';
 import {isUserSession} from '../lib/sessionMode.js';
 import {PhoneDevices} from '../lib/phoneDevices.js';
 import {PhoneDrives} from '../lib/phoneDrives.js';
@@ -44,6 +45,15 @@ export const PhoneFeature = GObject.registerClass({
         this._notifications.expandPhoneStack = notification => this._extension._features.get('notifications')?.expandPhoneStack(notification);
         this._notifications.enable();
         this.devices = new PhoneDevices();
+        const glanceSignal = this.connect('changed', () => {
+            const phones = this._settings.get_boolean('phone-enabled') ? this.devices.list
+                .map(({id, type, paired, connected, battery}) => ({id, type, paired, connected, battery})) : [];
+            setGlancePhones(phones);
+        });
+        this._stopGlancePhones = () => {
+            this.disconnect(glanceSignal);
+            setGlancePhones([]);
+        };
         this._drives = new PhoneDrives(this.devices, this._settings);
         this._service = new PhoneService(this._extension.path);
         let paired = false;
@@ -282,6 +292,8 @@ export const PhoneFeature = GObject.registerClass({
 
     disable() {
         this._enabled = false;
+        this._stopGlancePhones?.();
+        this._stopGlancePhones = null;
         this._cancelUi();
         this._drives?.disable();
         this._drives = null;

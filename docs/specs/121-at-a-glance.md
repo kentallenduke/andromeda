@@ -278,3 +278,169 @@ Accepted: Up next refreshes on the minute, so a flight ending at 14:45:30 would 
 - The Up next test: in the air under and over an hour, across midnight, and at landing.
 - Probe, extending the `spec121:` steps with a fake flight: top bar icon and text with details shown and hidden, the calendar card and both widget layouts with the flight icon visible and
   the accent bar and ring hidden, Join hidden, back to an ordinary event restores the accent bar and calendar icon, the lock-screen line, and nothing in `gdm`.
+
+## *Rev 5 to 8 (2026-12-23)* More capable, smarter (user, 2026-12-23)
+The user approved all 11 boards of https://claude.ai/artifact/Ao4gV78pLAzv5SfjiBTQJr ("Make them all") and lifted the feature freeze **for these only**.
+The boards give the look; this text wins where they differ. No model or assistant decides anything: fixed rules only.
+
+| Rev | Boards | Part |
+|---|---|---|
+| 5 | 1 weather, 2 place, 3 whole meeting, 4 tomorrow, 5 lead times, 10 flight day, 11 boarding | A: pure modules and tests. B: source and surfaces |
+| 6 | 6 dismiss, 7 second line | B, with the surfaces |
+| 7 | 8 time to leave (opt-in) | C, held for the release after version 73 (Fable, 2026-12-23): service terms, contact string and a test against the real services need the user |
+| 8 | 9 timers, alarms, phone battery, hotel, restaurant | D, specified before it is built |
+
+### Model: a ranked list (`lib/glance.js`, still pure)
+`glanceCandidates(input)` returns every state that applies now, best first. `glanceState(input)` becomes `{primary, secondary, clock, lock}`, each a state or `null`:
+- `primary` is the first candidate, `secondary` the next one about a different event or subject.
+- `clock` and `lock` are the first candidate allowed there. A state has `clock: 'replace' | 'beside' | null` (beside keeps the weather) and `lock` likewise.
+- `input` is `{now, events, details, weather, focus, dismissed}`. `details` maps an event id to `{place, address, link, boarding}`; a missing entry means "not known yet".
+- `nextGlanceChange(input)` returns the next edge of **any** candidate, dismissed ones included. Waking for nothing is fine; missing an edge isn't. Still one one-shot timer and the shell's minute tick; no polling.
+
+Order, best first:
+1. `boarding`: from 15 min before boarding until departure
+2. `event-soon`: 30 min or less before the start, inside the event's lead time
+3. `flight-departs`: from 3 h before departure (its text switches to boarding, below)
+4. `focus` (never on the clock or the lock screen, as before)
+5. `event-now`: the first 10 min
+6. `event-ending`: the last 10 min of an event of 30 min or longer
+7. `flight-lands`
+8. `event-ahead`: more than 30 min before the start, inside the lead time
+9. `weather`
+10. `flight-today`
+11. `tomorrow`
+
+A flight is still never an ordinary event, and a later flight stays hidden while one is in the air (Rev 3).
+
+### Lead times (board 5)
+| Event | Lead |
+|---|---|
+| Meeting link and no place | 10 min |
+| A room, no place, or details not known yet | 30 min |
+| An address | 60 min |
+| The day's first timed event | at least 60 min, whatever its kind |
+
+Above 30 min the state is `event-ahead` and shows the clock time (`at ${time}`), except an address, which counts down (`in 60 min`).
+A lead that shrinks when details arrive may hide the state again; that is accepted.
+
+### Place (board 2, `lib/eventDetails.js`, pure)
+- `eventDetails(ical)` reads the event's iCalendar text once and returns `{place, address, link, boarding}`. It shares one unfold/unescape parser with `meetingLink`, whose rules don't change.
+- `place` is the first line of `LOCATION`, one line, at most 60 characters. A `LOCATION` that is only a URL or only an accepted meeting link is no place.
+- `address` is true when the place has a street number beside a word (`214 Oak St`, `Hauptstr. 12`), or a comma followed by more text that isn't a room word (room, floor, building, suite, conference, desk). `Room 4B, Building 2` is a room.
+- The place sits between title and status. When space is short the place ellipsizes first, then the title, never the time. So the badge has three labels.
+
+### Whole meeting (board 3)
+- Another timed event starting within 10 min after this one ends: `${next} · next at ${time}` plus its place. Otherwise `${title} · ends in ${n} min`.
+- The 4×1 widget shows the handoff time alone beneath the title. Its accessible name still says `Next at ${time}`.
+- When the next event is on the first line and its running meeting is on the second, the running meeting reads `ends in ${n} min`. Dismissing the handoff brings that running meeting back to the first line.
+- `event-soon` for an event that starts before the running one ends reads `overlaps at ${time}` instead of the countdown. In the calendar list, two timed events today that overlap each get ` · overlaps` after their time.
+
+### Weather (board 1, `lib/glanceWeather.js`, pure)
+- Input `{now, wetNow, hours: [{time, wet: '' | 'rain' | 'snow' | 'storm'}]}`; the source maps `GWeather` forecast entries by icon name.
+- Dry now, and wet within 2 h: `Rain at ${hour}`, `Snow at ${hour}` or `Storm at ${hour}`; detail `Until about ${hour}` when the end is within the forecast.
+- Wet now, and dry for at least 2 h starting within 45 min: `Dry by ${hour}`.
+- Hourly steps only: a gap over 90 min between entries, or a stale or missing forecast, means no state. No amounts: GNOME's data has none.
+
+### Tomorrow (board 4)
+- From 6 PM, once no timed event is left today, and only when tomorrow has a timed event or a flight. `${title} tomorrow at ${time}`, detail `First of ${n} events · done by ${time}`, or the time range for a single event.
+- On the clock only when it starts before 8 AM (`${title} · ${time}`, beside nothing: it replaces the weather). On the lock screen as a second line under the date and weather.
+
+### Flight day and boarding (boards 10 and 11)
+- `flight-today`: from midnight on the day of departure until 3 h before. On the clock it is **beside** the weather, as an icon and `${time}` only, and on the lock screen as a second line, `Flight to ${city} departs ${time}` (user asked for the time much earlier in the day, 2026-12-23). A meeting still goes first. After midnight and before 5 AM the same rule holds.
+- From 2 h before departure a known boarding time replaces the departure text: `${city} · boards ${time}`. From 15 min before boarding: `Gate ${gate} · boards in ${n} min`, then `Boarding · Gate ${gate}` in the tertiary container until departure. Without a gate the city takes its place.
+- Before boarding, the calendar card shows `Boards in ${n} min` above `Gate ${gate} · Seat ${seat}`, omitting unknown parts and using the flight number when both are unknown. During boarding it shows `Boarding · Gate ${gate}` above `Seat ${seat} · Departs ${time}`, with the city and flight number as fallbacks for the gate and seat.
+- **Boarding time**, best source first:
+  1. A boarding pass file (`.pkpass`) in Downloads with this flight number and date.
+  2. The event's notes: `Boarding 5:35 PM`, `Boards at 17:35`, `Gate B12`, `Seat 14C`, one of each at most.
+  3. Neither: an estimate, 40 min before departure, always worded `Boards about ${time}`. It shows only in the large widget's detail line and never starts the `boarding` state.
+- Gate and time are as fresh as the pass. No online lookup, no live gate changes.
+
+**The pass file** (`lib/boardingPass.js`): a download is untrusted input. Read asynchronously, at most 5 MB; find `pass.json` through the zip's central directory; inflate it with `Gio.ZlibDecompressor`
+(raw) and stop at 256 KB; accept only a `boardingPass` for air. The day comes from the semantic departure date, else from `relevantDate`. Read the standard semantic tags first, then fields keyed or labeled gate, seat, group or boarding. Values are plain text of at most 12 characters; times must fall
+in the 6 h before departure. Links and images in it are ignored. Anything odd means "no pass", without a log line above debug. Downloads is listed and watched only from midnight on the day of a flight until it departs.
+A **Pass** button opens the file, and shows only when an app is installed that opens such files.
+
+### Hide event details
+Place, gate, seat, boarding and the words flight, hotel or table are details. Hidden, boarding reads `at ${time}` with the calendar icon, and `flight-today` shows no plane: the clock keeps only the weather. Weather is not private and always shows.
+
+### Dismiss (board 6)
+- A close button on the calendar card and the widget (both layouts), visible while the pointer or keyboard focus is on them, before Join, Pass or Map. Its space is reserved while Join shows, so nothing moves on hover.
+- It hides the displayed event, or that spell of weather, on every surface, and the next candidate moves up. On a handoff, Dismiss hides the next event and Undo restores it. An event whose start or end changes shows again. A dismissed flight comes back at its next stage, including a flight dismissed from a handoff.
+- `DesktopSnackbar`: `${title} hidden` with Undo. The calendar menu stays open.
+- Key `glance-dismissed` (as, no row): `checksum:expiry`, with the expiry in Unix seconds. Event keys use the kind group, event ID, start and end. Each expires at the event's end, including when the calendar reloads or is unavailable.
+- Weather keys use the kind alone. The original `Until about` time, or the last forecast hour when the end is unknown, is the expiry. For `Dry by`, the displayed time is the expiry. A change to the forecast's start time keeps the spell dismissed through the saved expiry.
+- Malformed entries are ignored. Expired entries stop applying on the lock screen and are removed from settings after unlock. Focus has no close button.
+
+### Second line (board 7)
+`secondary` shows in the calendar card as a 34 px row under a hairline, in the large widget's footer (first, in place of the temperature when it is weather), and on the lock screen as a second line. Each line compares the event it displays, so a handoff and its next event never appear together. The top bar and the small widget show one thing. The calendar list loses the row's 35 px. Wrapped boarding text can take more room from the list, and the sheet keeps its size.
+
+### Map button
+An event with an address and no meeting link gets **Map** where Join would be, in the calendar and the widget. It opens the place in GNOME Maps (`maps:q=`), or a search on openstreetmap.org in the browser when no app handles `maps:`.
+Only a press opens it; Andromeda sends nothing itself.
+
+### Source (`lib/glanceSource.js`)
+- Looks up details for the winner, the runner-up and timed events starting in the next 90 min, one lookup per event object, results kept until the event changes or leaves the list. Never while locked: the lock screen uses what is already known.
+- Uses the existing shared weather client; it never asks for an extra forecast update.
+- Emits `changed` only when a visible text, icon or button changes. All work stays out of the menu's open path.
+
+### Checks
+- Pure tests import the modules: every window edge, each neighboring pair in the order, lead times with and without details, dismissal and its return per flight stage, `nextGlanceChange` against a minute-by-minute scan of a whole day, DST days, all texts shown and hidden, address and room samples, notes parsing, and pass files that are truncated, oversized, not zips, for another flight, or with a lying size field.
+- The existing `spec121:` probe steps keep passing; new steps cover each state on each surface, the hover close button and Undo, and nothing in `gdm`. Scales 1, 1.667 and 2, text 1.25 and 1.5.
+
+### Known limits
+- A weather dismissal expires at the time calculated from the forecast available when it was dismissed. Later forecasts can shift the end of the spell.
+- If Downloads cannot be monitored, the source uses any pass found in the initial scan. It tries watching again when the flight window changes or the session unlocks.
+
+## Rev 8 (2026-12-23): more sources
+Board 9. Status: built 2026-12-23. Every source is local, adds candidates to the same ranked list, and has no request, poll or prefs row of its own.
+
+| Source | Window | Clock | Lock | Rank |
+|---|---|---|---|---|
+| `timer` | last 5 min of a running Timer widget | replace | none | after `event-soon` |
+| `alarm` | from 6 PM until it rings, when that is before noon the next day | none | none | after `tomorrow` |
+| `phone-low` | see below | replace | none | after `event-ahead` |
+| `hotel-in` | check-in day, noon to 9 PM | replace | second line | after `weather` |
+| `hotel-out` | last morning, 6 AM to noon | replace | second line | after `weather` |
+| restaurant | an ordinary event with its own words | as the event | as the event | as the event |
+
+### Timers and alarms (`lib/clockGlance.js`, pure)
+- Read from the saved state of the desktop's Timer and Alarm widgets (`item.config.state`, `item.config.alarm`). `DesktopFeature` hands the source a list of plain objects when the store changes; the source never imports the desktop, and unregisters with it.
+- Timer: the running one that ends first. Clock `Timer · ${n} min`, card `Timer · ${n} min left`, detail `Ends at ${time}`. Minutes round up. A paused or finished timer shows nothing; ringing stays with the widget.
+- **No Cancel button.** The board had one; the Timer widget already resets, and two owners of one saved state could lose a write. Pressing the card does what it does today.
+- Alarm: the next ring from `nextAlarmRing`. `Alarm at ${time}`, detail `Tomorrow · ${repeat}`, or `Today` after midnight. Calendar and widgets only.
+- With desktop widgets turned off there are no timers or alarms to show.
+
+### Large widget footer
+
+The footer reads in this order: second source, date, weather, next event. When space is tight,
+it reserves room in this order: second source, next event, date, weather. Date and weather
+show at their full width if they fit. The second source can shorten its title. The next event
+can shorten its title if at least 48 logical px of title space remain. Times and numbers stay
+whole. The footer draws separators only between shown items. Omitted items take no space,
+receive no focus or presses, and are hidden from accessibility. The order mirrors in RTL.
+
+### Phone battery (`lib/phoneGlance.js`, pure)
+- A paired, connected phone at 20% or less, not charging, and a timed event with an address starting in the next 2 h. `Phone at ${level}%`, detail `${title} in ${n} min`; the lowest phone if there are several.
+- `PhoneFeature` hands over the list on its existing `changed` signal. Phone Link off or no phone: nothing. The event title follows Hide event details; the battery level is not private.
+
+### Hotels and restaurants (`lib/bookingEvent.js`, pure)
+- Gmail puts bookings in the calendar, but Google doesn't document the titles. **Unconfirmed:** the rules below use `Stay at ${name}` and `Reservation at ${name}`, English only. Any other title stays an ordinary event, so a wrong guess costs the special wording and nothing else.
+- Hotel: `Stay at ` and an event that covers at least one night. All-day stays end on the check-out day (the iCalendar end is exclusive, so a one-day all-day event is not a stay).
+  - The 4×1 pill and large widget use `Check in` or `Check out`. The pill shows `From ${time}` or `By ${time}` for a timed stay and the hotel name for an all-day stay. The pill's accessible status includes the hotel name and the time when available.
+  - The large widget shows `${status} · ${hotel}` for a timed stay, `${hotel} · ${n} nights` for all-day check-in, and `${hotel}` for all-day checkout. Its detail ellipsizes at the end to keep the time at the start.
+  - The calendar card titles are `Check in at ${hotel}` and `Check out of ${hotel}`. Timed check-in leads with `From ${time} · ${n} nights` and all-day check-in with `${n} nights`. Timed checkout leads with `By ${time}`. The place follows when available, and it is the sole status for all-day checkout. The status uses one line and ellipsizes at the end.
+  - The clock uses `Check in · ${hotel}` or `Check out · ${hotel}`. The lock line uses the calendar title and shows the time status for timed stays. Hidden details show the time when available and `Event today` for all-day stays.
+  - A timed stay is excluded from the ordinary event states, the way a flight is.
+- Restaurant: `Reservation at ` and a timed event. Title `Table at ${name}` with the restaurant icon; the lead time and Map button come from its address. No party size: nothing reliable carries it.
+
+### Dismiss
+Hotels and restaurants use the event key, one per hotel stage. A timer is keyed by its deadline, an alarm by its ring time, a phone by its id and the event it is for.
+
+### Checks
+Pure tests cover each window edge, two timers, snoozed and weekday alarms, DST nights, stays over a month end, all-day and timed hotel text, and near-miss titles (`Stay at home`, an all-day event of one day). The probe checks each source on the calendar card and widgets, that the timer and alarm footer entries stay legible and clear of the later event, that the 4×1 checkout pill shows its full title and hotel name, and that turning desktop widgets or Phone Link off removes their sources.
+
+### Known limits (Rev 5, 6 and 8)
+- At 150% text on a four-column large widget, a long headline loses its first letters ("… er · 5 min left"). The number always stays whole.
+- Bookings are recognized only by the two English titles above, which are unconfirmed against real Gmail events.
+- A timer's countdown changes with the clock's minute, so it can read up to a minute high.
+- Time to leave (Rev 7) is not built. It sends location data and waits for the user's decision.

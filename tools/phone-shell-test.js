@@ -90,20 +90,22 @@ export async function phoneShellTests(root, assert, Signals) {
             disable() {}
         }
         class Devices extends ObjectSignals {
+            list = [{id: 'one', type: 'phone', paired: true, connected: true}];
             async enable() {}
             disable() {}
             setFilesEnabled(enabled) { this.filesEnabled = enabled; }
         }
-        const exports = [];
+        const exports = [], glancePhones = [];
         class PhoneDrives {
             enable() { exports.push('enable'); }
             disable() { exports.push('disable'); }
         }
         const Feature = load(root, 'features/phone.js',
             ['GObject', 'GLib', 'Main', 'PhonePairing', 'PhonePanel', 'PhoneNotifications', 'PhoneService', 'PhoneDevices',
-                'PhoneDrives'],
-            [{registerClass: (_meta, klass) => klass, Object: class { _init() {} emit() {} }}, GLib, {sessionMode}, PhonePairing,
-                class { close() {} destroy() {} }, class { enable() {} disable() {} }, Service, Devices, PhoneDrives], 'PhoneFeature');
+                'PhoneDrives', 'setGlancePhones'],
+            [{registerClass: (_meta, klass) => klass, Object: class extends ObjectSignals { _init() {} }}, GLib, {sessionMode},
+                PhonePairing, class { close() {} destroy() {} }, class { enable() {} disable() {} }, Service, Devices, PhoneDrives,
+                phones => glancePhones.push(phones)], 'PhoneFeature');
         const phone = new Feature();
         phone._init({_settings: settings, _features: new Map()});
         phone.enable();
@@ -120,6 +122,8 @@ export async function phoneShellTests(root, assert, Signals) {
         sessionMode.emit('updated');
         phone.disable();
         assert(exports.join(',') === 'enable,disable,enable,disable', 'the Files export follows user mode and feature lifetime');
+        assert(glancePhones[0]?.[0]?.id === 'one' && glancePhones.at(-1)?.length === 0 && !phone.signals.size,
+            'Phone Link publishes Glance phones and clears them and their signal on disable');
         assert(!settings.signals.size, 'Phone Link disconnects the phone files settings signal on disable');
     }
     class Widget extends ObjectSignals {

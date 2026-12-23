@@ -1,8 +1,7 @@
 import Gio from 'gi://Gio';
-import GLib from 'gi://GLib';
-
-import {glanceState, glanceTexts, nextGlanceChange, sameGlanceWinner} from '../lib/glance.js';
-import {lookupMeetingLink} from '../lib/glanceMeeting.js';
+import {lookupEventDetails} from '../lib/glanceMeeting.js';
+import {createGlanceSourceRegistry, GlanceSource} from '../lib/glanceSource.js';
+import {glanceFooterEvent} from '../lib/glance.js';
 
 let checks = 0;
 function check(condition, message) {
@@ -39,7 +38,7 @@ const client = {
         const value = objects.get(recurrenceId);
         if (value === failed)
             throw failed;
-        return [true, {as_ical_string: () => `BEGIN:VEVENT\r\nURL:${value}\r\nEND:VEVENT`}];
+        return [true, {as_ical_string: () => `BEGIN:VEVENT\r\nLOCATION:214 Oak St\r\nDESCRIPTION:Boarding 17:35 Gate B12\r\nURL:${value}\r\nEND:VEVENT`}];
     },
 };
 const ECal = {
@@ -59,167 +58,400 @@ const backend = {
     registry: async () => ({ref_source: uid => uid === 'book' ? sourceRecord : null}),
 };
 const cancel = new Gio.Cancellable();
-check(await lookupMeetingLink(instance, cancel, backend) === zoom && reads.length === 1 &&
+check((await lookupEventDetails(instance, cancel, backend)).link === zoom && reads.length === 1 &&
     reads[0][0] === 'series' && reads[0][1] === rid && reads[0][2] === cancel, 'look up a recurring instance first');
 objects.delete(rid);
-check(await lookupMeetingLink(instance, cancel, backend) === meet && reads.length === 3 &&
+check((await lookupEventDetails(instance, cancel, backend)).link === meet && reads.length === 3 &&
     reads[1][1] === rid && reads[2][1] === null, 'a missing instance falls back to the master');
-check(await lookupMeetingLink(series, cancel, backend) === meet && reads.length === 4 && reads[3][1] === null,
+check((await lookupEventDetails(series, cancel, backend)).link === meet && reads.length === 4 && reads[3][1] === null,
     'a nonrecurring ID asks for the master directly');
 objects.set(rid, '');
-check(await lookupMeetingLink(instance, cancel, backend) === null && reads.length === 5,
+const thisInstance = await lookupEventDetails(instance, cancel, backend);
+check(!thisInstance.link && thisInstance.address && thisInstance.place === '214 Oak St' &&
+    thisInstance.boarding.gate === 'B12' && reads.length === 5,
     'an existing exception with no meeting link stands on its own');
-check(await lookupMeetingLink('missing\nseries\n', cancel, backend) === null && reads.length === 5,
+check(await lookupEventDetails('missing\nseries\n', cancel, backend) === null && reads.length === 5,
     'a missing source never connects');
-check(await lookupMeetingLink('invalid fixture ID', cancel, backend) === null, 'a malformed stock ID never connects');
-check(await lookupMeetingLink(`${series}\n`, cancel, backend) === null && reads.length === 5,
+check(await lookupEventDetails('invalid fixture ID', cancel, backend) === null, 'a malformed stock ID never connects');
+check(await lookupEventDetails(`${series}\n`, cancel, backend) === null && reads.length === 5,
     'an extra separator cannot make the lookup read a different event');
 objects.set(rid, failed);
-check(await lookupMeetingLink(instance, cancel, backend).catch(error => error) === failed && reads.length === 6,
+check(await lookupEventDetails(instance, cancel, backend).catch(error => error) === failed && reads.length === 6,
     'an unrelated lookup error never falls back');
 const registry = deferred();
-const interrupted = lookupMeetingLink(instance, cancel, {...backend, registry: () => registry.promise});
+const interrupted = lookupEventDetails(instance, cancel, {...backend, registry: () => registry.promise});
 await Promise.resolve();
 cancel.cancel();
 registry.resolve({ref_source: () => sourceRecord});
 check(await interrupted === null && reads.length === 6, 'canceling during registry creation never starts a calendar lookup');
 
-// Run the shared source against fake Shell signals, with controllable async replies.
+// Drive the real source with fake Shell signals and controlled asynchronous replies.
 class Signals {
     constructor(settings = {}) { this.settings = settings; this.signals = new Map(); }
-    _init() {}
-    connectObject(...args) {
-        const owner = args.pop();
-        this.signals.set(owner, args);
-    }
+    connectObject(...args) { this.signals.set(args.pop(), args); }
     disconnectObject(owner) { this.signals.delete(owner); }
     emit(name) {
-        for (const args of this.signals.values()) {
+        for (const args of [...this.signals.values()]) {
             for (let i = 0; i < args.length; i += 2) {
                 if (args[i] === name)
                     args[i + 1]();
             }
         }
     }
+
     get_boolean(key) { return this.settings[key] ?? false; }
     get_string(key) { return this.settings[key] ?? ''; }
     get_int(key) { return this.settings[key] ?? 0; }
     get_int64(key) { return this.get_int(key); }
+    get_strv(key) { return this.settings[key] ?? []; }
+    set_strv(key, value) { this.settings[key] = value; this.emit(`changed::${key}`); return true; }
 }
+
+const start = +new Date(2026, 11, 23, 12);
+const minute = 60_000;
+const at = offset => new Date(start + offset * minute);
+const event = (id, begin, end, summary = id) => ({id, date: at(begin), end: at(end), summary});
+const review = event(instance, 15, 75, 'Review');
+const other = event('other', 24, 60, 'Other');
+const far = event('far', 80, 100, 'Later');
+const flight = event('flight', 360, 450, 'Flight to Denver (UA 1234)');
+const nextDay = event('nextDay', 800, 900, 'Flight to Denver (UA 1234)');
 const wallClock = new Signals();
 const sessionMode = Object.assign(new Signals(), {isGreeter: false, isLocked: false});
-const main = {sessionMode, panel: {statusArea: {dateMenu: {_clock: wallClock}}}};
-const gobject = {Object: Signals, registerClass: (_props, Klass) => class extends Klass {
-    constructor(...args) { super(); this._init(...args); }
-}};
-const timeouts = new Set();
-let nextTimeout = 0;
-const requests = [];
-const getLink = (id, cancellable) => {
-    const reply = deferred();
-    requests.push({id, cancellable, ...reply});
-    return reply.promise;
-};
-const start = new Date(Date.now() + 15 * 60_000);
-const event = {id: instance, date: start, end: new Date(+start + 45 * 60_000), summary: 'Review'};
-const second = {...event, id: 'book\nsecond\n', summary: 'Other'};
-let update, events = [event], releasedEvents = 0;
-const loadDashboard = async () => ({watchNextEvents(_owner, callback) {
-    update = callback;
-    return () => releasedEvents++;
-}});
-const file = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent().resolve_relative_path('lib/glanceSource.js');
-const sourceCode = new TextDecoder().decode(file.load_contents(null)[1]).replace(/^import .+;\n/gmu, '')
-    .replaceAll('export function', 'function').replace("import('./widgets/dashboard.js')", 'loadDashboard()');
-const retain = new Function('Main', 'Gio', 'GLib', 'GObject', 'glanceState', 'glanceTexts', 'nextGlanceChange',
-    'sameGlanceWinner', 'lookupMeetingLink', 'loadDashboard', 'logError', `${sourceCode}; return retainGlanceSource;`)(
-    main, {Settings: Signals, Cancellable: Gio.Cancellable}, {
-        DateTime: GLib.DateTime,
-        timeout_add_seconds() { timeouts.add(++nextTimeout); return nextTimeout; },
-        source_remove(id) { timeouts.delete(id); },
-    }, gobject, glanceState, glanceTexts, nextGlanceChange, sameGlanceWinner, getLink, loadDashboard, error => { throw error; });
 const settings = new Signals();
-sessionMode.isGreeter = true;
-check(retain(settings) === null, 'the greeter never retains a source');
-sessionMode.isGreeter = false;
-const {source, release} = retain(settings);
-const otherSurface = retain(settings);
-check(otherSurface.source === source, 'all surfaces share a lookup');
-let changes = 0;
-source.connectObject('changed', () => changes++, {});
+const notifications = new Signals({'show-in-lock-screen': true});
+const clockSettings = new Signals({'clock-format': '12h'});
+const weather = Object.assign(new Signals(), {available: true, hasLocation: true, info: null});
+const appMonitor = new Signals();
+const requests = [];
+const watches = [];
+let passApp = false;
+let update, released = 0;
+let now = at(0);
+const source = new GlanceSource(settings, {
+    now: () => now, wallClock, sessionMode, weather, notifications, clockSettings, appMonitor,
+    loadEvents: async () => (_owner, callback) => {
+        update = callback;
+        return () => released++;
+    },
+    lookup(id, cancellable) {
+        const reply = deferred();
+        requests.push({id, cancellable, ...reply});
+        return reply.promise;
+    },
+    watchPasses(flights, changed) {
+        const watch = {flights, changed, stopped: false};
+        watches.push(watch);
+        return () => { watch.stopped = true; };
+    },
+    passApp: () => passApp,
+});
 const flush = async () => { await Promise.resolve(); await Promise.resolve(); };
+const send = (time, events, extra = {}) => {
+    now = time;
+    update({now, events, available: true, loading: false, pending: false, ...extra});
+};
+const request = id => requests.findLast(item => item.id === id);
+const tick = time => {
+    now = time;
+    wallClock.emit('notify::clock');
+};
+let changes = 0;
+source.connect('changed', () => changes++);
 await flush();
-const send = (now = new Date()) => update({events, available: true, now});
-send();
-check(source.current.state.event === event && !source.current.meetingLink && requests.length === 1 && changes === 1,
-    'the event is published before the first lookup finishes');
-source.tick(new Date(+start - 3 * 60_000));
-source.tick(start);
-check(requests.length === 1 && source.current.state.kind === 'event-now', 'countdown and transition keep the single lookup');
-requests[0].resolve(meet);
+
+send(at(0), [review, other, far, nextDay]);
+check(source.current.state.event === review && source.current.secondary.event === other &&
+    !source.current.action && requests.length === 3 && !watches.length,
+'read the winner, runner-up and an event inside 90 minutes without watching tomorrow’s Downloads');
+check(request(far.id) !== undefined, 'preload within 90 minutes');
+const priorChanges = changes;
+request(far.id).resolve({link: zoom, address: false, place: '', boarding: null});
 await flush();
-check(source.current.meetingLink === meet && changes === 4, 'the link is published by its own changed signal');
-events = [{...event}];
-send(start);
-check(requests.length === 2 && source.current.meetingLink === meet, 'an update of the same event refreshes its link');
-events = [second];
-send(start);
-check(requests[1].cancellable.is_cancelled() && requests.length === 3 && !source.current.meetingLink,
-    'a different winner clears the link and cancels the old lookup');
-requests[1].resolve(meet);
+check(changes === priorChanges, 'an off-screen lookup does not emit a visible change');
+request(review.id).resolve({link: meet, address: true, place: '214 Oak St', boarding: null});
 await flush();
-check(!source.current.meetingLink, 'a late result from the old winner is ignored');
+check(source.current.action.label === 'Join' && source.current.action.target === meet &&
+    source.current.calendarStatus === 'In 15 min · 214 Oak St', 'Join wins over Map and place reaches the visible text');
+tick(at(1));
+check(source.current.calendarStatus.startsWith('In 14 min') && requests.length === 3,
+    'the Shell minute changes text and retains the same event-object lookups');
+
+const replacement = {...review, summary: 'Updated review'};
+send(at(1), [replacement, other, far]);
+check(!source.current.action && requests.length === 4, 'a new event object invalidates its old details');
+const staleOther = request(other.id);
+send(at(1), [replacement, far]);
+check(staleOther.cancellable.is_cancelled(), 'removing an event cancels its request');
+staleOther.resolve({link: meet});
+await flush();
+check(!source.current.action, 'a stale removed event cannot publish its link');
+request(review.id).resolve({link: null, address: true, place: '214 Oak St', boarding: null});
+await flush();
+check(source.current.action.label === 'Map' && source.current.action.target === '214 Oak St',
+    'an address without a link publishes Map');
+
+const symbol = (name, offset) => ({
+    is_valid: () => true, get_icon_name: () => name, get_value_update: () => [true, +at(offset) / 1000],
+});
+weather.info = {...symbol('weather-clear', 0), get_forecast_list: () => [
+    symbol('weather-clear', 0), symbol('weather-showers-scattered', 60), symbol('weather-showers', 120),
+    symbol('weather-clear', 180),
+]};
+weather.emit('changed');
+check(source.current.secondaryTitle === 'Rain at 1 PM' && source.current.lockBelow.text === 'Rain at 1 PM',
+    'the shared client signals a forecast without an update request');
+clockSettings.settings['clock-format'] = '24h';
+clockSettings.emit('changed::clock-format');
+check(source.current.secondaryTitle === 'Rain at 13:00', '24-hour weather keeps the minutes on the hour');
+clockSettings.settings['clock-format'] = '12h';
+clockSettings.emit('changed::clock-format');
+const token = source.dismiss(source.current.state);
+const expiresAt = (value, end) => /^[0-9a-f]{64}:\d+$/u.test(value) && value.endsWith(`:${+end / 1000}`);
+check(expiresAt(token, review.end) && settings.get_strv('glance-dismissed')[0] === token &&
+    source.current.state.kind === 'weather' && source.isEventDismissed(review), 'dismissal stores a checksum and the event end');
+source.undo(token);
+check(source.current.state.event === replacement && !settings.get_strv('glance-dismissed').length, 'Undo restores the event');
+const weatherToken = source.dismiss(source.current.secondary);
+check(expiresAt(weatherToken, at(180)) && !source.current.secondary, 'a forecast dismissal lasts until the spell ends');
+weather.info.get_forecast_list = () => [
+    symbol('weather-clear', 0), symbol('weather-clear', 60), symbol('weather-showers', 120),
+    symbol('weather-clear', 180),
+];
+weather.emit('changed');
+check(!source.current.secondary && settings.get_strv('glance-dismissed').includes(weatherToken),
+    'a rain forecast that moves from 1 PM to 2 PM stays dismissed');
+tick(at(61));
+check(settings.get_strv('glance-dismissed').includes(weatherToken), 'the original start does not expire the spell');
+weather.info = null;
+weather.emit('changed');
+tick(at(180));
+check(!settings.get_strv('glance-dismissed').length, 'a forecast dismissal expires during a forecast outage');
+weather.info = {...symbol('weather-clear', 180), get_forecast_list: () => [
+    symbol('weather-clear', 180), symbol('weather-showers', 240), symbol('weather-clear', 300),
+]};
+weather.emit('changed');
+check(source.current.calendarTitle === 'Rain at 4 PM', 'the next rain spell shows after the earlier expiry');
+weather.info = null;
+
+send(at(1), [replacement, other]);
+const inFlight = request(other.id);
 sessionMode.isLocked = true;
 sessionMode.emit('updated');
-check(requests[2].cancellable.is_cancelled() && !source.current.meetingLink, 'locking cancels the pending lookup');
-requests[2].resolve(zoom);
+check(inFlight.cancellable.is_cancelled() && released === 1 && !source.current.action &&
+    source.current.lockLine.place === '214 Oak St', 'lock cancels lookups, retains known place, and hides all actions');
+inFlight.resolve({link: zoom});
 await flush();
-check(!source.current.meetingLink && source.current.state.event === second, 'the lock still has event text without the link');
+check(!source.current.action && requests.at(-1) === inFlight, 'a late reply while locked is ignored');
 sessionMode.isLocked = false;
 sessionMode.emit('updated');
-check(requests.length === 4 && !source.current.meetingLink, 'unlocking can restart the lookup');
-requests[3].reject(new Error('No calendar typelib'));
-await flush();
-check(!source.current.meetingLink, 'a failed lookup leaves the event without a link');
-send(start);
-check(requests.length === 4, 'a failed lookup is not retried on ticks');
-events = [{...second}];
-send(start);
-otherSurface.release();
-check(!requests[4].cancellable.is_cancelled(), 'releasing one surface leaves the shared lookup active');
-release();
-check(requests[4].cancellable.is_cancelled() && !timeouts.size && releasedEvents === 3 &&
-    !wallClock.signals.size && !sessionMode.signals.size && !settings.signals.size, 'the last release cancels and disconnects the source');
-const releasedChanges = changes;
-requests[4].resolve(zoom);
-await flush();
-check(changes === releasedChanges, 'a reply after release is ignored');
+check(request(other.id) !== inFlight, 'unlock can restart an interrupted lookup');
+const dismiss = source.dismiss(source.current.state);
+check(!!dismiss, 'ordinary event can be dismissed after unlocking');
+send(at(1), [], {pending: true});
+check(settings.get_strv('glance-dismissed').includes(dismiss), 'an incomplete calendar snapshot preserves dismissals');
+send(at(1), []);
+check(source.current.state === null &&
+    glanceFooterEvent([replacement], source.current, at(1), event => source.isEventDismissed(event)) === null &&
+    settings.get_strv('glance-dismissed').includes(dismiss),
+'a remapped footer sees the cleared snapshot and a completed empty calendar preserves dismissal');
+send(at(1), [replacement]);
+check(source.isEventDismissed(replacement) && !source.current.state, 'the dismissed event stays hidden when the month reloads');
+const malformed = ['ignored', `${'a'.repeat(64)}:bad`, dismiss.split(':')[0]];
+settings.set_strv('glance-dismissed', [...malformed, dismiss]);
+sessionMode.isLocked = true;
+sessionMode.emit('updated');
+source.undo(dismiss);
+check(settings.get_strv('glance-dismissed').includes(dismiss) &&
+    source.dismiss({kind: 'event-soon', event: other}) === null, 'a locked session rejects Dismiss and Undo writes');
+tick(at(75));
+check(!source.isEventDismissed(replacement) && settings.get_strv('glance-dismissed').includes(dismiss),
+    'the locked source ignores expired entries and leaves storage alone');
+sessionMode.isLocked = false;
+sessionMode.emit('updated');
+check(JSON.stringify(settings.get_strv('glance-dismissed')) === JSON.stringify(malformed),
+    'unlock prunes expired entries and ignores malformed or legacy tokens');
+settings.set_strv('glance-dismissed', []);
 
-const flight = {...event, id: 'book\nflight\n', summary: 'Flight to Denver (UA 1234)'};
-const flightWatch = retain(settings);
+const running = event('running', -40, 8, 'Running');
+const following = event('following', 16, 65, 'Following');
+send(at(0), [running, following]);
+request(following.id).resolve({link: meet});
 await flush();
-let flightChanges = 0;
-flightWatch.source.connectObject('changed', () => flightChanges++, {});
-events = [flight];
-send(new Date(+start - 180_000));
-check(flightWatch.source.current.state.kind === 'flight-departs' && !flightWatch.source.current.meetingLink &&
-    requests.length === 5, 'a departure never looks up a meeting link');
-flightWatch.source.tick(new Date(+start - 120_000));
-check(flightChanges === 1, 'clock minutes do not emit changes for a departure with a fixed time');
-flightWatch.source.tick(start);
-check(flightWatch.source.current.state.kind === 'flight-lands' && !flightWatch.source.current.meetingLink &&
-    requests.length === 5, 'a landing never looks up a meeting link');
-const laterFlight = {...flight, date: new Date(+start + 15 * 60_000)};
-events = [event, laterFlight];
-send(new Date(+start - 120_000));
-const pending = requests[5];
-check(flightWatch.source.current.state.kind === 'event-soon' && requests.length === 6 && pending.id === event.id &&
-    !pending.cancellable.is_cancelled(), 'an upcoming meeting starts a lookup over a departing flight');
-flightWatch.source.tick(start);
-check(flightWatch.source.current.state.event === laterFlight && requests.length === 6 && pending.cancellable.is_cancelled(),
-    'the flight returns at the meeting start and cancels its pending lookup');
-pending.resolve(zoom);
+check(source.current.calendarTitle === 'Following' && source.current.secondaryTitle === 'Running' &&
+    source.current.lockBelow.text === 'Running ends in 8 min', 'a handoff renders two distinct meetings');
+const handoffToken = source.dismiss(source.current.state);
+check(expiresAt(handoffToken, following.end) && !source.isEventDismissed(running) &&
+    source.isEventDismissed(following) && source.current.widgetStatus === 'Ends in 8 min',
+'handoff dismissal hides the displayed next meeting and brings back the running one');
+source.undo(handoffToken);
+check(source.current.calendarTitle === 'Following' && !source.isEventDismissed(following),
+    'Undo restores the next meeting on the handoff');
+
+weather.info = null;
+send(at(0), [flight]);
+check(watches.length === 1 && source.current.state.kind === 'flight-today' &&
+    source.current.clockLine.mode === 'beside' && source.current.lockBelow.text === 'Flight to Denver departs 6:00 PM',
+'a same-day flight starts one pass watch and leaves weather beside its departure');
+settings.settings['glance-hide-details'] = true;
+settings.emit('changed::glance-hide-details');
+check(!source.current.clockLine.text && !source.current.lockBelow.text, 'hidden details clear both flight-day badges');
+settings.settings['glance-hide-details'] = false;
+settings.emit('changed::glance-hide-details');
+
+const flightToken = source.dismiss(source.current.state);
+tick(at(180));
+check(!!flightToken && source.current.state.kind === 'flight-departs' && watches.length === 1,
+    'the 3-hour edge restores a dismissed flight without reopening Downloads');
+const departureChanges = changes;
+tick(at(181));
+check(changes === departureChanges, 'a fixed departure time does not emit on minute ticks');
+const notes = request(flight.id);
+notes.resolve({place: '', address: false, link: zoom, boarding: {time: '17:00', gate: 'A1'}});
 await flush();
-check(!flightWatch.source.current.meetingLink, 'a late meeting reply never reveals Join for a flight');
-flightWatch.release();
+tick(at(260));
+check(source.current.clockLine.status === '· boards 5:00 PM' && !source.current.action,
+    'boarding notes supply a time and never show Join for a flight');
+const pass = {file: Gio.File.new_for_path('/tmp/glance-fixture.pkpass'), boarding: {time: at(340), gate: 'B12', seat: '14C'}};
+watches[0].changed(new Map([[flight.id, pass]]));
+check(source.current.clockLine.status === '· boards 5:40 PM' && !source.current.action, 'the pass wins over calendar notes');
+passApp = true;
+appMonitor.emit('changed');
+check(source.current.action.label === 'Pass', 'Pass appears when a handler is installed');
+tick(at(325));
+check(source.current.state.kind === 'boarding' && source.current.clockLine.boarding, 'the pass starts the boarding state');
+sessionMode.isLocked = true;
+sessionMode.emit('updated');
+check(watches[0].stopped && !source.current.action && source.current.lockLine.boarding, 'lock releases Downloads but keeps known boarding');
+watches[0].changed(new Map());
+check(source.current.lockLine.boarding, 'an obsolete Downloads reply cannot wipe the known pass');
+sessionMode.isLocked = false;
+sessionMode.emit('updated');
+check(watches.length === 2, 'an active flight watch restarts at unlock');
+tick(at(360));
+check(watches[1].stopped && !source.current.action && source.current.state.kind === 'flight-lands',
+    'departure releases Downloads and the Pass button');
+send(at(719), [nextDay]);
+check(watches.length === 2 && source.current.state.kind === 'flight-departs',
+    'a departure that is already in view before midnight still does not start Downloads');
+check(source._timeout > 0, 'the midnight pass edge has a one-shot timer');
+tick(at(720));
+check(watches.length === 3 && watches[2].flights[0].id === nextDay.id, 'the local midnight starts a new day’s pass watch');
+const finalChanges = changes;
+let destroyed = false;
+source.connect('destroy', () => { destroyed = true; });
+source.destroy();
+check(watches[2].stopped && !source._timeout && released === 4 && !wallClock.signals.size && !sessionMode.signals.size &&
+    !weather.signals.size && !settings.signals.size && !appMonitor.signals.size,
+'the source disconnects all inputs and releases the one-shot');
+check(destroyed, 'the last source release lets UI-only consumers remove the Undo snackbar');
+check(changes === finalChanges, 'cleanup publishes no new states');
+
+const localSettings = new Signals();
+const localSession = Object.assign(new Signals(), {isLocked: false, isGreeter: false});
+const localClock = new Signals();
+const phones = [{id: 'phone', type: 'phone', paired: true, connected: true, battery: {level: 15}}];
+const timer = deadline => ({kind: 'clock-timer', config: {state: {deadline: +deadline}}});
+const alarm = {kind: 'clock-alarm', config: {alarm: {enabled: true, hour: 7, minute: 0, repeat: 'daily'}}};
+const reservation = event('dinner', 110, 180, 'Reservation at The Oak');
+const addressDetails = {address: true, place: '214 Oak St', link: meet};
+const lookups = [];
+let publishEvents;
+const registrySources = [];
+const localRegistry = createGlanceSourceRegistry((settings, inputs) => {
+    const shared = new GlanceSource(settings, {...inputs, now: () => now, wallClock: localClock, sessionMode: localSession,
+        notifications, clockSettings, loadEvents: async () => (_owner, callback) => {
+            publishEvents = callback;
+            return () => { publishEvents = null; };
+        }, lookup: async id => { lookups.push(id); return addressDetails; }});
+    registrySources.push(shared);
+    return shared;
+});
+const publish = (time, events) => {
+    now = time;
+    publishEvents({events, now, available: true, loading: false, pending: false});
+};
+
+now = at(0);
+localRegistry.setClocks([timer(at(4))]);
+localRegistry.setPhones(phones);
+check(!registrySources.length, 'producers can publish without starting a source');
+const firstUse = localRegistry.retain(localSettings);
+const shared = firstUse.source;
+const again = localRegistry.retain(localSettings);
+check(shared === again.source && shared.current.state.kind === 'timer', 'first consumers receive the prior timer snapshot');
+again.release();
+await flush();
+publish(at(0), [reservation]);
+await flush();
+check(shared.current.secondary.kind === 'phone-low' && lookups.includes(reservation.id) &&
+    shared.current.secondaryDetail === 'At 15%', 'the early phone window resolves addresses beyond 90 minutes');
+let localChanges = 0;
+shared.connect('changed', () => localChanges++);
+localRegistry.setClocks([{...timer(at(4)), config: {state: {...timer(at(4)).config.state, duration: 300_000}}}]);
+check(localChanges === 0, 'saving a timer with the same visible text emits no change');
+localRegistry.setClocks([{...timer(at(4)), config: {state: {deadline: null, paused: true}}}]);
+check(shared.current.state.kind === 'phone-low' && !shared.current.action, 'pausing hands over without an event action on the phone card');
+const phoneToken = shared.dismiss(shared.current.state);
+check(phoneToken.endsWith(`:${+reservation.date / 1000}`) && !shared.current.state &&
+    !shared.isEventDismissed(reservation), 'dismissing the phone warning preserves the calendar event');
+shared.undo(phoneToken);
+check(shared.current.state.kind === 'phone-low', 'Undo restores the phone warning');
+localRegistry.setClocks([timer(at(4))]);
+localRegistry.setClocks([timer(at(5))]);
+check(shared.current.calendarTitle === 'Timer · 5 min left', 'start and plus one minute publish new timer text');
+const timerToken = shared.dismiss(shared.current.state);
+localRegistry.setClocks([]);
+check(localSettings.get_strv('glance-dismissed').includes(timerToken), 'removing a timer does not prune its dismissal');
+localSession.isLocked = true;
+localSession.emit('updated');
+now = at(5);
+localClock.emit('notify::clock');
+check(localSettings.get_strv('glance-dismissed').includes(timerToken) && !shared.current.lockLine.text &&
+    !shared.dismiss(shared.current.state), 'lock hides the phone line and cannot write dismissals');
+shared.undo(timerToken);
+check(localSettings.get_strv('glance-dismissed').includes(timerToken), 'Undo cannot write while locked');
+localSession.isLocked = false;
+localSession.emit('updated');
+check(!localSettings.get_strv('glance-dismissed').includes(timerToken), 'unlock prunes expired deadlines');
+firstUse.release();
+check(!publishEvents && !localClock.signals.size, 'the last consumer releases the source while producers remain');
+
+const secondUse = localRegistry.retain(localSettings);
+const renewed = secondUse.source;
+await flush();
+publish(at(5), [reservation]);
+await flush();
+check(renewed !== shared && renewed.current.state.kind === 'phone-low', 'recreated source receives retained producer snapshots');
+localRegistry.setPhones([]);
+check(!renewed.current.state, 'Phone Link off clears what the source sees');
+publish(at(360), []);
+localRegistry.setClocks([alarm]);
+const alarmToken = renewed.dismiss(renewed.current.state);
+check(alarmToken.endsWith(`:${+at(1140) / 1000}`) && !renewed.current.state, 'alarm dismisses until its next ring');
+renewed.undo(alarmToken);
+check(renewed.current.state.kind === 'alarm' && !renewed.current.action, 'Undo restores the alarm');
+localRegistry.setClocks([]);
+check(!renewed.current.state, 'desktop widgets off clears the alarm');
+publish(at(60), [reservation]);
+await flush();
+check(renewed.current.action?.label === 'Map' && renewed.current.action.target === addressDetails.place,
+    'restaurant bookings with addresses open Map');
+const stay = event('hotel', 180, 720, 'Stay at Oak Lodge');
+publish(at(1080), [stay]);
+await flush();
+check(renewed.current.state.kind === 'hotel-out' && renewed.current.action?.label === 'Map',
+    'an active checkout can resolve an address after the scheduled event has ended');
+const hotelToken = renewed.dismiss(renewed.current.state);
+check(hotelToken.endsWith(`:${+at(1440) / 1000}`) && renewed.isEventDismissed(stay), 'checkout dismisses through noon');
+renewed.undo(hotelToken);
+check(renewed.current.state.kind === 'hotel-out', 'Undo restores checkout');
+publish(at(0), [reservation]);
+localRegistry.setPhones(phones);
+localRegistry.setClocks([timer(at(5))]);
+await flush();
+check(renewed.current.state.kind === 'timer' && renewed.current.secondary.kind === 'phone-low',
+    'both producers can also publish after a consumer starts');
+secondUse.release();
+
 print(`glance-source-test: ${checks} checks passed`);

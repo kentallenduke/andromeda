@@ -38,8 +38,8 @@ async function startupModules(ext, check) {
     const forbidden = ['appDrawer', 'clipboard', 'quickInsert', 'rewriteText', 'magicPointer', 'cursorShake', 'tote', 'notifications',
         'calendar', 'desktopMenu', 'taskbar', 'windowTiling', 'desks', 'desksOverview', 'osdPosition',
         'statusBarFeature', 'workspaceWall', 'workspaceCorners', 'lockScreen', 'boldText', 'deskLabel',
-        'notificationSwipe', 'wifiDialog', 'media', 'settingsApp'];
-    const unexpected = [...forbidden.map(name => `features/${name}.js`), 'lib/widgets/clock.js']
+        'notificationSwipe', 'wifiDialog', 'media', 'settingsApp', 'desktopSnackbar'];
+    const unexpected = [...forbidden.map(name => `features/${name}.js`), 'lib/widgets/clock.js', 'lib/glanceActions.js']
         .filter(path => modules.has(path));
     log(`startup: GDM loaded-module list ${JSON.stringify([...modules].sort())}`);
     check('startup: GDM loads no user-only modules', unexpected.length === 0, unexpected);

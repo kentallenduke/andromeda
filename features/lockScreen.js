@@ -29,7 +29,7 @@ import {PowerSaverWatch} from '../lib/powerSaver.js';
 import {sessionExit} from '../lib/sessionExit.js';
 import {WeatherBadge} from '../lib/weather.js';
 import {GlanceBadge} from '../lib/clockFormat.js';
-import {retainGlanceSource} from '../lib/glanceSource.js';
+import {retainGlanceSource} from '../lib/glanceShell.js';
 import {parseClockSettings} from '../lib/lockClockFaces.js';
 import {createCurtain, syncCurtainClock, sizeCurtain, allocateCurtain, curtainProgress, easeCurtain,
     createCurtainScrim, syncCurtainVeil, syncCurtainBackdrop, setCurtainClockFace, CLOCK_PADDING,
@@ -280,6 +280,9 @@ class LockScreen {
         this._glanceSource = glanceSource;
         this._glance = new GlanceBadge('chromeos-lock-date chromeos-lock-weather');
         this.date.get_parent().add_child(this._glance.actor);
+        this._glanceBelow = new GlanceBadge('chromeos-lock-date chromeos-lock-weather');
+        this._curtain.secondLine = this._glanceBelow.actor;
+        this._curtain.large.add_child(this._glanceBelow.actor);
         glanceSource.connectObject('changed', () => this._syncGlance(), this);
         dialog._clock._hint.hide();
 
@@ -384,7 +387,6 @@ class LockScreen {
         }, this);
 
         dialog._clock._wallClock.connectObject('notify::clock', () => {
-            this._glanceSource.tick();
             this._syncClock();
         }, this);
         dialog.connectObject('notify::mapped', () => {
@@ -806,16 +808,17 @@ class LockScreen {
 
     _syncGlance() {
         const texts = this._glanceSource.current;
-        this._glance.sync(texts.lockTitle, texts.lockStatus, texts.lockIcon);
-        this._weather.setSuppressed(!!texts.lock);
+        this._glance.sync(texts.lockLine);
+        this._glanceBelow.sync(texts.lockBelow);
+        this._weather.setSuppressed(texts.lockLine.mode === 'replace');
         this._syncClock();
     }
 
     _syncClock() {
         if (!this._alive || !this.dialog.get_stage())
             return;
-        const glance = this._glanceSource.current.lock;
-        const now = syncCurtainClock(this._curtain, this._interface, this._weather, glance);
+        const {lockLine, lockBelow} = this._glanceSource.current;
+        const now = syncCurtainClock(this._curtain, this._interface, this._weather, lockLine.text, lockBelow.text);
         for (const state of this._rows.values())
             this._syncRowTimes(state, now);
     }

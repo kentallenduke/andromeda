@@ -285,3 +285,16 @@ existing tags (`public-beta-1`, `-v69`, `-v71`) stay, because links and download
 - **When:** the next public update carries the new name. No public update is pushed for the name alone.
 - **Tests:** `tools/release-stable-test.py` (rename with and without `--add-items`; a wrong `--rename-from`; without `--quiet`) and
   `tools/update-notice-test.js` (Public Beta 1 to Public Beta stays quiet; other name changes still notify).
+
+## *Rev 11* A feature update under the same public name is announced (2026-12-23)
+User, 2026-12-23: the version 73 update "shouldn't be a silent beta update, this is a new feature update". The public name stays
+"Public Beta" (Rev 10), and `updateNotice()` stays silent when the name doesn't change, so the number in `metadata.json` decides:
+- **Higher `version` than the last run, same public name:** a feature update. It posts "Update installed" with the newest What's New
+  item, such as "Public Beta · <first item>, and 4 more" (not the commit). The "Public Beta 1" to "Public Beta" rename follows the same rule.
+- **Same or lower `version`, same public name:** a quiet fix, silent as in Rev 8.
+- `nightly-` builds and builds with another name are unchanged.
+- The new key `last-run-release` (int, default 0, no Settings row) holds the last run's `metadata.json` version, saved together
+  with `last-run-version`. Version 72 and older never saved it, so their first update to 73 or later is announced.
+- **Releasing one:** raise `version`, add a What's New entry on Dev, then `tools/release-stable.sh --version-name "Public Beta" --yes
+  "<summary>"` without `--quiet`. A quiet update never raises `version`.
+- **Tests:** `tools/update-notice-test.js` (72 to 73, no saved number, same number, rename, body text) and the updateNotice probe steps.

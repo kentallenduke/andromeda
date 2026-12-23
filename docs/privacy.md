@@ -11,6 +11,9 @@ anything about you. It goes online or talks to other devices only for the things
 - **Weather** comes from GNOME's own weather service, the same one GNOME's clock uses. GNOME asks
   MET Norway (the Norwegian Meteorological Institute), OpenWeatherMap and aviation weather reports
   (METAR) for the weather at your weather location, or in a city you search for in the app drawer. Andromeda adds no weather sources of its own.
+- **At a Glance** reads your calendar, and on the day of a flight any boarding passes in Downloads, on this
+  computer only. Pressing **Map** on an event opens its address in GNOME Maps or, if that isn't installed,
+  on openstreetmap.org in your browser.
 - **Album art** for what's playing is downloaded from the address your music app provides.
 - **Glint** sends what you select to the assistant you chose, on that assistant's website and under
   your account there. You sign in to it in a separate window.
@@ -19,9 +22,11 @@ anything about you. It goes online or talks to other devices only for the things
   Andromeda.
 - **Web suggestions** in the app drawer send what you type to the search engine you chose, DuckDuckGo
   (the default) or Google. They're off by default.
-- **Answers from Wikipedia** in the app drawer send what you ask about to Wikipedia. When a definition
-  shows, the word it defines is sent only if you go to the Wikipedia card beside it. They're off until you
-  allow them. The definitions come from a dictionary on your computer, so looking one up sends nothing online.
+- **Answers from Wikipedia** in the app drawer send the words, names and questions you look up to Wikipedia
+  when you stop typing, also when a definition shows. If you ask for a definition, as in "define chicken" or
+  "chicken meaning", the word is sent only if you go to the Wikipedia card beside it. They're off until you
+  allow them. The definitions themselves come from a dictionary on your computer. While Wikipedia answers
+  are off, looking one up sends nothing to Wikipedia.
 - **Translations** in the app drawer run on your computer when you have a local model. Otherwise, choosing
   one opens Google Translate in your browser with your text. The voices that read translations aloud are
   downloaded from GitHub and the Python Package Index, then run on your computer.

@@ -70,9 +70,16 @@ class DesktopSnackbar extends St.BoxLayout {
         });
     }
 
-    open(area, scale) {
-        Main.layoutManager.uiGroup.add_child(this);
-        if (this._trackFullscreen) {
+    open(area, scale, parent = null) {
+        if (parent) {
+            // Keep Undo inside the popup's modal grab and above its event list.
+            this.add_style_class_name('chromeos-calendar-glance-snackbar');
+            this.x_align = Clutter.ActorAlign.CENTER;
+            this.y_expand = true;
+            this.y_align = Clutter.ActorAlign.END;
+        }
+        (parent ?? Main.layoutManager.uiGroup).add_child(this);
+        if (this._trackFullscreen && !parent) {
             // Layout manager chrome would look up the monitor now, before the bar is placed on it.
             const sync = () => {
                 const monitor = Main.layoutManager.findMonitorForPoint(area.x + area.width / 2, area.y + area.height / 2);
@@ -82,7 +89,7 @@ class DesktopSnackbar extends St.BoxLayout {
             sync();
         }
         global.focus_manager.add_group(this);
-        const {x, y, width, height} = this.reposition(area, scale);
+        const bounds = parent ? null : this.reposition(area, scale);
         // Pivot/scale updates can force allocation. Set them only on stage.
         this.set_pivot_point(0.5, 1);
         this.set_scale(0.9, 0.9);
@@ -93,7 +100,8 @@ class DesktopSnackbar extends St.BoxLayout {
             return;
         // A null-stage filter also sees presses over Wayland clients. Never consume them
         // (nor a child St.Button's ClickGesture), and never read/force allocation here.
-        if (this._dismissOutside) {
+        if (this._dismissOutside && bounds) {
+            const {x, y, width, height} = bounds;
             this._filter = Clutter.Event.add_filter(null, event => {
                 if (event.type() === Clutter.EventType.BUTTON_PRESS || event.type() === Clutter.EventType.TOUCH_BEGIN) {
                     const [px, py] = event.get_coords();

@@ -258,7 +258,7 @@ export async function drawerAnswers(ext, check) {
                 wikiRequests.push({topic, token, started: GLib.get_monotonic_time()});
                 if (topic === 'Grace Hopper')
                     return new Promise(resolve => { resolveWiki = resolve; });
-                if (topic === 'Mercury' || topic === 'Paris')
+                if (topic === 'Mercury' || topic === 'Paris' || topic === 'apple')
                     return Promise.resolve(null);
                 if (topic === 'george washington')
                     return Promise.resolve(washington);
@@ -358,9 +358,10 @@ export async function drawerAnswers(ext, check) {
 
             await search('what is an apple');
             await until('dictionary answers with Wikipedia on', () => !!card('dictionary'));
-            await wait(550);
+            await until('Wikipedia looks up the dictionary headword', () => wikiRequests.length > 1);
             oneCard('dictionary');
-            check('drawerAnswers: dictionary hit sends nothing', wikiRequests.length === 1);
+            check('drawerAnswers: dictionary hit sends the headword once',
+                wikiRequests.length === 2 && wikiRequests[1].topic === 'apple');
             await search('wiki Mercury');
             await until('disambiguation request finishes', () => wikiRequests.some(request => request.topic === 'Mercury'));
             await paintFrame();
@@ -435,7 +436,7 @@ export async function drawerAnswers(ext, check) {
             settings.set_boolean('drawer-commands', true);
             terminal.set_string('exec', 'true');
             lockdown.set_boolean('disable-command-line', false);
-            for (const [text, match] of [['chickens', () => !!card('dictionary')],
+            for (const [text, match] of [['define chickens', () => !!card('dictionary')],
                 ['Files', () => drawer._appResults.length > 0], ['ls something', () => !!card('command')]]) {
                 const count = wikiRequests.length;
                 await search(text);
@@ -533,7 +534,7 @@ export async function drawerAnswerCarousel(ext, check) {
         const edge = () => row()._drawerButtons.at(-1);
         const texts = actor => searchLabels(actor).map(label => label.text);
         const allButtons = () => drawer._resultButtons.filter(button => row().contains(button));
-        const searchDefinition = async (query = 'chickens') => {
+        const searchDefinition = async (query = 'define chickens') => {
             await search(query);
             await drawer._dictionarySearch;
             await until('definition carousel allocated', () =>
@@ -568,7 +569,7 @@ export async function drawerAnswerCarousel(ext, check) {
             motion.set_string('reduced-motion', 'no-preference');
             state._wikipedia = {
                 search(topic, token) {
-                    return new Promise(resolve => requests.push({topic, token, resolve}));
+                    return new Promise(resolve => requests.push({topic, token, resolve, started: now()}));
                 },
                 thumbnail(url, token) {
                     return new Promise(resolve => photos.push({url, token, resolve}));
@@ -604,10 +605,11 @@ export async function drawerAnswerCarousel(ext, check) {
                 !wiki().mapped && !wiki().can_focus && allButtons().length === 3);
             await shots('answer-carousel-definition', definition);
             // The color schemes in the shots reload the search providers, which restarts the search.
-            await searchDefinition('chicken');
+            await searchDefinition('define chicken');
             carousel = row();
             await wait(550);
-            check('drawerAnswerCarousel: visible edge sends nothing', !requests.length && !drawer._resultRows.has('wikipedia-prompt'));
+            check('drawerAnswerCarousel: define chicken waits for the edge',
+                !requests.length && !state._query.wiki && !drawer._resultRows.has('wikipedia-prompt'));
             await click(edge());
             await settle(1, 'edge click selects Wikipedia');
             check('drawerAnswerCarousel: one request uses the dictionary headword',
@@ -644,7 +646,7 @@ export async function drawerAnswerCarousel(ext, check) {
             wiki().grab_key_focus();
             key(Clutter.KEY_Up);
             await until('Up returns to search', () => drawer._entry.clutter_text.has_key_focus());
-            await searchDefinition('what is a chicken');
+            await searchDefinition();
             await until('web fixture pending', () => !!drawer._webCancellable);
             webRequests.at(-1)(suggestions);
             await until('results can scroll vertically', () =>
@@ -699,7 +701,7 @@ export async function drawerAnswerCarousel(ext, check) {
             finger(0, 0, Clutter.ScrollFinishFlags.HORIZONTAL);
             await settle(1, 'horizontal gesture settles on Wikipedia');
             check('drawerAnswerCarousel: swipe sends one request on release', requests.length === 3 && requests[2].topic === 'chicken');
-            await searchDefinition();
+            await searchDefinition('define chicken');
             check('drawerAnswerCarousel: new search cancels the previous lookup', requests[2].token.is_cancelled());
             requests[2].resolve(article);
             const closing = row();
@@ -795,10 +797,106 @@ export async function drawerAnswerCarousel(ext, check) {
             check('drawerAnswerCarousel: the edge tap reuses the request', requests.length === count + 1);
 
             await drag(wiki(), -0.33);
-            await searchDefinition('chicken');
+            await searchDefinition('define chicken');
             liftTouch();
             check('drawerAnswerCarousel: a new search cancels a held drag',
                 carousel._stopped && !carousel._drag && row().selectedIndex === 0 && requests.length === count + 1);
+
+            save(drawer._searchSettings, 'disable-external');
+            drawer._searchSettings.set_boolean('disable-external', true);
+            settings.set_boolean('drawer-web-suggestions', false);
+            const automaticRequest = async (query, topic = 'chicken') => {
+                const count = requests.length;
+                const started = now();
+                await searchDefinition(query);
+                check(`drawerAnswerCarousel: ${query} starts with the definition and no request`,
+                    definition().mapped && !wiki().mapped && requests.length === count);
+                await until(`automatic lookup for ${query}`, () => requests.length > count);
+                const request = requests[count];
+                check(`drawerAnswerCarousel: ${query} sends ${topic} once after 500 ms`,
+                    requests.length === count + 1 && request.topic === topic && request.started - started >= 500000);
+                return request;
+            };
+
+            for (const query of ['chickens', 'what is a chicken']) {
+                const request = await automaticRequest(query);
+                const requestCount = requests.length;
+                request.resolve(article);
+                await settle(1, `automatic slide for ${query}`);
+                check('drawerAnswerCarousel: the article slides in before its photo and keeps entry focus',
+                    wiki().mapped && texts(wiki()).includes(article.text) && !wiki().child.first_child.last_child.visible &&
+                    drawer._entry.clutter_text.has_key_focus() && allButtons().length === 4 && requests.length === requestCount);
+                const launchCount = launches.length;
+                key(Clutter.KEY_Return);
+                await until(`Enter opens the automatic article for ${query}`, () => !drawer.isOpen);
+                check('drawerAnswerCarousel: Enter launches the automatic article once',
+                    launches.length === launchCount + 1 && launches.at(-1) === article.url);
+            }
+
+            const miss = await automaticRequest('chickens');
+            miss.resolve(null);
+            await until('automatic miss rendered', () => state._query.carousel.status === 'failure');
+            check('drawerAnswerCarousel: automatic miss stays on the definition with no visible message',
+                row().selectedIndex === 0 && definition().mapped && !wiki().mapped);
+            const beforeRetry = requests.length;
+            edge()._drawerActivate();
+            await settle(1, 'selecting Wikipedia retries the automatic miss');
+            check('drawerAnswerCarousel: retry sends the same headword and shows loading',
+                requests.length === beforeRetry + 1 && requests.at(-1).topic === 'chicken' &&
+                texts(wiki()).includes('Looking on Wikipedia…'));
+            requests.at(-1).resolve(null);
+
+            const pending = await automaticRequest('what is a chicken');
+            const beforeVisit = requests.length;
+            edge()._drawerActivate();
+            await settle(1, 'user selects Wikipedia during automatic lookup');
+            check('drawerAnswerCarousel: selecting during the lookup shows loading and reuses the request',
+                texts(wiki()).includes('Looking on Wikipedia…') && requests.length === beforeVisit);
+            edge()._drawerActivate();
+            await settle(0, 'user returns to the definition before the reply');
+            pending.resolve(article);
+            await until('article rendered behind the edge', () => texts(wiki()).includes(article.text));
+            check('drawerAnswerCarousel: reply respects the user selection without another request',
+                row().selectedIndex === 0 && !wiki().mapped && requests.length === beforeVisit);
+
+            const focused = await automaticRequest('chickens');
+            const copyControl = definition()._drawerButtons.at(-1);
+            copyControl.grab_key_focus();
+            focused.resolve(article);
+            await until('article rendered with focus inside the definition', () => texts(wiki()).includes(article.text));
+            check('drawerAnswerCarousel: automatic reply leaves keyboard focus and selection in the definition',
+                row().selectedIndex === 0 && copyControl.has_key_focus());
+
+            for (const source of ['Copy', 'Enter']) {
+                drawer.close(false);
+                const request = await automaticRequest('chickens');
+                if (source === 'Copy')
+                    await click(definition()._drawerButtons.at(-1));
+                else
+                    key(Clutter.KEY_Return);
+                await until(`${source} copies the definition and keeps entry focus`, () => drawer.isOpen &&
+                    drawer._entry.clutter_text.has_key_focus() && texts(definition()).includes('Copied'));
+                request.resolve(article);
+                await until(`article rendered after ${source}`, () => texts(wiki()).includes(article.text));
+                check(`drawerAnswerCarousel: definition stays selected after ${source}`,
+                    row().selectedIndex === 0 && definition().mapped && drawer._entry.clutter_text.has_key_focus());
+            }
+
+            const terminal = new Gio.Settings({schema_id: 'org.gnome.desktop.default-applications.terminal'});
+            const lockdown = new Gio.Settings({schema_id: 'org.gnome.desktop.lockdown'});
+            save(settings, 'drawer-commands');
+            save(terminal, 'exec');
+            save(lockdown, 'disable-command-line');
+            settings.set_boolean('drawer-commands', true);
+            terminal.set_string('exec', 'true');
+            lockdown.set_boolean('disable-command-line', false);
+            const echo = await automaticRequest('echo', 'echo');
+            echo.resolve({title: 'Echo', description: '', text: 'An echo is a reflection of sound.',
+                thumbnail: null, url: 'https://en.wikipedia.org/wiki/Echo'});
+            await settle(1, 'automatic article selected with a Commands row');
+            const command = drawer._resultRows.get('command');
+            check('drawerAnswerCarousel: an automatic article keeps the definition rank for Enter',
+                command && drawer._firstSearchResult() === command);
         } finally {
             if (touchDown)
                 liftTouch();

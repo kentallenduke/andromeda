@@ -95,6 +95,7 @@ class DrawerAnswerCarousel extends St.Widget {
         this._drag = this._touchSwipe = null;
         this._scrollTimeout = 0;
         this._wheelDelta = this._wheelTime = 0;
+        this._used = false;
         this._stopped = false;
         this._onSelect = onSelect;
         this._onChange = (render, focus) => onChange(this, render, focus);
@@ -105,6 +106,14 @@ class DrawerAnswerCarousel extends St.Widget {
         ];
         for (const item of this._items)
             this.add_child(item);
+        // Clicks, Space and Enter from the search field all copy through here.
+        for (const button of definition._drawerButtons) {
+            const activate = button._drawerActivate;
+            button._drawerActivate = () => {
+                this._used = true;
+                activate();
+            };
+        }
         this._items[0].setSelected(true);
         this._items[1].setSelected(false);
         this._syncPosition();
@@ -115,6 +124,10 @@ class DrawerAnswerCarousel extends St.Widget {
 
     get selectedIndex() {
         return this._selected;
+    }
+
+    get choseWikipedia() {
+        return this._selected === 1 && this._used;
     }
 
     get rtl() {
@@ -151,10 +164,20 @@ class DrawerAnswerCarousel extends St.Widget {
     }
 
     select(index) {
-        if (this._stopped || this._drag || index === this._selected)
+        if (this._stopped || this._drag)
+            return;
+        this._used = true;
+        if (index === this._selected)
             return;
         this._cancelScroll();
         this._slideTo(index, motionTime(300), STANDARD);
+    }
+
+    showWikipediaAutomatically() {
+        const focus = global.stage.key_focus;
+        if (this._used || this._stopped || this._selected === 1 || focus && this.contains(focus))
+            return;
+        this._slideTo(1, motionTime(300), STANDARD);
     }
 
     setWikipediaCard(card, loading) {
@@ -322,6 +345,7 @@ class DrawerAnswerCarousel extends St.Widget {
         const travel = answerCarouselTravel(this._width, scale);
         if (!travel)
             return false;
+        this._used = true;
         this._cancelScroll();
         this._stopTimeline('_timeline');
         // Start from the current position, even when catching a moving card.
@@ -386,6 +410,7 @@ class DrawerAnswerCarousel extends St.Widget {
             // The drawer's own handler takes a vertical gesture and keeps it until it ends.
             if (Math.abs(dx) <= Math.abs(dy))
                 return Clutter.EVENT_PROPAGATE;
+            this._used = true;
             this._scroll = {start: Math.round(Math.clamp(this._position, 0, 1)), raw: this._rawPosition(),
                 samples: [{time, position: this._position}]};
             this._stopTimeline('_timeline');
@@ -404,8 +429,7 @@ class DrawerAnswerCarousel extends St.Widget {
         if (finished || (!dx && !dy && !flags)) {
             this._endScroll();
         } else {
-            // Resting fingers send nothing. Without a finish event, return to the selected card:
-            // only a release may choose Wikipedia, because that sends the word.
+            // Without a finish event, return to the selected card. A manual lookup starts on release.
             this._scrollTimeout = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 1000, () => {
                 this._scrollTimeout = 0;
                 this._endScroll(this._selected);

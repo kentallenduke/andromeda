@@ -1163,3 +1163,11 @@ User, 2026-12-22: "Merge this to v72". Dev: `"version": 72` stays, `"version-nam
 same name, with this entry's items at the top of the "Public Beta" entry: `tools/release-stable.sh --quiet --add-items --version-name "Public Beta"`.
 **In:** 155 F (local model setup under the translate row and in Settings), 159 Rev 2 (plain names, finger swipe), a FAQ answer on app streaming.
 Dev's What's New drops nightly-12212026 (cap 10). Checked with unit tests, lint and targeted probes; no full sweep.
+
+## *Rev 84* nightly-12232026, version 73 (2026-12-23)
+User, 2026-12-23: "this shouldn't be a silent beta update, this is a new feature update". Dev: `"version": 73` (and `Release: 73` in
+`packaging/andromeda.spec`), `"version-name": "nightly-12232026"`. Public: the same tree under the same name, not quiet, so the higher version
+shows "Update installed" (spec 122 Rev 11): `tools/release-stable.sh --version-name "Public Beta"`. **In:** 121 Rev 5, 6 and 8 (ranked At a Glance,
+flight day and boarding, dismiss, second line, timers, alarms, phone battery, bookings), 159 Rev 3 (Wikipedia before the dictionary), 122 Rev 11.
+**Not in:** 121 Rev 7 (time to leave). What's New leaves out hotel and restaurant bookings, because Gmail's event titles aren't confirmed.
+Dev's What's New drops its oldest entry (cap 10). Checked with unit tests, lint and targeted probes; no full sweep (user's choice).

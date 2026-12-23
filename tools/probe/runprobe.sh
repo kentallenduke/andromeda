@@ -697,6 +697,7 @@ except (OSError, ValueError):
 if version and isinstance(commit, str) and re.fullmatch(r'[a-f0-9]{40}|[a-f0-9]{64}', commit):
     version = f'{version} {commit}'
 print(f'last-run-version={json.dumps(version, ensure_ascii=False)}')
+print(f'last-run-release={int(metadata.get("version") or 0)}')
 PY_BUILD
 fi
 for name in ANDROMEDA_PRETEND ANDROMEDA_SETUP_DRY_RUN_FAIL; do
