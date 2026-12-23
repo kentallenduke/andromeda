@@ -1039,6 +1039,10 @@
       <default>false</default>
       <summary>Show time to leave for saved places</summary>
     </key>
+    <key name="glance-travel-asked" type="b">
+      <default>false</default>
+      <summary>The travel time prompt has been answered</summary>
+    </key>
     <key name="glance-travel-mode" type="s">
       <choices><choice value="car"/><choice value="transit"/></choices>
       <default>'car'</default>

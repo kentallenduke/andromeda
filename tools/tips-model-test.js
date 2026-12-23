@@ -101,12 +101,12 @@ assert(capped.length === 20 && capped[0].version === 'nightly-10202027' &&
 print('PASS: Tips update release notes validation, sorting, filtering and caps');
 
 let neighbors = pagerNeighbors(visibleTips(settings), 'glint');
-assert(neighbors.previous.id === 'dictation' && neighbors.next.id === 'swoop-share', 'Pager wraps at the first tip');
+assert(neighbors.previous.id === 'time-to-leave' && neighbors.next.id === 'swoop-share', 'Pager wraps at the first tip');
 enabled.delete('drawer-web-suggestions');
 neighbors = pagerNeighbors(visibleTips(settings), 'phone-link');
 enabled.add('drawer-web-suggestions');
 assert(neighbors.next.id === 'keyboard-quarters', 'Pager skips hidden tips');
-neighbors = pagerNeighbors(visibleTips(settings), 'dictation');
+neighbors = pagerNeighbors(visibleTips(settings), 'time-to-leave');
 assert(neighbors.next.id === 'glint', 'Pager wraps at the last tip');
 assert(!pagerNeighbors([tip('dictation')], 'dictation').next && !pagerNeighbors(TIPS, 'unknown').previous,
     'One visible tip and unknown tips have no neighbors');
@@ -116,6 +116,11 @@ assert(tipDetail(tip('dictation'), settings).experimental &&
 enabled.add('rambler-enabled');
 assert(!tipDetail(tip('dictation'), settings).experimental && tipDetail(tip('dictation'), settings).body === tip('dictation').body,
     'Enabling Dictation restores its regular detail');
+assert(tipDetail(tip('time-to-leave'), settings).settingsLabel === 'Turn on in Settings' &&
+    tipDetail(tip('time-to-leave'), settings).off && tipDetail(tip('time-to-leave'), settings).body.includes("It's off until you turn it on"), 'Time to leave says it is off');
+enabled.add('glance-travel');
+assert(tipDetail(tip('time-to-leave'), settings).settingsLabel === 'Time to leave settings' &&
+    tipDetail(tip('time-to-leave'), settings).body === tip('time-to-leave').body, 'Time to leave links to its settings once on');
 enabled.add('cursor-shake-enabled');
 assert(tipDetail(tip('glint'), settings).steps[0].text === GLINT_SHAKE_STEP, 'Glint shows the keyboard-only step with Shake enabled');
 const maximize = SHORTCUT_GROUPS.find(({title}) => title === 'Windows').rows.find(({key}) => key === 'maximize');

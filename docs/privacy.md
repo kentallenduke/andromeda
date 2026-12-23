@@ -14,7 +14,8 @@ anything about you. It goes online or talks to other devices only for the things
 - **At a Glance** reads your calendar, and on the day of a flight any boarding passes in Downloads, on this
   computer only. Pressing **Map** on an event opens its address in GNOME Maps or, if that isn't installed,
   on openstreetmap.org in your browser. **Time to leave** is a separate, optional part of At a Glance.
-- **Time to leave** is off by default. Pressing **Travel time** sends the event's address to OpenStreetMap
+- **Time to leave** is off by default. The **Travel time** button asks before anything is sent.
+  Pressing **Travel time** when the feature is on sends the event's address to OpenStreetMap
   Nominatim (`nominatim.openstreetmap.org`) with a search area rounded to whole degrees when a start is known.
   Applying a starting address in Settings sends that address to Nominatim once. For places you've saved,
   Andromeda can check a route within three hours of an event and check again if your current location has moved.

@@ -441,6 +441,12 @@ equal([offer.clock, offer.lock, offerText.clockTitle, offerText.lockTitle, offer
     [null, null, '', '', 'Dentist', '15:00 · Oak Street Clinic', 'Dentist', 'At 15:00 · Oak Street Clinic', 'Dentist',
         'At 15:00 · Oak Street Clinic', ''], 'offer keeps the calendar treatment and does not appear on the clock or lock screen');
 equal(offerText.widgetStatusLead, 'At 15:00', 'the small widget can keep the offer time whole when the place is too wide');
+const lateDentist = event('Late dentist', 500, 540);
+for (const [offer, kinds] of [[true, ['travel-offer', 'alarm']], ['ask', ['alarm', 'travel-offer']]]) {
+    equal(glanceCandidates({now: at(360), events: [lateDentist], clocks: [alarmWidget],
+        details: new Map([[lateDentist.id, {...dentistDetails, offer}]])}).map(state => state.kind), kinds,
+    'an unanswered question gives way to the next alarm');
+}
 const offerDismissed = {...offered, dismissed: new Set([glanceDismissKey(offer)])};
 equal([glanceDismissExpiry(offer), stateAt(offerDismissed, 0), stateAt(offerDismissed, 130).kind],
     [+dentist.date / 1000, null, 'event-ahead'], 'offer dismissal lasts until the start and preserves the ordinary event');

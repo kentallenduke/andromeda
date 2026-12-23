@@ -83,11 +83,14 @@ export function pagerNeighbors(tips, id) {
 
 export function tipDetail(tip, settings) {
     const experimental = tip.id === 'dictation' && !settings.get_boolean('rambler-enabled');
+    const travelOff = tip.id === 'time-to-leave' && !settings.get_boolean('glance-travel');
     const shake = tip.id === 'glint' && settings.get_boolean('cursor-shake-enabled');
     return {
         experimental,
-        body: experimental ? `${tip.body} It's in Beta and off until you turn it on in Settings.` : tip.body,
-        settingsLabel: experimental ? 'Turn on in Settings' : `${tip.title} settings`,
+        off: experimental || travelOff,
+        body: experimental ? `${tip.body} It's in Beta and off until you turn it on in Settings.`
+            : travelOff ? `${tip.body} It's off until you turn it on, because it sends the address and your rounded location to online services.` : tip.body,
+        settingsLabel: experimental || travelOff ? 'Turn on in Settings' : tip.settingsLabel ?? `${tip.title} settings`,
         steps: shake ? [{...tip.steps[0], text: GLINT_SHAKE_STEP}, ...tip.steps.slice(1)] : tip.steps,
     };
 }

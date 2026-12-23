@@ -105,6 +105,13 @@ class Signals {
     get_int(key) { return this.settings[key] ?? 0; }
     get_int64(key) { return this.get_int(key); }
     get_strv(key) { return this.settings[key] ?? []; }
+    set_boolean(key, value) {
+        if (this.get_boolean(key) !== value) {
+            this.settings[key] = value;
+            this.emit(`changed::${key}`);
+        }
+        return true;
+    }
     set_strv(key, value) { this.settings[key] = value; this.emit(`changed::${key}`); return true; }
 }
 
@@ -460,20 +467,20 @@ const travelSession = Object.assign(new Signals(), {isLocked: false, isGreeter: 
 const travelClock = new Signals();
 const tripEvent = event('dentist', 180, 220, 'Dentist');
 const tripDetails = {address: true, place: 'Dentist', location: 'Dentist, 214 Oak St, Springfield', link: null};
-let calendarUpdate, snapshots, route, pressedEvent, undone, stopped;
-let travelLookups = 0, travelActive = false, busy = false, edge = Infinity;
+let calendarUpdate, snapshots, route, pressedEvent, pressedLocation, undone, stopped;
+let travelLookups = 0, travelCalls = 0, travelActive = false, busy = false, edge = Infinity;
 const travel = {
     changed: null,
     setActive(active) { travelActive = active; },
-    setEvents(events) { snapshots = events; },
-    travel: (_event, _details, time) => route && time >= edge ? route : {offer: true},
-    nextEdge: () => edge,
-    busy: () => busy,
-    press: async item => { pressedEvent = item; return {kind: 'saved'}; },
+    setEvents(events) { travelCalls++; snapshots = events; },
+    travel: (_event, _details, time) => { travelCalls++; return route && time >= edge ? route : {offer: true}; },
+    nextEdge: () => { travelCalls++; return edge; },
+    busy: () => { travelCalls++; return busy; },
+    press: async (item, location) => { travelCalls++; pressedEvent = item; pressedLocation = location; return {kind: 'saved'}; },
     undo: token => { undone = token; return true; },
     destroy: () => { stopped = true; },
 };
-now = at(0);
+now = at(-1);
 const tripSource = new GlanceSource(travelSettings, {
     now: () => now, sessionMode: travelSession, wallClock: travelClock, weather: null, notifications, clockSettings,
     loadEvents: async () => (_owner, callback) => {
@@ -485,21 +492,43 @@ const tripSource = new GlanceSource(travelSettings, {
     travel,
 });
 await flush();
-check(!travelLookups && !travelActive && !tripSource.current.action, 'travel off keeps the normal details lead');
+check(!travelLookups && !travelActive && !tripSource.current.action, 'an unasked offer waits for the three-hour edge');
+now = at(0);
+tripSource.tick();
+await flush();
+const target = tripSource.current.action?.target;
+check(travelLookups === 1 && tripSource.current.state.kind === 'travel-offer' && tripSource.current.action.name === 'Dentist' &&
+    tripSource.current.action.label === 'Travel time' && !tripSource.current.action.busy &&
+    !tripSource.current.clockLine.text && !tripSource.current.lockLine.text && !travelActive && !travelCalls,
+    'the unasked offer uses only local details and publishes a named button with no clock or lock line');
+check((await tripSource.pressTravel(target)).kind === 'cancelled' && !travelCalls, 'an unconsented press cannot reach the service');
+const localOfferToken = tripSource.dismiss(tripSource.current.state);
+check(expiresAt(localOfferToken, tripEvent.date) && !tripSource.current.state && !tripSource.isEventDismissed(tripEvent),
+    'dismissing a local offer leaves the ordinary event alone');
+tripSource.undo(localOfferToken);
 travelSession.isLocked = true;
 travelSession.emit('updated');
-travelSettings.settings['glance-travel'] = true;
-travelSettings.emit('changed::glance-travel');
-await flush();
-check(!travelLookups && !travelActive && !tripSource.current.action, 'enabling while locked does not look up details');
+check(!tripSource.current.action && !tripSource.answerTravelConsent(true) &&
+    !travelSettings.get_boolean('glance-travel-asked') && !travelCalls, 'locking cancels consent without an answer');
 travelSession.isLocked = false;
 travelSession.emit('updated');
 await flush();
-const target = tripSource.current.action?.target;
-check(travelLookups === 1 && travelActive && snapshots[0].details.location === tripDetails.location &&
+check(tripSource.current.action?.target === target, 'unlock restores an unanswered offer');
+now = at(130);
+tripSource.tick();
+check(tripSource.current.action?.label === 'Travel time' && tripSource.answerTravelConsent(false) &&
+    tripSource.current.action?.label === 'Map' && travelSettings.get_boolean('glance-travel-asked') &&
+    !travelSettings.get_boolean('glance-travel') && !travelCalls, 'No thanks restores Map without calling the service');
+now = at(0);
+tripSource.tick();
+check(!tripSource.current.state && !tripSource.current.action && !tripSource.answerTravelConsent(true),
+    'an answered prompt suppresses the early state and ignores another answer');
+travelSettings.set_boolean('glance-travel-asked', false);
+check(tripSource.answerTravelConsent(true) && travelSettings.get_boolean('glance-travel') &&
+    travelSettings.get_boolean('glance-travel-asked') && travelActive && snapshots[0].details.location === tripDetails.location &&
     tripSource.current.state.kind === 'travel-offer' && tripSource.current.action?.name === 'Dentist' &&
     tripSource.current.action.label === 'Travel time' && !tripSource.current.action.busy && !tripSource.current.lockLine.text,
-    'unlock uses the three-hour lead and publishes a named offer without a lock line');
+    'Turn on records consent and switches to offers from the active service');
 const offerToken = tripSource.dismiss(tripSource.current.state);
 check(expiresAt(offerToken, tripEvent.date) && snapshots[0].offerDismissed && !snapshots[0].dismissed && !tripSource.current.state,
     'offer dismissal is passed to the service separately from the event dismissal');
@@ -508,10 +537,13 @@ busy = true;
 travel.changed();
 check(tripSource.current.action.busy && tripSource.current.action.target === target, 'busy updates keep the action target and label');
 const replacementTrip = {...tripEvent};
+calendarUpdate({events: [replacementTrip], available: true, loading: false, pending: true, now});
+check(snapshots[0].pending && (await tripSource.pressTravel(target)).kind === 'saved' &&
+    pressedEvent === replacementTrip && pressedLocation === tripDetails.location,
+    'the original press reaches the service with the expected location while replacement details are pending');
 calendarUpdate({events: [replacementTrip], available: true, loading: false, pending: false, now});
 await flush();
-check(tripSource.current.action.target === target && await tripSource.pressTravel(target).then(value => value.kind) === 'saved' &&
-    pressedEvent === replacementTrip, 'press resolves the latest event with the same target and needs no actor');
+check(tripSource.current.action.target === target, 'the offer retains its target across calendar refresh');
 check(tripSource.undoTravel('place') && undone === 'place', 'the source forwards travel Undo');
 route = {leaveBy: at(60), mode: 'car', minutes: 20};
 now = at(60);
@@ -532,9 +564,29 @@ check(!travelActive && tripSource.current.lockLine.text === 'Dentist leave now' 
     'locking preserves the cached route line and removes actions');
 pressedEvent = null;
 check((await tripSource.pressTravel(target)).kind === 'cancelled' && !pressedEvent, 'a stale press cannot call the locked service');
-travelSettings.settings['glance-travel'] = false;
-travelSettings.emit('changed::glance-travel');
+travelSettings.set_boolean('glance-travel', false);
 check(!tripSource.current.lockLine.text, 'turning off drops cached travel from the source immediately');
+travelSettings.set_boolean('glance-travel-asked', false);
+travelSettings.set_boolean('glance-travel', true);
+check(travelSettings.get_boolean('glance-travel-asked') && !travelActive, 'enabling from Settings records the answer even while locked');
+travelSettings.set_boolean('glance-travel', false);
+check(travelSettings.get_boolean('glance-travel-asked'), 'turning travel off keeps the answer');
+travelSession.isLocked = false;
+travelSession.emit('updated');
+const unlinked = {...tripEvent, id: 'unlinked'};
+const remote = {...tripEvent, id: 'remote'};
+tripSource._lookup = async id => id === remote.id ? {...tripDetails, link: meet} : tripDetails;
+travelSettings.set_boolean('glance-travel-asked', false);
+now = at(0);
+calendarUpdate({events: [remote], available: true, loading: false, pending: false, now});
+await flush();
+check(!tripSource.current.state, 'a meeting link excludes the local offer even at the three-hour edge');
+calendarUpdate({events: [unlinked], available: true, loading: false, pending: false, now});
+await flush();
+const goneTarget = tripSource.current.action.target;
+calendarUpdate({events: [], available: true, loading: false, pending: false, now});
+check(tripSource.answerTravelConsent(true) && (await tripSource.pressTravel(goneTarget)).kind === 'cancelled' && !pressedEvent,
+    'Turn on still answers the prompt when the event has gone');
 tripSource.destroy();
 check(stopped, 'destroy releases the injected travel service');
 

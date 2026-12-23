@@ -283,7 +283,7 @@ function detailPage(tip, {art, icon, readShortcut, settings, session, showTip, o
             tryIt.visible = session.available;
         if (prefs) {
             prefs.label = state.settingsLabel;
-            if (state.experimental)
+            if (state.off)
                 prefs.add_css_class('suggested-action');
             else
                 prefs.remove_css_class('suggested-action');
@@ -510,7 +510,7 @@ export function createTipsWindow(application, {extensionDir, settings, session, 
             updateDetail();
         } else if (key === 'tips-used' || key === 'tips-seen-version') {
             home.update();
-        } else if (key === 'rambler-enabled' || key === 'cursor-shake-enabled') {
+        } else if (key === 'rambler-enabled' || key === 'glance-travel' || key === 'cursor-shake-enabled') {
             updateDetail();
         } else if (localShortcutKeys.has(key)) {
             updateShortcuts();

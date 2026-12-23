@@ -373,3 +373,9 @@ User: "For What's new, only track the previous 3 updates."
 
 ## Rev (2026-12-23): public What's New goes by day
 In public builds the older rows on the What's new page are titled with their date and hide the build name. See spec 122 Rev 12.
+
+## Rev (2026-12-23): a time to leave tip (user yes, 12-23)
+Last in the catalog, after `dictation`: id `time-to-leave`, title "Know when to leave", icon `mark-location-symbolic`, no scene, no shortcut, no Try it,
+`prefsPage` `top-bar/glance-travel`. Like `dictation` it has no `featureKey`: it stays visible while the feature is off, because it is one way to find it.
+While `glance-travel` is off, the body adds "It's off until you turn it on, because it sends the address and your rounded location to online services."
+and the button reads "Turn on in Settings"; once on, it reads "Time to leave settings". Pressing Travel time with the feature on marks it used.

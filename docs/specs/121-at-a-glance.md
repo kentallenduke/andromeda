@@ -542,3 +542,28 @@ a long title would have cut the time.
 - At text size 1.5, the 4×1 widget shows Travel time and the event's time whole and cuts the date to a few letters.
 - At text size 1.5, a four-column large widget cuts most of a long event name in the detail line ("…t wit… · about 20 min by car"). The minutes always stay whole.
 - No manual travel minutes and no remote off switch: refusals by the services are honored instead.
+
+## Rev 9 (2026-12-23): Travel time asks first
+User 12-23: time to leave stays off by default, but nothing in At a Glance said it existed. The offer now also shows while it is off, and the first press explains what is sent and asks. Nothing is sent before **Turn on**.
+
+- Key `glance-travel-asked` (b, false, no row, kept by Reset like `drawer-web-suggestions-asked`): the question has been answered. Turning `glance-travel` on anywhere, including in Settings, also sets it, so turning it off later doesn't bring the offer back.
+- While `glance-travel` and `glance-travel-asked` are both off, an event gets the `travel-offer` state and the **Travel time** button under the same rules as in Rev 7: timed, an address, no meeting link, no flight or hotel, within 3 h before its start, not dismissed. The event's own details are read from the calendar 3 h ahead for this, which is local. The travel service stays inactive: it loads and saves nothing, asks for no location and sends no request. Never on the lock or login screen.
+- Until it is answered the offer ranks last, after `alarm`, so a question never pushes out a flight, tomorrow's first event or the next alarm. After Turn on it has its Rev 7 rank.
+- The button's accessible name stays `Find the travel time to ${place}`.
+- A press opens a modal dialog and changes nothing by itself:
+  - Title: `Know when to leave?`
+  - Body: `To show travel times, Andromeda sends this event's address to OpenStreetMap, and your rounded location to a routing service. It checks the route again before events at places you've looked up. These services see your IP address and may keep logs for a few days.`
+  - Second line: `You can change this in Settings, under Top Bar.`
+  - Buttons: `No thanks` and `Turn on`. The keyboard focus starts on `No thanks`.
+- **Turn on** sets both keys and carries on with the same press, so the reply of Rev 7 follows without a second press. If the event is gone by then, it only turns on.
+- **No thanks** sets `glance-travel-asked`. The offer goes away on every surface at once and Map comes back. Settings still has the switch.
+- Escape, locking the screen, or the source going away closes the dialog without an answer; the next press asks again. Only one dialog is open at a time, and it closes if `glance-travel` or `glance-travel-asked` changes elsewhere.
+- The × on the offer hides it for that event only, as before.
+
+### Checks
+- Pure and source tests: no offer once asked; the offer's window and exclusions while off; no call on the travel service before Turn on; both answers; Settings turning it on sets `glance-travel-asked`.
+- Probe `spec121Leave`: the offer while off on the calendar card and both widgets, the dialog's text fits at 1.667 and 2 and at text 1.25 and 1.5, Escape, No thanks, Turn on with the reply following, locking closes it.
+
+### Known limits (Rev 9)
+- If the widget whose button was pressed goes away while the question is open (for example widgets turned off by another program), the question stays and its answer still counts. The reply isn't shown then.
+- Searching Explore finds the tip by its fixed text, not by the sentence about being off, as with Dictation.

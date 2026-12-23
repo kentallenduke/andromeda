@@ -52,7 +52,7 @@ const KEPT = [
     'files-preview-width-chars', 'files-quick-share-seen', 'files-show-system-drives', 'files-sidebar-hidden',
     // Setup, update, tips, notices and one-shot requests.
     'capture-gradia-offered', 'dark-theme-override', 'dark-theme-override-until', 'dark-theme-wallpaper-change', 'desktop-clear-request',
-    'drawer-web-suggestions-asked', 'drawer-wikipedia-asked',
+    'drawer-web-suggestions-asked', 'drawer-wikipedia-asked', 'glance-travel-asked',
     'extension-guard-allowed', 'extension-warnings-shown', 'magic-pointer-setup-done',
     'magic-pointer-vision-python', 'prefs-initial-page', 'prefs-initial-search', 'qs-tiles-seen',
     'rambler-ready-notified', 'redundant-apps-notified', 'session-restore-handled', 'setup-choices',
@@ -95,6 +95,9 @@ try {
     const settings = new Gio.Settings({settings_schema: schema, backend});
     const changed = new Set();
     settings.connect('changed', (_settings, key) => changed.add(key));
+    assert(!settings.get_boolean('glance-travel-asked'), 'travel consent starts unanswered');
+    settings.set_boolean('glance-travel-asked', true);
+    settings.set_boolean('glance-travel', true);
     settings.set_boolean('dynamic-color-enabled', !settings.get_boolean('dynamic-color-enabled'));
     settings.set_boolean('desk-label-enabled', false);
     settings.set_string('desk-switcher-placement', 'gnome');
@@ -119,6 +122,8 @@ try {
         assert(settings.get_user_value(key) === null, `${key} is back to its default`);
     assert(settings.get_boolean('clipboard-added-super-c') && settings.get_boolean('clipboard-took-super-v'),
         'The stock calendar shortcut ownership records stay');
+    assert(settings.get_boolean('glance-travel-asked') && !settings.get_boolean('glance-travel'),
+        'Reset turns Time to leave off and keeps the answer');
     assert(settings.get_user_value('desk-label-enabled')?.get_boolean() === false, 'the stored legacy toggle stays');
     assert(settings.get_user_value('desk-switcher-placement')?.get_string()[0] === 'gnome', 'the stored placement stays');
     assert(settings.get_string('setup-stage') === 'finished', 'setup-stage stays');

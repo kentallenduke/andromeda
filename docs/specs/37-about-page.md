@@ -1183,3 +1183,9 @@ Dev: `"version": 73` stays, `"version-name": "nightly-12232026-3"`. **In:** 121 
 Public: a quiet update under the same name on the same day (user: "Time to leave should be in public"), with this entry's item at the top of the
 "Public Beta" entry: `tools/release-stable.sh --quiet --add-items --version-name "Public Beta"`. **Not in:** spec 161 (widgets), Dev only for now.
 Dev's What's New drops its oldest entry (cap 10). Checked with unit tests, lint and targeted probes; no full sweep (user's choice).
+
+## *Rev 87* nightly-12232026-4, still version 73 (2026-12-23)
+Dev: `"version": 73` stays, `"version-name": "nightly-12232026-4"`. Public: a quiet update under the same name:
+`tools/release-stable.sh --quiet --add-items --version-name "Public Beta"`. **In:** 121 Rev 9 (Travel time asks before anything is sent), 113 (the "Know when to leave" tip).
+122 Rev 12 (public What's New by day) went out just before it, to Dev without a new nightly name and to public with `--catalog`. **Not in:** spec 161 (widgets), Dev only for now.
+Dev's What's New drops its oldest entry (cap 10). Checked with unit tests, lint and targeted probes; no full sweep (user's choice).

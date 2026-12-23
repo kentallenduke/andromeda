@@ -3,7 +3,7 @@ import GLib from 'gi://GLib';
 
 import {TravelService} from '../lib/travelService.js';
 import {emptyTravelData, readTravelData, travelStore} from '../lib/travelStore.js';
-import {placeKey} from '../lib/travelPlaces.js';
+import {canOfferTravel, placeKey} from '../lib/travelPlaces.js';
 import {PLACE_LIFETIME} from '../lib/travelTime.js';
 
 const minute = 60_000;
@@ -31,7 +31,7 @@ function check(condition, message) {
 
 function harness(data = emptyTravelData(), configured = {}, loading = Promise.resolve()) {
     let now = at(0), elapsed = 0, active = true, allowed = true, online = true, networkChanged;
-    let entries = [], start = home, fixes = 0, aborted = 0, saved = JSON.stringify(data);
+    let entries = [], start = home, fixes = 0, aborted = 0, loads = 0, saves = 0, saved = JSON.stringify(data);
     const requests = [];
     const options = {mode: 'car', startType: 'location', start: null, cleared: 0, ...configured};
     const service = new TravelService({
@@ -39,8 +39,8 @@ function harness(data = emptyTravelData(), configured = {}, loading = Promise.re
             get: (url, cancel) => new Promise(resolve => requests.push({url, cancel, resolve, at: +now})),
             abort: () => aborted++,
         },
-        store: {load: () => loading.then(() => readTravelData(saved)),
-            save: async value => { saved = JSON.stringify(value); return true; }},
+        store: {load: () => { loads++; return loading.then(() => readTravelData(saved)); },
+            save: async value => { saves++; saved = JSON.stringify(value); return true; }},
         options: () => options,
         now: () => now,
         elapsed: () => elapsed,
@@ -63,6 +63,8 @@ function harness(data = emptyTravelData(), configured = {}, loading = Promise.re
         get now() { return now; },
         get fixes() { return fixes; },
         get aborted() { return aborted; },
+        get loads() { return loads; },
+        get saves() { return saves; },
         setStart: value => { start = value; },
         setActive: value => { active = value; sync(); },
         setAllowed: value => { allowed = value; sync(); },
@@ -79,6 +81,92 @@ const seeded = () => {
     data.places[key] = found;
     return data;
 };
+
+check(!canOfferTravel(dentist, details, at(0, -1), false, false) &&
+    canOfferTravel(dentist, details, at(0), false, false) &&
+    canOfferTravel(dentist, details, at(180, -1), false, false) &&
+    !canOfferTravel(dentist, details, at(180), false, false), 'travel offers start exactly three hours out and stop at the event start');
+for (const [item, info, dismissed, offerDismissed] of [
+    [event('all day', 180, {allDay: true}), details],
+    [event('flight', 180, {summary: 'Flight to Denver (UA 1234)'}), details],
+    [event('hotel', 180, {summary: 'Stay at Oak Lodge', end: at(180 + 1440)}), details],
+    [dentist, {...details, link: 'https://meet.google.com/abc-defg-hij'}],
+    [dentist, {...details, address: false}],
+    [dentist, {...details, location: ''}],
+    [dentist, details, true],
+    [dentist, details, false, true],
+]) {
+    check(!canOfferTravel(item, info, at(0), dismissed, offerDismissed), 'excluded events cannot offer travel, even before consent');
+}
+
+let finishLoading;
+const loadingStore = new Promise(resolve => { finishLoading = resolve; });
+const consent = harness(seeded(), {cleared: 7, startType: 'address'}, loadingStore);
+consent.setActive(false);
+await flush();
+check(!consent.loads && !consent.saves && !consent.fixes && !consent.requests.length,
+    'an inactive service does not touch saved travel data, even with a recorded clear');
+consent.setActive(true);
+consent.send([entry(dentist, null, {pending: true})]);
+const consentPress = consent.service.press(dentist, location);
+check(consent.service.busy(dentist) && consent.loads === 1, 'the first press queues during initial load and calendar refresh');
+finishLoading();
+await flush();
+check(!consent.requests.length && !consent.fixes, 'loading the saved file does not release a press with unconfirmed details');
+consent.send([entry({...dentist})]);
+await flush();
+check(consent.requests.length === 1 && consent.requests[0].url.includes('nominatim'), 'confirmed details release the queued press');
+consent.answer(address);
+check((await consentPress).kind === 'no-start', 'the original press gets the reply after both waits');
+consent.service.destroy();
+
+const waitingOnCalendar = harness();
+waitingOnCalendar.send([entry(dentist, details, {pending: true})]);
+const pendingPress = waitingOnCalendar.service.press(dentist, location);
+check(waitingOnCalendar.show()?.offer && waitingOnCalendar.service.busy(dentist),
+    'a queued press leaves the button visible and busy while the cache and calendar settle');
+await flush();
+waitingOnCalendar.setActive(false);
+waitingOnCalendar.setActive(true);
+waitingOnCalendar.send([entry()]);
+check((await pendingPress).kind === 'cancelled' && !waitingOnCalendar.requests.length && !waitingOnCalendar.fixes,
+    'switching off cancels a pending press even when the cache has already loaded');
+waitingOnCalendar.service.destroy();
+
+let failLoad;
+const loadFailed = harness(emptyTravelData(), {}, new Promise((_resolve, reject) => { failLoad = reject; }));
+loadFailed.send([entry()]);
+const failedLoadPress = loadFailed.service.press(dentist, location);
+failLoad(new Error('Travel store is unreadable'));
+check((await failedLoadPress).kind === 'unavailable' && !loadFailed.requests.length && !loadFailed.fixes,
+    'an unreadable cache resolves the queued press without attempting any request');
+loadFailed.service.destroy();
+
+for (const interruption of ['lock', 'switch off', 'destroy', 'changed address', 'event removed']) {
+    let finish;
+    const loading = new Promise(resolve => { finish = resolve; });
+    const waiting = harness(emptyTravelData(), {}, loading);
+    waiting.send([entry()]);
+    let reply;
+    const press = waiting.service.press(dentist, location).then(value => { reply = value; });
+    if (interruption === 'lock' || interruption === 'switch off') {
+        if (interruption === 'lock')
+            waiting.setAllowed(false);
+        waiting.setActive(false);
+    } else if (interruption === 'destroy') {
+        waiting.service.destroy();
+    } else {
+        waiting.send(interruption === 'event removed' ? [] : [entry(dentist, {...details, location: '80 Other Street'})]);
+    }
+    await flush();
+    check(reply?.kind === 'cancelled', `${interruption} cancels the queued press before the store finishes`);
+    finish();
+    await press;
+    await flush();
+    check(!waiting.requests.length && !waiting.fixes, `${interruption} leaves no work to resume after loading`);
+    if (interruption !== 'destroy')
+        waiting.service.destroy();
+}
 
 let h = harness();
 h.advance(at(-1));

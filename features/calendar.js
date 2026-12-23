@@ -334,11 +334,11 @@ export class CalendarFeature {
         const main = this._stable(new St.Widget({style_class: 'chromeos-calendar-glance-main',
             layout_manager: new GlanceControlsLayout(true)}));
         main.add_child(this._glanceOpen);
-        this._glanceControls = glanceControls(this._glanceCard, 'chromeos-calendar-glance-join', () => {
+        this._glanceControls = glanceControls(this._glanceCard, 'chromeos-calendar-glance-join', button => {
             const {source} = this._glance;
             const {action} = source.current;
             if (action?.label === 'Travel time') {
-                openGlanceAction(action, {source, settings: this._settings, anchor: this._glanceCard, current: () => this._enabled});
+                openGlanceAction(action, {source, settings: this._settings, anchor: this._glanceCard, button, current: () => this._enabled});
             } else if (action) {
                 this._dateMenu.menu.close();
                 openGlanceAction(action);

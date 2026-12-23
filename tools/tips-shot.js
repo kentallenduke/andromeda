@@ -80,8 +80,8 @@ app.connect('activate', () => {
     const {window, showTip, showPage} = tips;
     if (view === 'home' && theme === 'light')
         checkWindow(tips, settings);
-    if (view === 'detail' || view === 'dictation') {
-        showTip(view === 'detail' ? 'glint' : 'dictation');
+    if (view === 'detail' || ['dictation', 'time-to-leave'].includes(view)) {
+        showTip(view === 'detail' ? 'glint' : view);
     } else if (view === 'update') {
         // A fictional update carries a newer release and extra notes for the installed version.
         const addedItem = {title: 'One more change for this version'};

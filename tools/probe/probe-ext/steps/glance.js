@@ -741,7 +741,7 @@ async function spec121Revisions(ext, check) {
         [flight.id, {location: '', boarding: {time: '17:35', gate: 'A4'}}],
     ]);
     const notifications = new Gio.Settings({schema_id: 'org.gnome.desktop.notifications'});
-    const saved = [[settings, 'glance-hide-details'], [settings, 'glance-dismissed'],
+    const saved = [[settings, 'glance-hide-details'], [settings, 'glance-dismissed'], [settings, 'glance-travel-asked'],
         [settings, 'clock-left-weather'], [settings, 'focus-phase-duration'], [settings, 'focus-phase'],
         [settings, 'focus-end-time'], [notifications, 'show-in-lock-screen']]
         .map(([object, key]) => [object, key, object.get_user_value(key)]);
@@ -829,6 +829,7 @@ async function spec121Revisions(ext, check) {
             ? {launch: files => launched.push(files[0].get_uri())} : passHandler(mime, uri);
         settings.set_boolean('glance-hide-details', false);
         settings.set_strv('glance-dismissed', []);
+        settings.set_boolean('glance-travel-asked', true);
         settings.set_boolean('clock-left-weather', false);
         settings.set_boolean('clock-left-weather', true);
         settings.set_int('focus-phase-duration', 0);
@@ -1125,7 +1126,7 @@ async function spec121MoreSources(ext, check) {
     const timedStay = event('rev8-hotel', 'Stay at Oak Lodge', 180, 1320);
     const allDayStay = event('rev8-all-day', 'Stay at Oak Lodge', -2160, 720);
     const previous = {_now: source._now, _weather: source._weather, _lookup: source._lookup};
-    const saved = ['glance-hide-details', 'glance-dismissed', 'focus-phase-duration', 'phone-enabled',
+    const saved = ['glance-hide-details', 'glance-dismissed', 'glance-travel-asked', 'focus-phase-duration', 'phone-enabled',
         'desktop-widgets-enabled'].map(key => [key, settings.get_user_value(key)]);
     const until = (label, predicate) => waitForCheck(`spec121: ${label}`, predicate, check);
     const board = new St.Widget({layout_manager: new Clutter.FixedLayout(), width: 368 * scale, height: 270 * scale});
@@ -1186,6 +1187,7 @@ async function spec121MoreSources(ext, check) {
         source._lookup = async () => ({address: true, place: '214 Oak St', location: '214 Oak St'});
         settings.set_boolean('glance-hide-details', false);
         settings.set_strv('glance-dismissed', []);
+        settings.set_boolean('glance-travel-asked', true);
         settings.set_int('focus-phase-duration', 0);
         settings.set_boolean('desktop-widgets-enabled', true);
         settings.set_boolean('phone-enabled', true);
@@ -1318,6 +1320,7 @@ async function spec121MoreSources(ext, check) {
 async function spec121Leave(ext, check) {
     const {stateObj: {_settings: settings}} = ext;
     const {TravelFetch} = await import(`file://${ext.path}/lib/travelFetch.js`);
+    const {askTravelConsent} = await import(`file://${ext.path}/lib/travelConsent.js`);
     const {GlanceWidget} = await import(`file://${ext.path}/lib/widgets/dashboard.js`);
     const calendar = await featureReady(ext, 'calendar');
     const lockFeature = await featureReady(ext, 'lock-screen');
@@ -1328,7 +1331,7 @@ async function spec121Leave(ext, check) {
     const iface = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
     const notifications = new Gio.Settings({schema_id: 'org.gnome.desktop.notifications'});
     const saved = [[settings, 'glance-hide-details'], [settings, 'glance-dismissed'], [settings, 'glance-travel'],
-        [settings, 'focus-phase-duration'], [notifications, 'show-in-lock-screen']]
+        [settings, 'glance-travel-asked'], [settings, 'tips-used'], [settings, 'focus-phase-duration'], [notifications, 'show-in-lock-screen']]
         .map(([object, key]) => [object, key, object.get_user_value(key)]);
     const sample = new Date();
     sample.setHours(12, 0, 0, 0);
@@ -1404,6 +1407,10 @@ async function spec121Leave(ext, check) {
     const bars = parent => parent?.get_children().filter(actor => actor instanceof St.Widget && actor.has_style_class_name('andromeda-desktop-snackbar')) ?? [];
     const bar = parent => bars(parent).at(-1);
     const noBars = () => !bar(calendar._right) && !bar(Main.uiGroup);
+    const dialog = () => Main.layoutManager.modalDialogGroup.get_children().find(actor =>
+        actor.dialogLayout?._dialog.has_style_class_name('andromeda-travel-consent'));
+    const unanswered = () => !settings.get_boolean('glance-travel') && !settings.get_boolean('glance-travel-asked') &&
+        !presses && !active;
     const until = (message, predicate) => waitForCheck(`spec121 leave: ${message}`, predicate, check, () => ({scale, textScale}));
     const showTime = spec121Time(event.date), leaveTime = spec121Time(plan.leaveBy);
     const stages = [
@@ -1441,7 +1448,8 @@ async function spec121Leave(ext, check) {
         settings.set_strv('glance-dismissed', []);
         settings.set_int('focus-phase-duration', 0);
         notifications.set_boolean('show-in-lock-screen', true);
-        settings.set_boolean('glance-travel', true);
+        settings.set_boolean('glance-travel', false);
+        settings.set_boolean('glance-travel-asked', false);
         await until('calendar watch is ready', () => !!source._releaseEvents);
         restoreEvents = spec121Events(eventSource, () => events);
         Main.uiGroup.add_child(board);
@@ -1469,7 +1477,7 @@ async function spec121Leave(ext, check) {
             compact._pillTitle.clutter_text.get_layout().is_ellipsized() &&
             buttons.every(button => button.label === 'Travel time' && button.accessible_name === `Find the travel time to ${place}` &&
                 spec121TextFits(button.child, button));
-        await until('the offer fits on the calendar and both widgets, with no clock or curtain line', offerFits);
+        await until('the offer fits on the calendar and both widgets while Time to leave is off', () => offerFits() && unanswered());
         if (GLib.getenv('GSETTINGS_BACKEND') === 'keyfile') {
             for (const factor of [1.25, 1.5]) {
                 textScaleChanged = true;
@@ -1483,6 +1491,77 @@ async function spec121Leave(ext, check) {
         settings.set_boolean('glance-hide-details', true);
         await until('privacy keeps the offer on the calendar and widgets only', offerFits);
         settings.set_boolean('glance-hide-details', false);
+
+        const openConsent = async button => {
+            await until('the unanswered Travel time button is ready', () => button.mapped && button.reactive && button.label === 'Travel time');
+            button.emit('clicked', Clutter.BUTTON_PRIMARY);
+            await until('consent closes the calendar and focuses No thanks without activating travel', () => {
+                const decline = dialog()?.buttonLayout.get_first_child();
+                return decline?.mapped && decline.label === 'No thanks' && global.stage.get_key_focus() === decline &&
+                    !menu.isOpen && unanswered();
+            });
+        };
+        const dialogFits = () => {
+            const prompt = dialog();
+            if (!prompt)
+                return false;
+            const surface = prompt.dialogLayout._dialog;
+            const [title, body, hint] = prompt.contentLayout.get_children();
+            const [decline, accept] = prompt.buttonLayout.get_children();
+            return title.text === 'Know when to leave?' &&
+                body.text === "To show travel times, Andromeda sends this event's address to OpenStreetMap, and your rounded location to a routing service. It checks the route again before events at places you've looked up. These services see your IP address and may keep logs for a few days." &&
+                hint.text === 'You can change this in Settings, under Top Bar.' &&
+                decline.label === 'No thanks' && accept.label === 'Turn on' &&
+                [title, body, hint, decline.child, accept.child].every(label => spec121TextFits(label, surface)) &&
+                body.clutter_text.get_layout().get_line_count() > 1;
+        };
+        await openConsent(cardButton);
+        await until('the consent text and buttons fit', dialogFits);
+        if (GLib.getenv('GSETTINGS_BACKEND') === 'keyfile') {
+            for (const factor of [1.25, 1.5]) {
+                textScaleChanged = true;
+                iface.set_double('text-scaling-factor', factor);
+                await until(`the consent text and buttons fit at text scale ${factor}`, () => atTextScale(factor) && dialogFits());
+            }
+            restoreTextScale();
+            await until('the consent dialog fits at the original text scale', () => atTextScale(textScale) && dialogFits());
+        }
+        const keyboard = global.stage.context.get_backend().get_default_seat().create_virtual_device(Clutter.InputDeviceType.KEYBOARD_DEVICE);
+        keyboard.notify_keyval(GLib.get_monotonic_time(), Clutter.KEY_Escape, Clutter.KeyState.PRESSED);
+        keyboard.notify_keyval(GLib.get_monotonic_time(), Clutter.KEY_Escape, Clutter.KeyState.RELEASED);
+        await until('Escape closes consent without an answer', () => !dialog() && unanswered());
+
+        await openConsent(pillButton);
+        settings.set_boolean('glance-travel-asked', true);
+        await until('an external answer closes the dialog without continuing the press', () => !dialog() && !presses &&
+            !settings.get_boolean('glance-travel') && !source.current.action);
+        settings.set_boolean('glance-travel-asked', false);
+
+        set(65);
+        await openConsent(largeButton);
+        dialog()?.buttonLayout.get_first_child().emit('clicked', Clutter.BUTTON_PRIMARY);
+        await until('No thanks records the answer without activating travel', () => !dialog() &&
+            settings.get_boolean('glance-travel-asked') && !settings.get_boolean('glance-travel') && !presses && !active);
+        menu.open({animate: false});
+        await until('No thanks brings back Map on every surface', () => buttons.every(button => button.label === 'Map'));
+        set(0);
+        await until('the answered prompt stays away at the early lead', () => !source.current.action && !source.current.state);
+
+        settings.set_boolean('glance-travel-asked', false);
+        await until('the calendar offer is ready for Turn on', offerFits);
+        const monitor = Main.layoutManager.findIndexForActor(cardButton);
+        await openConsent(cardButton);
+        dialog()?.buttonLayout.get_last_child().emit('clicked', Clutter.BUTTON_PRIMARY);
+        await until('Turn on records the answer and continues the same press', () => !dialog() && !menu.isOpen &&
+            settings.get_boolean('glance-travel-asked') && settings.get_boolean('glance-travel') && active && presses === 1 && !!pending);
+        finish({kind: 'no-route'});
+        const consentBar = await expectBar(Main.uiGroup, "Couldn't find a route", false);
+        await until('the continued press replies on the monitor of the calendar button', () =>
+            consentBar?.has_allocation() && Main.layoutManager.findIndexForActor(consentBar) === monitor);
+        consentBar?.destroy();
+        menu.open({animate: false});
+        await until('the enabled offer fits on every surface', offerFits);
+
         const widths = buttons.map(button => button.allocation.get_width());
         await press(cardButton);
         await until('all offer buttons stay the same width while insensitive', () => menu.isOpen &&
@@ -1567,8 +1646,14 @@ async function spec121Leave(ext, check) {
         check('spec121 leave: destroying a widget drops its late reply', noBars());
 
         await press(cardButton);
-        menu.close({animate: false});
+        // Locking rebuilds the calendar, so the open question and the late reply share this lock.
+        settings.set_boolean('glance-travel-asked', false);
+        let answer;
+        askTravelConsent(source, settings, menu).then(value => { answer = value; });
+        await until('the question is open before the lock', () => dialog()?.mapped && !menu.isOpen);
         shield.lock(false);
+        await until('locking closes the question without an answer', () => !dialog() && answer === null &&
+            !settings.get_boolean('glance-travel-asked'));
         await until('lock curtain is ready and the service is paused', () => !!lock() && !active);
         finish({kind: 'saved', match: place, undo});
         await paintFrame();
@@ -1590,6 +1675,7 @@ async function spec121Leave(ext, check) {
     } finally {
         try {
             pending?.({kind: 'cancelled'});
+            dialog()?.close();
             restoreTextScale();
             menu.close({animate: false});
             if (shield.locked)
