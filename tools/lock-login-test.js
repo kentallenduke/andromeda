@@ -1901,9 +1901,10 @@ print('Greeter full export: current blur, unchanged dedupe, subsequent full expo
             return callbacks.length;
         }}});
     const start = source.indexOf("        if (Main.sessionMode.currentMode !== 'gdm') {");
-    new Function('Main', 'PowerSaverWatch', 'PowerSaverAnimations',
+    new Function('Main', 'PowerSaverWatch', 'PowerSaverAnimations', 'hasBattery', 'LowBatterySaver', 'batteryModel',
         source.slice(start, source.indexOf('        this._syncFeatures();', start))).call(extension, main,
-        class { active = false; destroy() {} }, class { enable() {} disable() {} });
+        class { active = false; destroy() {} }, class { enable() {} disable() {} }, () => true,
+        class { enable() {} disable() {} }, {});
     assert(callbacks.length === 1 && extension._settingsSignals[0] === 1,
         'the toggle listener must belong to the extension and be tracked for disable');
     for (const value of [false, true, false]) {

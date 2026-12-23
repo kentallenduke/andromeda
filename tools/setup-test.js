@@ -3192,7 +3192,8 @@ export async function setupTests() {
         const feature = new RuntimeFeature();
         const runtime = {
             DesktopStartup: RuntimeFeature, SessionCleanup: RuntimeFeature, UnifiedMenus: RuntimeFeature,
-            PowerSaverWatch: RuntimeFeature, PowerSaverAnimations: RuntimeFeature, WindowMenuAnchor: RuntimeFeature,
+            PowerSaverWatch: RuntimeFeature, PowerSaverAnimations: RuntimeFeature, LowBatterySaver: RuntimeFeature,
+            hasBattery: () => true, WindowMenuAnchor: RuntimeFeature,
             PanelEdges: RuntimeFeature, TopBarTooltips: RuntimeFeature,
             glintAssistant, carryAssistantIntoGlint,
             wallpaperBlur: feature, sessionExit: feature, batteryModel: feature,

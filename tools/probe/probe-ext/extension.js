@@ -184,6 +184,7 @@ import {
     loginFooterRev23,
     loginGridRev34,
 } from './steps/login.js';
+import {lowBatterySaver} from './steps/low-battery-saver.js';
 import {media} from './steps/media.js';
 import {motion} from './steps/motion-traces.js';
 import {swipeStuck} from './steps/motion.js';
@@ -3051,6 +3052,7 @@ async function run() {
     await step('previewHoverStable', () => recentFeaturesProbe('previewHoverStable', ext, check));
     await step('qsPowerMenuWidth', () => qsPowerMenuWidth(ext, check));
     await step('powerExtras', () => powerExtras(ext, check));
+    await step('lowBatterySaver', () => lowBatterySaver(ext, check));
     await step('qsLabelMarquee', () => qsLabelMarquee(ext, check));
     await step('largeTextSurfaces', async () => {
         const {largeTextSurfaces} = await import(`file://${ext.path}/tools/probe/largeTextSurfaces.js`);

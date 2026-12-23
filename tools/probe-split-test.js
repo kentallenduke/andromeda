@@ -10,7 +10,7 @@ const read = file => fs.readFileSync(path.join(root, file), 'utf8');
 // Direct calls at run()'s outer indentation, captured at 7ef204771.
 const stepNames = `
 startupModules liveGreeterProbe swipeStuck sliderIconMotion osdMotion hotCorners largeText
-previewHoverStable qsPowerMenuWidth powerExtras qsLabelMarquee largeTextSurfaces widgetLargeText mediaScroll
+previewHoverStable qsPowerMenuWidth powerExtras lowBatterySaver qsLabelMarquee largeTextSurfaces widgetLargeText mediaScroll
 widgetHandles widgetRemoval widgetLimit desktopClearFade qsNightLightLayout qsEdit updateChip updateNotice updateNoticeCommit
 updatePreferences uninstallProgress wifiDialog endSession sessionExit sessionExitLocked sessionRestore
 soundToggles soundTheme readyNotifications driveHealth peripheralBattery notifications emptyNotifications

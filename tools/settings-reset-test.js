@@ -29,7 +29,7 @@ const KEPT = [
     // Stock values that Uninstall and disable() restore from.
     'app-reload-motion', 'bold-text-original', 'charging-sound-theme-original', 'clipboard-added-super-c',
     'clipboard-took-super-v', 'cursor-theme-original', 'dark-theme-power-saver-restore', DISABLED_EXTENSIONS,
-    'power-saver-animations-restore',
+    'low-battery-profile-restore', 'power-saver-animations-restore',
     'stored-mark-1', 'stored-mark-2', 'stored-mark-3', 'stored-mark-uninstall',
     // Agents stays on through reset so its plugins are disconnected by Turn off.
     'addon-agents',
@@ -103,6 +103,7 @@ try {
     settings.set_string('setup-stage', 'finished');
     settings.set_strv('tote-pinned', ['file:///tmp/pinned']);
     settings.set_string('cursor-theme-original', 'Adwaita');
+    settings.set_string('low-battery-profile-restore', 'balanced');
     settings.set_strv(DISABLED_EXTENSIONS, ['ubuntu-dock@ubuntu.com']);
     const motionJournal = JSON.stringify({before: null, temporary: 'reduce'});
     settings.set_string('app-reload-motion', motionJournal);
@@ -122,6 +123,7 @@ try {
     assert(settings.get_string('setup-stage') === 'finished', 'setup-stage stays');
     assert(settings.get_strv('tote-pinned').join() === 'file:///tmp/pinned', 'Stash pins stay');
     assert(settings.get_string('cursor-theme-original') === 'Adwaita', 'saved stock cursor theme stays');
+    assert(settings.get_string('low-battery-profile-restore') === 'balanced', 'saved low-battery profile stays');
     assert(settings.get_strv(DISABLED_EXTENSIONS).join() === 'ubuntu-dock@ubuntu.com', 'guard restore record stays');
     assert(settings.get_string('app-reload-motion') === motionJournal, 'the app reload motion journal stays available for recovery');
     assert(changed.has('dynamic-color-enabled') && changed.has('clipboard-shortcut') && !changed.has('setup-stage'),

@@ -121,6 +121,11 @@
       <default>false</default>
       <summary>Restore app animations after Power Saver</summary>
     </key>
+    <key name="low-battery-profile-restore" type="s">
+      <default>''</default>
+      <choices><choice value=""/><choice value="balanced"/><choice value="performance"/></choices>
+      <summary>Power profile to restore after low-battery Power Saver</summary>
+    </key>
     <key name="keep-display-on-duration" type="i">
       <default>0</default>
       <summary>Keep display on duration in minutes</summary>

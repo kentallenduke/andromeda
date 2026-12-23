@@ -217,15 +217,16 @@ equal(tooltipPosition({x: -125, y: -799, width: 26, height: 33}, size, {x: -800,
 }
 
 equal(batteryTooltipLine(null), null, 'no battery state omits the line');
-for (const [level, attribution, expected] of [
-    [85, null, 'Battery 85%'],
-    [85, 'bolt', 'Battery 85% · Charging'],
-    [85, 'defend', 'Battery 85% · Charging paused'],
-    [85, 'plus', 'Battery 85% · Battery Saver on'],
-    [null, 'question', 'Battery level unknown'],
-    [0, null, 'Battery 0%'],
+for (const [level, attribution, profile, expected] of [
+    [85, null, 'default', 'Battery 85%'],
+    [85, 'bolt', 'charging', 'Battery 85% · Charging'],
+    [85, 'bolt', 'powerSave', 'Battery 85% · Charging\nBattery Saver on'],
+    [85, 'defend', 'charging', 'Battery 85% · Charging paused'],
+    [85, 'plus', 'powerSave', 'Battery 85% · Battery Saver on'],
+    [null, 'question', 'default', 'Battery level unknown'],
+    [0, null, 'error', 'Battery 0%'],
 ]) {
-    equal(batteryTooltipLine({level, attribution}), expected, expected);
+    equal(batteryTooltipLine({level, attribution, profile}), expected, expected);
 }
 
 {

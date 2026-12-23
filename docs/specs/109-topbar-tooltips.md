@@ -29,9 +29,10 @@ tooltip), then a stock-role override, then the item's `accessible_name`. Empty �
 | Keyboard indicator | current input source `displayName` ("English (US)"), fallback "Keyboard" | stock override |
 | Stock a11y, screen sharing, foreign indicators, login a11y button | their `accessible_name` | fallback |
 
-- Battery line (pure function of `{level, attribution}` from `features/battery.js` ~700, formatter in
-  `lib/batteryModel.js`): "Battery 85%"; bolt → " · Charging"; defend → " · Charging paused"; plus → " · Battery
-  Saver on"; question → "Battery level unknown". No battery / feature off → no second line.
+- Battery line uses `{level, attribution, profile}` from `features/battery.js`, formatted in `lib/batteryModel.js`.
+  Default → "Battery 85%"; bolt → "Battery 85% · Charging"; bolt with `powerSave` → "Battery 85% · Charging" and
+  "Battery Saver on" on the next line (one line is cut off with Large Text); defend → "Battery 85% · Charging paused"; plus → "Battery 85% · Battery Saver on";
+  question → "Battery level unknown". No battery / feature off → no second line.
 - **No tooltip** (`_tooltipName = null`): Desk label, Quick Share send/receive/nearby chips, updater chip (text chips
   that already say what they are). Activities stays hidden. Non-reactive items (`setSensitive(false)`) get none.
 - The taskbar keeps its own tooltip system.

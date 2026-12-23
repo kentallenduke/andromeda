@@ -225,21 +225,23 @@ export function readBatteryState(device, profiles, upower, showPercentage = fals
     const state = device.State;
     const pluggedIn = typeof upower?.OnBattery === 'boolean' ? !upower.OnBattery :
         [STATE_CHARGING, STATE_FULLY_CHARGED, STATE_PENDING_CHARGE].includes(device.State);
-    // Same precedence as BatteryInteractor.batteryAttributionType.
+    const powerSave = profiles?.ActiveProfile === 'power-saver';
+    const chargePaused = state === STATE_PENDING_CHARGE && device.ChargeThresholdEnabled;
+    // Follow BatteryInteractor.batteryAttributionType, except Power Saver shows a bolt on AC without a charge limit pause.
     let attribution = null;
     if (state === STATE_UNKNOWN)
         attribution = 'question';
-    else if (profiles?.ActiveProfile === 'power-saver')
-        attribution = 'plus';
-    else if (state === STATE_PENDING_CHARGE && device.ChargeThresholdEnabled)
+    else if (powerSave)
+        attribution = pluggedIn && !chargePaused ? 'bolt' : 'plus';
+    else if (chargePaused)
         attribution = 'defend';
     else if (pluggedIn)
         attribution = 'bolt';
     let profile = 'default';
-    if (attribution === 'bolt' || attribution === 'defend')
-        profile = 'charging';
-    else if (attribution === 'plus')
+    if (powerSave && attribution !== 'question')
         profile = 'powerSave';
+    else if (attribution === 'bolt' || attribution === 'defend')
+        profile = 'charging';
     else if (level <= CRITICAL_LEVEL)
         profile = 'error';
     const showPercent = attribution !== 'question' &&
@@ -699,14 +701,15 @@ export class BatteryFeature {
         this._indicators = null;
     }
 
-    _describe({level, attribution}) {
+    _describe({level, attribution, profile}) {
         switch (attribution) {
         case 'question':
             return 'Battery percentage unknown.';
         case 'defend':
             return `Battery ${level} percent, charging paused for battery protection.`;
         case 'bolt':
-            return `Battery ${level} percent, charging.`;
+            return profile === 'powerSave' ? `Battery Saver is on, battery ${level} percent, charging.` :
+                `Battery ${level} percent, charging.`;
         case 'plus':
             return `Battery Saver is on, battery ${level} percent.`;
         default:

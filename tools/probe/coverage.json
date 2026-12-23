@@ -118,7 +118,7 @@
       "modes": [],
       "needs": [],
       "scaled": true,
-      "secs": {"batteryColor": 5}
+      "secs": {"batteryColor": 30}
     },
     "top-bar-large-text": {
       "globs": ["lib/panelEdges.js", "lib/barSize.js", "lib/topBarHeight.js", "lib/compactCircle.js", "tools/compact-circle-test.js",
@@ -1301,6 +1301,16 @@
       "needs": [],
       "scaled": true,
       "secs": {"powerExtras": 5}
+    },
+    "low-battery-saver": {
+      "globs": ["lib/lowBatterySaver.js", "lib/batteryModel.js", "lib/systemBattery.js",
+        "tools/low-battery-saver-test.js", "tools/probe/probe-ext/steps/low-battery-saver.js"],
+      "css": [],
+      "steps": ["lowBatterySaver"],
+      "modes": [],
+      "needs": [],
+      "scaled": false,
+      "secs": {"lowBatterySaver": 7}
     },
     "peripheral-battery": {
       "globs": ["features/peripheralBattery.js", "features/quickSettings.js", "lib/batteryModel.js",

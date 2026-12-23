@@ -19,8 +19,9 @@ async function batteryColor(ext, check) {
     const desktop = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
     const savedScheme = desktop.get_user_value('color-scheme');
     const colors = ext.stateObj._features.get('dynamic-color');
-    const cases = [['default-55', 55, false], ['full', 100, false],
-        ['charging-60', 60, true], ['low-12', 12, false]];
+    const cases = [['default-55', 55, false, 'balanced'], ['full', 100, false, 'balanced'],
+        ['charging-60', 60, true, 'balanced'], ['low-12', 12, false, 'balanced'],
+        ['power-saver', 60, false, 'power-saver'], ['power-saver-charging', 60, true, 'power-saver']];
     const walk = actor => [actor, ...actor.get_children().flatMap(walk)];
     const rgb = color => [color.red, color.green, color.blue];
     const requestedScale = Number(GLib.getenv('PROBE_SCALE') || 1);
@@ -43,23 +44,30 @@ async function batteryColor(ext, check) {
                 qs._indicators.set_style('color: rgb(79, 42, 18);');
             await colors?.whenIdle();
             await paintFrame();
-            for (const [name, Percentage, charging] of cases) {
+            for (const [name, Percentage, charging, ActiveProfile] of cases) {
                 // UPower states 1 and 2 are charging and discharging.
                 state = readBatteryState({IsPresent: true, Percentage, State: charging ? 1 : 2},
-                    {ActiveProfile: 'balanced'}, {OnBattery: !charging}, true);
+                    {ActiveProfile}, {OnBattery: !charging}, true);
                 feature._sync();
                 // Let status icon arrivals (spec 98) settle before the shot.
                 await wait(1000);
                 await paintFrame();
                 await shot(`battery-color-${scheme}-${name}`, qs._indicators, 8);
-                if (name !== 'default-55' && name !== 'full')
+                const powerSave = ActiveProfile === 'power-saver';
+                if (!powerSave && name !== 'default-55' && name !== 'full')
                     continue;
 
                 const fg = rgb(icon.get_theme_node().get_foreground_color());
-                const statusIcon = walk(qs._indicators).find(actor => actor instanceof St.Icon && actor.mapped);
-                const statusFg = statusIcon ? rgb(statusIcon.get_theme_node().get_foreground_color()) : null;
-                check(`battery color: battery and status icons share the foreground (${scheme})`,
-                    statusFg?.every((channel, i) => channel === fg[i]), {battery: fg, status: statusFg});
+                if (powerSave) {
+                    const expected = charging ? 'bolt' : 'plus';
+                    check(`battery color: Power Saver attribution (${scheme}, ${name})`,
+                        state.attribution === expected, {actual: state.attribution, expected});
+                } else {
+                    const statusIcon = walk(qs._indicators).find(actor => actor instanceof St.Icon && actor.mapped);
+                    const statusFg = statusIcon ? rgb(statusIcon.get_theme_node().get_foreground_color()) : null;
+                    check(`battery color: battery and status icons share the foreground (${scheme})`,
+                        statusFg?.every((channel, i) => channel === fg[i]), {battery: fg, status: statusFg});
+                }
                 const battery = allocatedBounds(icon);
                 const {x, y, width, height} = battery;
                 if (scheme === 'light' && name === 'default-55') {
@@ -75,8 +83,10 @@ async function batteryColor(ext, check) {
                 const [pixel] = await new Shell.Screenshot().pick_color(Math.round(x + 0.12 * width),
                     Math.round(y + height / 2));
                 const measured = rgb(pixel);
-                check(`battery color: fill pixel is the foreground (${scheme}, ${name})`,
-                    measured.every((channel, i) => Math.abs(channel - fg[i]) <= 16), {measured, expected: fg}, true);
+                const expected = powerSave ? [255, 201, 23] : fg;
+                const fill = powerSave ? 'yellow' : 'the foreground';
+                check(`battery color: fill pixel is ${fill} (${scheme}, ${name})`,
+                    measured.every((channel, i) => Math.abs(channel - expected[i]) <= 16), {measured, expected}, true);
             }
         }
     } finally {

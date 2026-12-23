@@ -30,6 +30,8 @@ async function loadRuntime() {
         import('./lib/wallpaper.js'),
         import('./lib/stockSlideshow.js'),
         import('./lib/powerSaver.js'),
+        import('./lib/lowBatterySaver.js'),
+        import('./lib/systemBattery.js'),
         import('./lib/sessionExit.js'),
         import('./lib/desktopStartup.js'),
         import('./lib/startupChrome.js'),
@@ -581,7 +583,7 @@ export default class Andromeda extends Extension {
 
     _enableRuntimeFeatures() {
         const {DesktopStartup, wallpaperBlur, SessionCleanup, sessionExit,
-            PowerSaverWatch, PowerSaverAnimations, WindowMenuAnchor} = runtime;
+            PowerSaverWatch, PowerSaverAnimations, LowBatterySaver, hasBattery, batteryModel, WindowMenuAnchor} = runtime;
         this._runtimeEnabled = true;
         this._startFeatureTimings('startup');
         runtime.setAppColorIconSessionCheck(() => isUserSession(Main.sessionMode));
@@ -667,6 +669,10 @@ export default class Andromeda extends Extension {
         if (Main.sessionMode.currentMode !== 'gdm') {
             this._powerSaverAnimations = new PowerSaverAnimations(this, this._settings, this._powerSaver);
             this._powerSaverAnimations.enable();
+            if (hasBattery()) {
+                this._lowBatterySaver = new LowBatterySaver(this._settings, batteryModel);
+                this._lowBatterySaver.enable();
+            }
         }
         this._syncFeatures();
         if (isUserSession(Main.sessionMode))
@@ -1120,6 +1126,8 @@ export default class Andromeda extends Extension {
         }
         this._powerSaverAnimations?.disable();
         this._powerSaverAnimations = null;
+        this._lowBatterySaver?.disable(this.disablingExtension);
+        this._lowBatterySaver = null;
         this._powerSaver?.destroy();
         this._powerSaver = null;
         this._syncAnimations(false);

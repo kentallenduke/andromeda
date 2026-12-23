@@ -536,6 +536,7 @@ iface.set_string('font-name', 'Fixture Sans Bold 13');
 iface.set_string('document-font-name', 'Fixture Serif Bold 12');
 settings.set_string('charging-sound-theme-original', 'original-theme');
 settings.set_string('cursor-theme-original', 'OriginalCursor');
+settings.set_string('low-battery-profile-restore', 'balanced');
 iface.set_string('cursor-theme', 'Andromeda');
 sound.set_string('theme-name', 'tonal');
 iface.set_string('accent-color', 'red');

@@ -184,3 +184,55 @@ The user wants the theme to flip while they're working, as ChromeOS does, so the
   timer and apply the current desired state at once (a change missed during suspend applies on resume).
 - Unchanged: overrides from a manual toggle last until the next scheduled change; Power Saver (Rev 1),
   time-of-day wallpapers (Rev 2), passive mode with Night Theme Switcher, tile subtitles and preferences.
+
+## Rev 5: leave the low-battery Power Saver when the charger connects (bug fix, 2026-12-23)
+
+Reported: after the battery ran low and GNOME turned Power Saver on, connecting the charger left Power Saver on, and
+the battery icon kept its plus instead of the charging bolt.
+
+Most likely cause (tuned-ppd 2.29, Dell laptop; from its log, its code and firmware events seen on `platform_profile`, not caught live): GNOME Settings Daemon only *holds* `power-saver` (`HoldProfile`, application
+`org.gnome.SettingsDaemon.Power`) and releases it on charging. TuneD then sets the firmware's `platform_profile` to
+`low-power`, the firmware reports that change back about 0.5 s later, and tuned-ppd takes the report for the user
+pressing a power mode key: it drops the hold and saves `power-saver` as the base profile. Nothing is left to release.
+
+**Fix.** Andromeda remembers the profile from before the hold and puts it back once the charger is connected.
+- *Chosen profile:* the last `ActiveProfile` seen while `ActiveProfileHolds` is empty. `power-saver` counts as
+  chosen when no restore value is stored.
+- *Store:* when a `power-saver` hold by `org.gnome.SettingsDaemon.Power` appears and the chosen profile is known and isn't
+  `power-saver`, save it in the internal key `low-battery-profile-restore` (s, `''` | `balanced` | `performance`,
+  default `''`, no row). An existing value is kept. It survives a rebase, lock, logout and restart.
+- *Clear:* any other `ActiveProfile` with no holds. Either the release worked or the user picked a mode.
+- *Restore:* when the value is stored, `OnBattery` is false, there are no holds and the profile is still `power-saver`
+  for 2 s, write the value to `ActiveProfile` once. Clear the key once the daemon accepts the write. A rejected write
+  keeps the key so the next battery or profile update can start another 2 s wait. The wait lets a normal release or a
+  user's own choice land first, so a system without the bug never gets a write. Any change that breaks a condition cancels the wait.
+- Unknown state (daemon missing, properties not loaded yet) changes nothing: no store, clear or write.
+- Only on machines with a system battery (`hasBattery()`), in `user` and `unlock-dialog`, never `gdm`. Really turning
+  the extension off clears the key; a rebase or session end keeps it.
+
+A Power Saver the user turned on stays on while charging. Rev 6 changes how the battery icon shows that.
+
+Known limits: a Power Saver that was already saved as the base profile before this version isn't undone; pick Balanced
+once. Choosing Power Saver by hand while the low-battery hold is on looks the same as the bug, so it's also undone on charging.
+A Shell reload while the extension is still enabled clears the stored value, as with the animations restore value.
+Rare timing, not handled: the power daemon restarting in the moment the 2 s wait ends (the write reaches the new daemon); a new
+low-battery hold stored before the reply to the previous restore arrives (its value is cleared); a rebase while a slow restore is in flight (the same
+write can go out twice, harmless).
+
+Check: `gjs -m tools/low-battery-saver-test.js`, and probe step `lowBatterySaver`.
+
+## Rev 6: the battery icon shows charging in Power Saver (user request 2026-12-23)
+
+Power Saver hid the charging state: the plus won over the bolt, as on Android. The user asked for a state for both, a
+deliberate difference from Android. No new glyph:
+
+| Power Saver | Power source | Fill | Attribution |
+| --- | --- | --- | --- |
+| on | battery | yellow (`powerSave`) | plus |
+| on | plugged in | yellow (`powerSave`) | **bolt** (was plus) |
+| on | plugged in, paused by the charge limit | yellow (`powerSave`) | plus (it isn't charging) |
+| off | any | unchanged | unchanged |
+
+Unknown state keeps the question mark. "Plugged in" is the existing `pluggedIn` value, so a full battery on AC gets the bolt as
+it does without Power Saver. The top bar, its mirrors and the Quick Settings battery all follow `readBatteryState`. The plug-in chip stays green.
+Tooltip: "Battery 85% · Charging", then "Battery Saver on" on its own line, since one line is cut off with Large Text. Accessible name: "Battery Saver is on, battery 85 percent, charging."

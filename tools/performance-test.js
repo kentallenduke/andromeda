@@ -136,7 +136,8 @@ const loaderSource = extensionSource.replace(/^import[\s\S]*?;\n/gmu, '')
         `${extensionSource.match(/^function pendingSetupChoices\([\s\S]*?\n\}\n/mu)[0]}` +
         'let retiredCleanupStarted = false;\nlet runtimeError = null;\nlet startupCompatibility = null;\nlet greeterCoverModule = {createGreeterCover};\n' +
         'let runtime = {DesktopStartup, wallpaperBlur, SessionCleanup, sessionExit, ' +
-        'PowerSaverWatch, PowerSaverAnimations, WindowMenuAnchor, UnifiedMenus, batteryModel, clearBlurSurfaces, clearWallpaperCache, ' +
+        'PowerSaverWatch, PowerSaverAnimations, LowBatterySaver, hasBattery: () => true, WindowMenuAnchor, UnifiedMenus, ' +
+        'batteryModel, clearBlurSurfaces, clearWallpaperCache, ' +
         'PanelEdges: DesktopStartup, TopBarTooltips: DesktopStartup, ' +
         'createGreeterCover, restoreDesksSettings, syncFilesComputer, removeGoogleDrive, removeMira: async () => {}, carryAssistantIntoGlint() {}, trackHiddenPlayerWindows() {}, untrackHiddenPlayerWindows() {}, ' +
         'setAppColorIconSessionCheck() {}, trackStockSlideshow: () => () => {}, ' +
@@ -152,6 +153,7 @@ function loaderFixture(mode, cover = null, IconThemeReload = null) {
     const featureTimes = new Map([['app-drawer', 5], ['calendar', 8], ['clipboard', 2], ['quick-settings', 6]]);
     let monotonicTime = 0;
     const appLifecycle = [];
+    const saverLifecycle = [];
     const filesComputerSyncs = [];
     const driveCleanups = [];
     const motionRepairs = [];
@@ -191,6 +193,10 @@ function loaderFixture(mode, cover = null, IconThemeReload = null) {
             appLifecycle.push(['disable', this.owner.disablingExtension]);
         }
     }
+    class LowBatterySaver {
+        enable() { saverLifecycle.push(['enable']); }
+        disable(clearKey) { saverLifecycle.push(['disable', clearKey]); }
+    }
     const sessionExit = {enable() {}, disable() {}};
     const syncFilesComputer = (_path, enabled) => {
         filesComputerSyncs.push(enabled);
@@ -201,15 +207,19 @@ function loaderFixture(mode, cover = null, IconThemeReload = null) {
     const glib = {idle_add: () => 1, source_remove() {}, get_monotonic_time: () => monotonicTime,
         getenv: name => environment.get(name) ?? null, unsetenv: name => environment.delete(name)};
     const ExtensionClass = new Function('isUserSession', 'normalizeSessionMode', 'Gio', 'GLib', 'St', 'Extension', 'Main', 'ExtensionState',
-        'clearBlurSurfaces', 'clearWallpaperCache', 'PowerSaverWatch', 'PowerSaverAnimations', 'sessionExit', 'DesktopStartup', 'WindowMenuAnchor', 'UnifiedMenus',
+        'clearBlurSurfaces', 'clearWallpaperCache', 'PowerSaverWatch', 'PowerSaverAnimations', 'LowBatterySaver',
+        'sessionExit', 'DesktopStartup', 'WindowMenuAnchor', 'UnifiedMenus',
         'SessionCleanup', 'loadFeature', 'logError', 'wallpaperBlur', 'batteryModel', 'createGreeterCover', 'restoreDesksSettings', 'AnimationScale', 'StockSessionFixes', 'UiGroupStop',
         'releaseGreeterSoundTheme', 'soundThemeWrapper', 'syncFilesComputer', 'removeGoogleDrive', 'shouldDisableCursorShake',
         'IconThemeReload', 'removeReloadIconTheme', 'reloadAppColorIcons', 'enableReducedMotionHold', 'disableReducedMotionHold',
         'holdReducedMotion', 'releaseReducedMotion', 'repairMotionJournal',
         'moveRetiredWallpapers', 'console',
         loaderSource)(isUserSession, normalizeSessionMode, Gio, glib, St, Base, main, {DEACTIVATING: 7},
-        () => {}, () => {}, Helper, Apps, sessionExit, Helper, Helper, Helper, Helper, loadFeature, error => errors.push(error),
-        {enable() {}, disable() {}}, {disable() { disabled.push('battery-model'); }}, () => cover, () => {},
+        () => {}, () => {}, Helper, Apps, LowBatterySaver, sessionExit, Helper, Helper, Helper, Helper, loadFeature, error => errors.push(error),
+        {enable() {}, disable() {}}, {disable() {
+            assert(saverLifecycle.at(-1)?.[0] !== 'enable', 'the low-battery saver releases the model before model teardown');
+            disabled.push('battery-model');
+        }}, () => cover, () => {},
         class { enable() {} disable() {} }, class { enable() {} disable() {} }, class { enable() {} disable() {} }, () => {},
         {enable() {}, disable() {}, sync() {}}, syncFilesComputer, async () => { driveCleanups.push(mode); },
         shouldDisableCursorShake, IconThemeReload, removeReloadIconTheme,
@@ -245,7 +255,8 @@ function loaderFixture(mode, cover = null, IconThemeReload = null) {
             module.stopAppUninstall = () => {};
         request.resolve(module);
     };
-    return {extension, requests, enabled, disabled, errors, logs, off, resolve, main, appLifecycle, filesComputerSyncs, driveCleanups, environment,
+    return {extension, requests, enabled, disabled, errors, logs, off, resolve, main, appLifecycle, saverLifecycle,
+        filesComputerSyncs, driveCleanups, environment,
         iconReloads, themeHandlers, motionRepairs, setBoolean(key, value) {
             if (value)
                 off.delete(key);
@@ -278,6 +289,7 @@ await wait(0);
 assert(!gdm.errors.length, `GDM runtime initialization failed: ${gdm.errors.map(error => error.message).join(', ')}`);
 assert(gdm.extension._panelEdges, 'GDM enables the shared panel edges');
 assert(!gdm.appLifecycle.length, 'GDM must never manage the app animation preference');
+assert(!gdm.saverLifecycle.length, 'GDM must never manage the low-battery profile');
 assert(!gdm.motionRepairs.length, 'GDM leaves the motion journal alone');
 assert(!quickSettingsReady, 'readiness must wait for cold imports');
 assert(gdm.requests.length === gdmModuleCount && gdm.requests.every(request =>
@@ -332,6 +344,7 @@ const old = [...cancelled.requests];
 cancelled.extension.disable();
 assert(!cancelled.environment.has('MALLOC_MMAP_THRESHOLD_'), 'Disable leaves the allocator variable unset');
 assert(cancelled.appLifecycle.at(-1)[1] === false, 'temporary disable must expose disablingExtension=false to app animations');
+assert(cancelled.saverLifecycle.at(-1).join() === 'disable,false', 'temporary disable must keep the saved low-battery profile');
 assert(cancelled.filesComputerSyncs.length === 1 && cancelled.filesComputerSyncs[0] === true,
     'temporary disable must leave the Files Computer provider enabled');
 for (const request of old)
@@ -496,6 +509,7 @@ toggled.main.extensionManager.lookup = () => ({state: 7, enabled: false});
 toggled.extension.disable();
 assert(toggled.appLifecycle.at(-1)[0] === 'disable' && toggled.appLifecycle.at(-1)[1] === true,
     'real extension turn-off must expose disablingExtension=true before app animation restoration');
+assert(toggled.saverLifecycle.at(-1).join() === 'disable,true', 'real extension turn-off must clear the saved low-battery profile');
 assert(toggled.filesComputerSyncs.length === 2 && toggled.filesComputerSyncs[1] === false,
     'real extension turn-off must sync the Files Computer provider with false');
 print('lazy feature loading: PASS (mode, ordering, keys, cancellation, readiness, warm lookup, session pop)');
@@ -6655,11 +6669,20 @@ model.upower.emit();
 assert(readings.at(-1).attribution === 'bolt', 'OnBattery must retain precedence over a lagging Device.State');
 model.profiles.ActiveProfile = 'power-saver';
 model.profiles.emit();
-assert(readings.at(-1).attribution === 'plus', 'power-saver attribution must retain precedence over charging');
-model.profiles.ActiveProfile = 'balanced';
+assert(readings.at(-1).attribution === 'bolt' && readings.at(-1).profile === 'powerSave',
+    'Power Saver on AC must show the bolt with the Power Saver fill');
+model.upower.OnBattery = true;
+model.upower.emit();
+assert(readings.at(-1).attribution === 'plus' && readings.at(-1).profile === 'powerSave',
+    'Power Saver on battery must show the plus with the Power Saver fill');
+model.upower.OnBattery = false;
 model.device.State = 5;
 model.device.ChargeThresholdEnabled = true;
 model.device.emit();
+assert(readings.at(-1).attribution === 'plus' && readings.at(-1).profile === 'powerSave',
+    'Power Saver paused at the charge limit must show the plus with the Power Saver fill');
+model.profiles.ActiveProfile = 'balanced';
+model.profiles.emit();
 assert(readings.at(-1).attribution === 'defend', 'charge protection must retain its battery attribution');
 releaseQS();
 releaseQS();
