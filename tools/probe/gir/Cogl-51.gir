@@ -1,0 +1,16 @@
+<?xml version="1.0"?>
+<!-- Only the Cogl types that WindowCornersReadback-1.0.gir names, so the probe compiles without mutter-devel.
+     At run time the types come from the installed Cogl typelib. -->
+<repository version="1.2" xmlns="http://www.gtk.org/introspection/core/1.0"
+    xmlns:c="http://www.gtk.org/introspection/c/1.0" xmlns:glib="http://www.gtk.org/introspection/glib/1.0">
+  <include name="GObject" version="2.0"/>
+  <namespace name="Cogl" version="51" shared-library="libmutter-cogl-51.so.0" c:identifier-prefixes="Cogl" c:symbol-prefixes="cogl">
+    <class name="Bitmap" c:type="CoglBitmap" parent="GObject.Object" glib:type-name="CoglBitmap" glib:get-type="cogl_bitmap_get_type"/>
+    <bitfield name="BufferAccess" c:type="CoglBufferAccess">
+      <member name="read" value="1" c:identifier="COGL_BUFFER_ACCESS_READ"/>
+    </bitfield>
+    <bitfield name="BufferMapHint" c:type="CoglBufferMapHint">
+      <member name="discard" value="1" c:identifier="COGL_BUFFER_MAP_HINT_DISCARD"/>
+    </bitfield>
+  </namespace>
+</repository>

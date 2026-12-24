@@ -189,6 +189,7 @@ const FEATURES = [
     ['screen-corners', ['screenCorners.js', 'ScreenCornersFeature'], ['user', 'unlock-dialog', 'gdm']],
     // Also on in the user session, so the dialog made on locking is already patched.
     ['lock-screen', ['lockScreen.js', 'LockScreenFeature'], ['user', 'unlock-dialog']],
+    ['screen-saver', ['screenSaver.js', 'ScreenSaverFeature'], ['user', 'unlock-dialog']],
     ['login-screen', ['loginScreen.js', 'LoginScreenFeature'], ['gdm']],
     // Stays on while locked so apps' gtk.css isn't rewritten on every unlock.
     ['dynamic-color', ['dynamicColor.js', 'DynamicColorFeature'], ['user', 'unlock-dialog', 'gdm']],
@@ -1044,13 +1045,16 @@ export default class Andromeda extends Extension {
         this._greeterCover?.disable();
         this._greeterCover = null;
         this._firstSync = null;
+        // A rebase of another extension leaves Andromeda ACTIVE.
+        const extension = Main.extensionManager.lookup(this.uuid);
+        const disablingExtension = extension?.state === ExtensionState.DEACTIVATING;
+        if (disablingExtension)
+            featureModules.get('screenSaver.js')?.stopScreenSaverBridge();
         if (!this._features) {
             disableReducedMotionHold();
             return;
         }
-        // A rebase of another extension leaves Andromeda ACTIVE.
-        const extension = Main.extensionManager.lookup(this.uuid);
-        this.disablingExtension = extension?.state === ExtensionState.DEACTIVATING;
+        this.disablingExtension = disablingExtension;
         // The uninstall feature may already have been disabled by a lock.
         const stopAppUninstall = featureModules.get('appUninstall.js')?.stopAppUninstall;
         if (this.disablingExtension && stopAppUninstall) {

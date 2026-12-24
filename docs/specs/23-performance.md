@@ -1193,6 +1193,10 @@ Limits: scheme-switch, 12 switches: exactly 1 theme change before the palette, 3
 - **Overview swipe, 12 windows per desk:** first frame 49.2 -> 10.1 ms (stock 27.8), first use 74.4 -> 13.7 (stock 29.2), later frames 6.3 -> 6.5.
   With the standard set of windows 23 -> 6 ms. Every other scenario of `abfinal` is within 1 ms, first uses within 2.
 - **Edit page:** cold press to paint 98 ms, warm 10 ms. Actors at rest 4,668 -> 4,292.
+  **Laptop, 2026-12-23** (Core 5 320: 2 cores at 4.6 to 4.8 GHz, 4 at 3.4 GHz; 1.667, Large Text): 183 ms on a fast core, 550 to 600 ms on a slow one (CPU time
+  180 to 540 ms), over 1 s under load 10. Most of it is one style pass over 310 actors, none styled twice; garbage collection wasn't traced. So the 250 ms limit
+  holds on fast cores only. Fable kept the lazy build for v74: building after the first Quick Settings use would bring the 376 actors and 4 to 5 MB back to nearly every session.
+  **Known limit:** the first Edit press of a session can take about 0.6 s. The probe now judges CPU time, limit 700 ms, to catch the cost doubling.
 - **One theme:** the palette is live after 226 ms instead of 150 (locked 200), one change before it and three in total.
 - **Memory:** malloc in use after login 182.7 -> 161.4 MB (themes -18.2). Anonymous memory after GC about 261 -> 253 MB (6 runs of 51), so the 248 MB
   limit of section 6 is missed: the freed space stays in the process as holes that later allocations reuse. After an explicit trim it is

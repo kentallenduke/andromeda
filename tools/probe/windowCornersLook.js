@@ -458,8 +458,8 @@ export async function windowCornersLookProbe(ext, check, helpers) {
         });
         if (!backdrop || backdrop[0] < 180 || !matches(backdrop.slice(0, 3), Array(3).fill(backdrop[0]), 2))
             throw new Error(`Window corners shadow probe needs a light, uniform backdrop, got ${backdrop}`);
-        // 1.5 has a recorded 0.0625 on the focused wide shadow (spec 145, Known limits).
-        const riseLimit = GLib.getenv('PROBE_SCALE') === '1.5' ? 0.07 : 0.03;
+        // 1.5 has a recorded 0.0625 on the focused wide shadow, 1.667 0.03125 on the focused tight one (spec 145, Known limits).
+        const riseLimit = {'1.5': 0.07, '1.6666667': 0.035}[GLib.getenv('PROBE_SCALE')] ?? 0.03;
         for (const kind of ['tight-shadow', 'wide-shadow']) {
             await toggle(false);
             const window = await openFixture(kind, kind);

@@ -253,6 +253,8 @@ function loaderFixture(mode, cover = null, IconThemeReload = null) {
         }};
         if (entry.name === 'app-uninstall')
             module.stopAppUninstall = () => {};
+        if (entry.name === 'screen-saver')
+            module.stopScreenSaverBridge = () => {};
         request.resolve(module);
     };
     return {extension, requests, enabled, disabled, errors, logs, off, resolve, main, appLifecycle, saverLifecycle,

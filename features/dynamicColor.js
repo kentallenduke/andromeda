@@ -1237,9 +1237,26 @@ function widgetRules(c, scheme) {
     css += rule('.andromeda-declarative-button-filled', {'background-color': hex(c.primary), 'color': hex(c.onPrimary)});
     css += rule('.andromeda-declarative-button-tonal', {'background-color': hex(c.secondaryContainer), 'color': hex(c.onSecondaryContainer)});
     css += rule('.andromeda-declarative-button-text', {'color': hex(c.primary)});
+    const dailyWidgets = selector => ['reminders', 'reminders-dialog', 'news', 'news-dialog', 'stocks', 'stocks-dialog']
+        .map(name => `${strong(name)} ${selector}`).join(', ');
+    for (const role of ['primary', 'onPrimary', 'onSurfaceVariant', 'error'])
+        css += rule(dailyWidgets(`.andromeda-declarative-ink-${role}`), {'color': hex(c[role])});
+    css += rule(dailyWidgets('.andromeda-declarative-fill-surfaceVariant'), {'background-color': hex(c.surfaceVariant)});
+    css += rule(dailyWidgets('.andromeda-declarative-button-filled'), {'background-color': hex(c.primary), 'color': hex(c.onPrimary)});
+    css += rule(dailyWidgets('.andromeda-declarative-button-tonal'), {'background-color': hex(c.secondaryContainer),
+        'color': hex(c.onSecondaryContainer)});
+    css += rule(dailyWidgets('.andromeda-declarative-button-text'), {'color': hex(c.primary)});
+    css += rule(`${strong('news')} .andromeda-widget-news-separated`, {'border-color': hex(c.outlineVariant)});
+    css += rule(`${strong('news-dialog')} .andromeda-widget-news-radio`, {'border-color': hex(c.outline)});
+    css += rule(`${strong('news-dialog')} .andromeda-widget-news-radio-dot`, {'background-color': hex(c.primary)});
     css += rule(strong('install-card'), {'background-color': hex(c.surfaceContainer), 'color': hex(c.onSurface)});
     css += rule(strong('local'), {'background-color': hex(c.surfaceContainer), 'color': hex(c.onSurface)});
     css += rule(`${strong('local-detail')}, ${strong('media-artist')}`, {'color': hex(c.onSurfaceVariant)});
+    css += rule(strong('wellbeing-muted'), {'color': hex(c.onSurfaceVariant)});
+    css += rule(strong('wellbeing-error') + '.andromeda-widget-wellbeing-muted', {'color': hex(c.error)});
+    css += rule(strong('wellbeing-pill'), {'background-color': hex(c.secondaryContainer), 'color': hex(c.onSecondaryContainer)});
+    css += rule(strong('wellbeing-break-icon'), {'color': hex(c.primary)});
+    css += rule(`${strong('wellbeing-pill')} .andromeda-widget-wellbeing-break-icon`, {'color': hex(c.onSecondaryContainer)});
     css += rule(strong('media-cover'), {'background-color': hex(c.primaryContainer), 'color': hex(c.onPrimaryContainer)});
     css += rule(strong('capture-tile'), {'background-color': hex(c.primaryContainer), 'color': hex(c.onPrimaryContainer)});
     css += rule(strong('capture-badge'), {'background-color': hex(c.surfaceContainerHigh), 'color': hex(c.onSurface)});

@@ -304,11 +304,18 @@ async function notificationsAtScale(ext, shotSuffix) {
                         return aligned(message, alignment);
                     }));
                     if (name === 'Hebrew') {
-                        await paintFrame();
-                        if (message?.has_allocation() && feature._messages.has(message))
+                        // A new title can replace the card once more before it settles.
+                        const ready = await poll(() => {
+                            message = feature._view._notificationSourceToGroup.get(item)?._notificationToMessage.get(notification);
+                            return message?.has_allocation() && feature._messages.has(message);
+                        });
+                        if (ready) {
                             reportInlineTime(message, true);
-                        else
+                        } else {
+                            log(`notifications: ${name} card ${JSON.stringify({message: `${message}`, open: menu.isOpen,
+                                mapped: message?.mapped, allocated: message?.has_allocation(), known: feature._messages.has(message)})}`);
                             report(`${name} fixture card is ready`, false);
+                        }
                     }
                 } finally {
                     menu.close({animate: false});

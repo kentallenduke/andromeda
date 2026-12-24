@@ -299,6 +299,8 @@ the covered rule.
   fainter at one end of the arc than at the other.
 - A recording or screenshot of an HDR monitor, which doesn't check colors, may show slightly wrong colors in the corners.
 - Windows on a rotated or HDR monitor keep their square corners.
+- At 1.667 the focused tight shadow (GTK 4's) is up to 0.03125 lighter at one spot of a curve than beside it, one 8-bit step over the 0.03 aim and
+  too small to see. Measured the same since the probe applies the real scale (12-21).
 - A window with no shadow but a border outside its frame gets no edge line around the curve (Rev 5).
 - A full screenshot's framebuffer (16 MB at 2560x1600) stays in memory until the next collection.
 - While a window leaves maximized, the shell's fading picture of its old size has square corners, as it does for native GTK apps.

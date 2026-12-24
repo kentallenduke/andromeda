@@ -80,7 +80,7 @@ async function batteryColor(ext, check) {
                         battery.right <= panel.right && battery.bottom <= panel.bottom,
                         {battery, panel, expectedHeight, textScale, scale});
                 }
-                const [pixel] = await new Shell.Screenshot().pick_color(Math.round(x + 0.12 * width),
+                const [pixel] = await new Shell.Screenshot().pick_color(Math.round(x + 0.06 * width),
                     Math.round(y + height / 2));
                 const measured = rgb(pixel);
                 const expected = powerSave ? [255, 201, 23] : fg;

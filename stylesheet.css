@@ -8210,6 +8210,41 @@
 .andromeda-widget-mixer-rows { padding: 0 12px; }
 .andromeda-widget-mixer-empty { margin-top: 8px; }
 .andromeda-widget-local { background-color: #211f26; color: #e6e0e9; border-radius: 28px; }
+.andromeda-widget-wellbeing-title { font-size: 11.25pt; font-weight: 600; }
+.andromeda-widget-wellbeing-detail, .andromeda-widget-wellbeing-status { font-size: 9.75pt; }
+.andromeda-widget-wellbeing-status { text-align: center; }
+.andromeda-widget-wellbeing-caption { font-size: 9pt; }
+.andromeda-widget-wellbeing-initial { font-size: 8.25pt; }
+.andromeda-widget-wellbeing-used { font-size: 21pt; font-weight: 500; }
+.andromeda-widget-wellbeing-used-large { font-size: 30pt; font-weight: 500; }
+.andromeda-widget-wellbeing-dial { font-size: 21pt; font-weight: 500; }
+.andromeda-widget-wellbeing-today, .andromeda-widget-wellbeing-error { font-weight: 600; }
+.andromeda-widget-wellbeing-muted { color: #cac4d0; }
+.andromeda-widget-wellbeing-error.andromeda-widget-wellbeing-muted { color: #ffb4ab; }
+.andromeda-widget-wellbeing-action { padding: 8px 14px; border-radius: 20px; font-weight: 600; }
+.andromeda-widget-wellbeing-break-row { spacing: 12px; }
+.andromeda-widget-wellbeing-break-gauge { width: 52px; height: 52px; }
+.andromeda-widget-wellbeing-break-icon { icon-size: 22px; color: #d0bcff; }
+.andromeda-widget-wellbeing-break-gauge-large { width: 84px; height: 84px; }
+.andromeda-widget-wellbeing-break-icon.andromeda-widget-wellbeing-break-icon-large { icon-size: 32px; }
+.andromeda-widget-wellbeing-break-time { font-size: 12pt; font-weight: 600; }
+.andromeda-widget-wellbeing-pill-time { font-size: 10.5pt; font-weight: 600; }
+.andromeda-widget-wellbeing-pill {
+    spacing: 10px; padding: 9px 12px; border-radius: 999px;
+    background-color: #4a4458; color: #e8def8;
+}
+.andromeda-widget-wellbeing-pill .andromeda-widget-wellbeing-break-icon { color: inherit; }
+.andromeda-desktop-light .andromeda-widget-wellbeing-muted,
+.andromeda-widget-light .andromeda-widget-wellbeing-muted { color: #49454f; }
+.andromeda-desktop-light .andromeda-widget-wellbeing-error.andromeda-widget-wellbeing-muted,
+.andromeda-widget-light .andromeda-widget-wellbeing-error.andromeda-widget-wellbeing-muted { color: #ba1a1a; }
+.andromeda-desktop-light .andromeda-widget-wellbeing-break-icon,
+.andromeda-widget-light .andromeda-widget-wellbeing-break-icon { color: #6750a4; }
+.andromeda-desktop-light .andromeda-widget-wellbeing-pill, .andromeda-widget-light .andromeda-widget-wellbeing-pill {
+    background-color: #e8def8; color: #1d192b;
+}
+.andromeda-desktop-light .andromeda-widget-wellbeing-pill .andromeda-widget-wellbeing-break-icon,
+.andromeda-widget-light .andromeda-widget-wellbeing-pill .andromeda-widget-wellbeing-break-icon { color: inherit; }
 .andromeda-widget-local-header { spacing: 4px; }
 .andromeda-widget-capture-tile { border-radius: 12px; }
 .andromeda-widget-capture-button { padding: 0; border-width: 0; border-radius: 12px; }
@@ -8936,6 +8971,66 @@
 .andromeda-declarative-weight-bold { font-weight: 700; }
 .andromeda-declarative-button-filled, .andromeda-declarative-button-tonal,
 .andromeda-declarative-button-text { border-radius: 20px; padding: 8px 16px; margin-top: 0; }
+.andromeda-widget-reminders-title { font-size: 11.25pt; font-weight: 600; }
+.andromeda-widget-reminders-detail,
+.andromeda-widget-reminders-badge-caption { font-size: 9pt; }
+.andromeda-widget-reminders-count { font-size: 27pt; font-weight: 700; }
+.andromeda-widget-reminders-count, .andromeda-widget-reminders-badge-caption,
+.andromeda-widget-reminders-center { text-align: center; }
+.andromeda-widget-reminders-control, .andromeda-widget-reminders-task { font-size: 10.5pt; }
+.andromeda-widget-reminders-task-done { text-decoration: line-through; }
+.andromeda-widget-reminders-group { font-size: 9pt; font-weight: 600; padding-top: 4px; }
+.andromeda-widget-reminders-groups { spacing: 4px; }
+.andromeda-widget-reminders-row { spacing: 10px; }
+.andromeda-widget-reminders-task-button { padding: 3px 0; }
+.andromeda-widget-reminders-icon { icon-size: 24px; }
+.andromeda-widget-reminders-plus.andromeda-declarative-button-filled { padding: 0; border-radius: 16px; }
+.andromeda-widget-reminders-mark { width: 22px; height: 22px; border-radius: 11px; }
+.andromeda-widget-reminders-mark.andromeda-declarative-button-filled { padding: 0; border-radius: 11px; }
+.andromeda-widget-reminders-mark .andromeda-widget-reminders-icon { icon-size: 12px; }
+.andromeda-widget-reminders-chip.andromeda-widget-reminders-chip { padding: 5px 10px; border-radius: 16px; text-align: center; }
+.andromeda-widget-reminders-chip:hover, .andromeda-widget-reminders-chip:focus,
+.andromeda-widget-reminders-plus:hover, .andromeda-widget-reminders-plus:focus {
+    box-shadow: inset 0 0 0 2px -st-accent-fg-color;
+}
+.andromeda-widget-reminders-dialog.modal-dialog { padding: 20px; spacing: 12px; }
+.andromeda-widget-reminders-dialog .modal-dialog-content-box { spacing: 10px; }
+.andromeda-widget-reminders-dialog-title { font-size: 14.25pt; font-weight: 600; }
+.andromeda-widget-reminders-dialog .modal-dialog-button { font-size: 9.75pt; padding: 6px 12px; border-radius: 16px; }
+.andromeda-widget-reminders-value-label { text-align: right; }
+.andromeda-widget-reminders-entry { padding: 8px 12px; border-radius: 14px; font-size: 10.5pt; }
+.andromeda-widget-reminders-field { spacing: 4px; }
+.andromeda-widget-reminders-field-row, .andromeda-widget-reminders-chips { spacing: 6px; }
+.andromeda-widget-reminders .andromeda-declarative-ink-onSurfaceVariant,
+.andromeda-widget-reminders-dialog .andromeda-declarative-ink-onSurfaceVariant { color: #cac4d0; }
+.andromeda-widget-reminders .andromeda-declarative-ink-primary { color: #d0bcff; }
+.andromeda-widget-reminders .andromeda-declarative-ink-error,
+.andromeda-widget-reminders-dialog .andromeda-declarative-ink-error { color: #ffb4ab; }
+.andromeda-widget-reminders .andromeda-declarative-ink-onPrimary { color: #381e72; }
+.andromeda-widget-reminders-dialog .andromeda-declarative-fill-surfaceVariant { background-color: #49454f; }
+.andromeda-widget-reminders .andromeda-declarative-button-filled,
+.andromeda-widget-reminders-dialog .andromeda-declarative-button-filled { background-color: #d0bcff; color: #381e72; }
+.andromeda-widget-reminders .andromeda-declarative-button-tonal,
+.andromeda-widget-reminders-dialog .andromeda-declarative-button-tonal { background-color: #4f378b; color: #eaddff; }
+.andromeda-widget-reminders-dialog .andromeda-declarative-button-text { color: #d0bcff; }
+.andromeda-desktop-light .andromeda-widget-reminders .andromeda-declarative-ink-onSurfaceVariant,
+.andromeda-widget-light .andromeda-widget-reminders .andromeda-declarative-ink-onSurfaceVariant,
+.andromeda-widget-light .andromeda-widget-reminders-dialog .andromeda-declarative-ink-onSurfaceVariant { color: #49454f; }
+.andromeda-desktop-light .andromeda-widget-reminders .andromeda-declarative-ink-primary,
+.andromeda-widget-light .andromeda-widget-reminders .andromeda-declarative-ink-primary { color: #6750a4; }
+.andromeda-desktop-light .andromeda-widget-reminders .andromeda-declarative-ink-error,
+.andromeda-widget-light .andromeda-widget-reminders .andromeda-declarative-ink-error,
+.andromeda-widget-light .andromeda-widget-reminders-dialog .andromeda-declarative-ink-error { color: #ba1a1a; }
+.andromeda-desktop-light .andromeda-widget-reminders .andromeda-declarative-ink-onPrimary,
+.andromeda-widget-light .andromeda-widget-reminders .andromeda-declarative-ink-onPrimary { color: #ffffff; }
+.andromeda-widget-light .andromeda-widget-reminders-dialog .andromeda-declarative-fill-surfaceVariant { background-color: #e7e0ec; }
+.andromeda-desktop-light .andromeda-widget-reminders .andromeda-declarative-button-filled,
+.andromeda-widget-light .andromeda-widget-reminders .andromeda-declarative-button-filled,
+.andromeda-widget-light .andromeda-widget-reminders-dialog .andromeda-declarative-button-filled { background-color: #6750a4; color: #ffffff; }
+.andromeda-desktop-light .andromeda-widget-reminders .andromeda-declarative-button-tonal,
+.andromeda-widget-light .andromeda-widget-reminders .andromeda-declarative-button-tonal,
+.andromeda-widget-light .andromeda-widget-reminders-dialog .andromeda-declarative-button-tonal { background-color: #eaddff; color: #21005d; }
+.andromeda-widget-light .andromeda-widget-reminders-dialog .andromeda-declarative-button-text { color: #6750a4; }
 .andromeda-widget-install-card { border-radius: 28px; padding: 20px; spacing: 12px; }
 .andromeda-widget-install-actions { spacing: 8px; }
 .andromeda-widget-install-actions .andromeda-widget-add,
@@ -9576,4 +9671,140 @@
 }
 .modal-dialog.andromeda-dialog.andromeda-agent-access .modal-dialog-button-box .andromeda-agent-access-allow:active {
     background-color: st-mix(-st-accent-color, -st-accent-fg-color, 84%);
+}
+
+/* News (spec 161). Colors follow the widget surface, ink and container roles. */
+.andromeda-widget-news-topic { font-size: 10pt; font-weight: 600; color: #d0bcff; }
+.andromeda-widget-news-headline { font-size: 12pt; font-weight: 500; }
+.andromeda-widget-news-lead { font-size: 17.25pt; font-weight: 600; }
+.andromeda-widget-news-detail, .andromeda-widget-news-attribution,
+.andromeda-widget-news-time, .andromeda-widget-news-status { font-size: 9pt; color: #cac4d0; }
+.andromeda-widget-news-status { font-weight: 600; }
+.andromeda-widget-news-offline-icon { color: #cac4d0; }
+.andromeda-widget-news-time { text-align: right; }
+.andromeda-widget-news-story { spacing: 3px; }
+.andromeda-widget-news-separated.andromeda-widget-local-button {
+    padding-top: 9px; border-top: 1px solid #49454f; border-radius: 0;
+}
+.andromeda-widget-news-chip { padding: 6px 12px; border-radius: 16px; }
+.andromeda-widget-news-chip-text { font-size: 9.5pt; font-weight: 500; text-align: center; }
+.andromeda-widget-news .andromeda-declarative-button-filled,
+.andromeda-widget-news-dialog .andromeda-declarative-button-filled { background-color: #d0bcff; color: #381e72; }
+.andromeda-widget-news .andromeda-declarative-button-tonal,
+.andromeda-widget-news-dialog .andromeda-declarative-button-tonal { background-color: #4f378b; color: #eaddff; }
+.andromeda-widget-news-chip:hover, .andromeda-widget-news-chip:focus {
+    box-shadow: inset 0 0 0 2px rgba(147,143,153,0.72);
+}
+.andromeda-widget-news-dialog.modal-dialog { padding: 22px; spacing: 14px; }
+.andromeda-widget-news-dialog .modal-dialog-content-box { spacing: 12px; }
+.andromeda-widget-news-dialog-title { font-size: 14.25pt; font-weight: 600; }
+.andromeda-widget-news-mode-title, .andromeda-widget-news-entry { font-size: 10.5pt; }
+.andromeda-widget-news-mode.andromeda-widget-local-button { padding: 6px 10px; }
+.andromeda-widget-news-mode-row { spacing: 12px; }
+.andromeda-widget-news-radio {
+    width: 20px; height: 20px; border: 2px solid #938f99; border-radius: 99px;
+}
+.andromeda-widget-news-radio-dot { width: 10px; height: 10px; border-radius: 99px; background-color: #d0bcff; }
+.andromeda-widget-news-field, .andromeda-widget-news-topics, .andromeda-widget-news-chips { spacing: 6px; }
+.andromeda-widget-news-entry { padding: 8px 12px; border-radius: 14px; background-color: #49454f; }
+.andromeda-widget-news-error { font-size: 9pt; color: #ffb4ab; }
+.andromeda-widget-news-dialog .modal-dialog-button { font-size: 9.75pt; padding: 6px 12px; border-radius: 16px; }
+.andromeda-widget-news-dialog .andromeda-declarative-button-text { color: #d0bcff; }
+
+.andromeda-desktop-light .andromeda-widget-news-topic,
+.andromeda-widget-light .andromeda-widget-news-topic,
+.andromeda-widget-light .andromeda-widget-news-dialog .andromeda-declarative-button-text { color: #6750a4; }
+.andromeda-desktop-light .andromeda-widget-news-detail, .andromeda-widget-light .andromeda-widget-news-detail,
+.andromeda-desktop-light .andromeda-widget-news-attribution, .andromeda-widget-light .andromeda-widget-news-attribution,
+.andromeda-desktop-light .andromeda-widget-news-time, .andromeda-widget-light .andromeda-widget-news-time,
+.andromeda-desktop-light .andromeda-widget-news-status, .andromeda-widget-light .andromeda-widget-news-status,
+.andromeda-desktop-light .andromeda-widget-news-offline-icon, .andromeda-widget-light .andromeda-widget-news-offline-icon { color: #49454f; }
+.andromeda-desktop-light .andromeda-widget-news-separated.andromeda-widget-local-button,
+.andromeda-widget-light .andromeda-widget-news-separated.andromeda-widget-local-button { border-color: #e7e0ec; }
+.andromeda-desktop-light .andromeda-widget-news .andromeda-declarative-button-filled,
+.andromeda-widget-light .andromeda-widget-news .andromeda-declarative-button-filled,
+.andromeda-widget-light .andromeda-widget-news-dialog .andromeda-declarative-button-filled { background-color: #6750a4; color: #ffffff; }
+.andromeda-desktop-light .andromeda-widget-news .andromeda-declarative-button-tonal,
+.andromeda-widget-light .andromeda-widget-news .andromeda-declarative-button-tonal,
+.andromeda-widget-light .andromeda-widget-news-dialog .andromeda-declarative-button-tonal { background-color: #eaddff; color: #21005d; }
+.andromeda-widget-light .andromeda-widget-news-radio { border-color: #79747e; }
+.andromeda-widget-light .andromeda-widget-news-radio-dot { background-color: #6750a4; }
+.andromeda-widget-light .andromeda-widget-news-entry { background-color: #e7e0ec; }
+.andromeda-widget-light .andromeda-widget-news-error { color: #ba1a1a; }
+
+/* Stocks (spec 161). Up/down ink also colors the two chart directions. */
+.andromeda-widget-stocks {
+    -widget-up: #a0e6b9;
+    -widget-down: #ffc1ba;
+}
+.andromeda-desktop-light .andromeda-widget-stocks,
+.andromeda-widget-light .andromeda-widget-stocks {
+    -widget-up: #16552f;
+    -widget-down: #a31822;
+}
+.andromeda-widget-stocks-up { color: #a0e6b9; }
+.andromeda-widget-stocks-down { color: #ffc1ba; }
+.andromeda-desktop-light .andromeda-widget-stocks-up,
+.andromeda-widget-light .andromeda-widget-stocks-up { color: #16552f; }
+.andromeda-desktop-light .andromeda-widget-stocks-down,
+.andromeda-widget-light .andromeda-widget-stocks-down { color: #a31822; }
+
+.andromeda-widget-stocks-symbol, .andromeda-widget-stocks-rows .andromeda-widget-stocks-price {
+    font-size: 11.25pt; font-weight: 600;
+}
+.andromeda-widget-stocks-name, .andromeda-widget-stocks-change,
+.andromeda-widget-stocks-detail, .andromeda-widget-stocks-time,
+.andromeda-widget-stocks-open, .andromeda-widget-stocks-close {
+    font-size: 9pt;
+}
+.andromeda-widget-stocks-change { font-weight: 600; }
+.andromeda-widget-stocks-rows .andromeda-widget-stocks-price,
+.andromeda-widget-stocks-rows .andromeda-widget-stocks-change { text-align: right; }
+.andromeda-widget-stocks-compact .andromeda-widget-stocks-price { font-size: 16.5pt; font-weight: 500; }
+.andromeda-widget-stocks-large .andromeda-widget-stocks-price { font-size: 27pt; font-weight: 500; }
+.andromeda-widget-stocks-large .andromeda-widget-stocks-change { font-size: 10.5pt; }
+.andromeda-widget-stocks-status, .andromeda-widget-stocks-setup { font-size: 9pt; }
+.andromeda-widget-stocks-setup { text-align: center; }
+.andromeda-widget-stocks-pill.andromeda-declarative-button-filled { padding: 6px 12px; border-radius: 16px; }
+.andromeda-widget-stocks-dialog.modal-dialog { padding: 22px; spacing: 14px; }
+.andromeda-widget-stocks-dialog .modal-dialog-content-box { spacing: 12px; }
+.andromeda-widget-stocks-dialog-title { font-size: 14.25pt; font-weight: 600; }
+.andromeda-widget-stocks-dialog-symbol, .andromeda-widget-stocks-entry { font-size: 10.5pt; }
+.andromeda-widget-stocks-dialog-symbol { font-weight: 600; }
+.andromeda-widget-stocks-field { spacing: 5px; }
+.andromeda-widget-stocks-field-row { border-radius: 14px; padding: 2px 4px; }
+.andromeda-widget-stocks-entry { padding: 7px 10px; background-color: transparent; border: 0; }
+.andromeda-widget-stocks-link { font-size: 9.75pt; font-weight: 600; }
+.andromeda-widget-stocks-control.andromeda-widget-local-button { padding: 5px 7px; border-radius: 14px; }
+.andromeda-widget-stocks-watch-row { spacing: 3px; padding: 3px 0; }
+.andromeda-widget-stocks-dialog .modal-dialog-button { font-size: 9.75pt; padding: 6px 12px; border-radius: 16px; }
+
+.andromeda-widget-stocks .andromeda-declarative-ink-onSurfaceVariant,
+.andromeda-widget-stocks-dialog .andromeda-declarative-ink-onSurfaceVariant { color: #cac4d0; }
+.andromeda-widget-stocks-dialog .andromeda-declarative-fill-surfaceVariant { background-color: #49454f; }
+.andromeda-widget-stocks .andromeda-declarative-button-filled,
+.andromeda-widget-stocks-dialog .andromeda-declarative-button-filled { background-color: #d0bcff; color: #381e72; }
+.andromeda-widget-stocks-dialog .andromeda-declarative-button-text { color: #d0bcff; }
+.andromeda-desktop-light .andromeda-widget-stocks .andromeda-declarative-ink-onSurfaceVariant,
+.andromeda-widget-light .andromeda-widget-stocks .andromeda-declarative-ink-onSurfaceVariant,
+.andromeda-widget-light .andromeda-widget-stocks-dialog .andromeda-declarative-ink-onSurfaceVariant { color: #49454f; }
+.andromeda-widget-light .andromeda-widget-stocks-dialog .andromeda-declarative-fill-surfaceVariant { background-color: #e7e0ec; }
+.andromeda-desktop-light .andromeda-widget-stocks .andromeda-declarative-button-filled,
+.andromeda-widget-light .andromeda-widget-stocks .andromeda-declarative-button-filled,
+.andromeda-widget-light .andromeda-widget-stocks-dialog .andromeda-declarative-button-filled { background-color: #6750a4; color: #ffffff; }
+.andromeda-widget-light .andromeda-widget-stocks-dialog .andromeda-declarative-button-text { color: #6750a4; }
+.andromeda-widget-stocks-pill:hover, .andromeda-widget-stocks-pill:focus {
+    box-shadow: inset 0 0 0 2px rgba(127, 127, 127, 0.45);
+}
+
+/* Screen saver overlays */
+.andromeda-screen-saver-info,
+.andromeda-screen-saver-song {
+    color: white;
+    font-family: Adwaita Sans;
+}
+
+.andromeda-screen-saver-clock {
+    font-weight: 400;
+    letter-spacing: -0.035em;
 }

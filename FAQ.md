@@ -98,6 +98,19 @@ No analytics, no telemetry, and no Andromeda server collecting anything. Some fe
 like update checks, weather and Glint. The [privacy page](docs/privacy.md) lists every
 one, and what each sends.
 
+## Where does the News widget get its headlines?
+
+Google News receives the selected topic, your system language and region, and the place you enter for
+Local news. You can also use **Customize** to enter your own HTTPS RSS or Atom feed. The widget sends
+nothing until you add it and it is visible. Selecting a headline opens it in your browser.
+
+## Where does the Stocks widget get its prices?
+
+Stocks uses Twelve Data with your own free key for personal, non-commercial use. It sends your key,
+the symbols and exchanges on your watchlist, and names or symbols you search for in **Customize**.
+Nothing is sent until you add the widget. The key stays in your system keyring and can be removed
+by clearing the key field and choosing **Done**. Selecting a stock opens Google Finance in your browser.
+
 ## Can I remove it cleanly?
 
 Yes. **Uninstall** in Andromeda Settings > About restores your GNOME settings, the login screen and

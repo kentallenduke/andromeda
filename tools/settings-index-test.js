@@ -605,6 +605,7 @@ try {
     // Prevent administrator helper/subprocess work, while building the actual static rows.
     const build = () => {
         const pages = new Pages({path: temporary.get_path(), uuid: metadata.uuid, metadata, assistants: ASSISTANTS});
+        pages._createScreenSaverPage = () => new Adw.PreferencesPage({name: 'screen-saver', title: 'Screen Saver'});
         return {pages, widgets: pages.createPreferencesPages(settings)};
     };
     settings.set_boolean('magic-pointer-enabled', false);
@@ -639,8 +640,8 @@ try {
         for (const page of widgets) walk(page, page);
         return rows;
     };
-    assert(widgets.map(page => page.name).join() === 'top-bar,appearance,home-screen,glint,agents,phone,sounds,keyboard,lock-login,hot-corners' &&
-        widgets.at(-2).title === 'Lock & Login', 'Agents follows Glint, Hot corners follows Lock & Login and About is absent from the switcher');
+    assert(widgets.map(page => page.name).join() === 'top-bar,appearance,home-screen,glint,agents,phone,sounds,keyboard,lock-login,screen-saver,hot-corners' &&
+        widgets.at(-2).title === 'Screen Saver', 'Screen Saver sits between Lock & Login and Hot corners');
     const home = widgets.find(page => page.name === 'home-screen');
     const windowsGroup = home.children[home.children.findIndex(group => group.title === 'Taskbar') - 1];
     const [windowButtons, minimizeEffect] = windowsGroup.children;
@@ -1140,6 +1141,28 @@ try {
         cornerEntry.title === hotCorners.title && cornerEntry.subtitle === 'Customize corner shortcuts' &&
         cornerEntry.kind === 'action' && cornerEntry.key === null, 'drawer search indexes the Hot corners tab itself');
     assert(new Set(SETTINGS_INDEX.map(entry => entry.id)).size === SETTINGS_INDEX.length, 'index IDs are unique');
+    const saverEntries = SETTINGS_INDEX.filter(entry => entry.page === 'screen-saver');
+    const saverChoices = ['enabled', 'delay', 'lock-screen-delay', 'lock', 'plugged-in-time', 'battery-time',
+        'scene', 'photo-folder', 'clock', 'weather', 'song'].map(name => `screen-saver-${name}`);
+    assert(saverEntries.filter(entry => entry.key).map(entry => entry.key).join() === saverChoices.join() &&
+        saverEntries.every(entry => entry.pageTitle === 'Screen Saver' && (!entry.key || schema.has_key(entry.key))),
+    'Screen Saver search includes every choice with its schema key');
+    const saverEntry = name => saverEntries.find(entry => entry.id === `screen-saver-${name}`);
+    assert(!saverEntry('preview').key && !saverEntry('retry').key &&
+        !requirementsMet(saverEntry('preview'), settings) && !requirementsMet(saverEntry('delay'), settings),
+    'Preview and the timers wait until the saver is on, and the two actions have no reset key');
+    settings.set_boolean('screen-saver-enabled', true);
+    assert(requirementsMet(saverEntry('preview'), settings) && requirementsMet(saverEntry('delay'), settings) &&
+        !requirementsMet(saverEntry('photo-folder'), settings),
+        'Search offers Preview and timers while enabled and hides the folder for Andromeda');
+    settings.set_string('screen-saver-scene', 'clothesline');
+    settings.set_string('screen-saver-download', 'error');
+    assert(requirementsMet(saverEntry('photo-folder'), settings) && requirementsMet(saverEntry('retry'), settings) &&
+        settingsDestination('screen-saver/screen-saver-scene').join() === 'screen-saver,screen-saver-scene' &&
+        matchIndex(settingsSearchItems(false, false), 'clothesline', 3).some(result => result.id === saverEntry('scene').id),
+    'Photo folder and retry become searchable, and scene names find the Picture row');
+    for (const key of ['screen-saver-enabled', 'screen-saver-scene', 'screen-saver-download'])
+        settings.reset(key);
     const topBarGroups = widgets[0].children;
     const barGroup = topBarGroups.find(group => group.title === 'Bar');
     const weather = barGroup?.children[0];
@@ -1381,6 +1404,8 @@ try {
     for (const entry of SETTINGS_INDEX) {
         if (entry === cornerEntry)
             continue; // Corner shortcuts opens the whole tab.
+        if (entry.page === 'screen-saver')
+            continue; // The GTK page is exercised by settings-app-test.js.
         if (['updates', 'publish-update'].includes(entry.id)) {
             assert(aboutPage.children.some(group => group.title === entry.title &&
                 (group.description ?? '') === entry.subtitle), `About section matches the index: ${entry.id}`);
@@ -2165,7 +2190,7 @@ try {
     aboutAction.activate(null);
     assert(aboutWindow.actionGroup === null && aboutWindow.navigation.signals.size === 0 && aboutWindow.pushes === 3,
         'closing preferences removes the menu action and navigation signal');
-    print('PASS: ten tabs and About main menu, fresh subpages, Version, Lock & Login and Hot corners deep links and cleanup');
+    print('PASS: eleven tabs and About main menu, fresh subpages, Version, Lock & Login and Hot corners deep links and cleanup');
 
     const featureWindow = createWindow();
     preferences.fillPreferencesWindow(featureWindow);

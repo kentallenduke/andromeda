@@ -7,9 +7,12 @@ import {RESET_KEYS, resetAndromedaSettings} from '../lib/settingsReset.js';
 
 const ROOT = GLib.path_get_dirname(GLib.path_get_dirname(GLib.filename_from_uri(import.meta.url)[0]));
 const SCHEMA_ID = 'org.gnome.shell.extensions.andromeda';
+const SAVER_CHOICES = ['enabled', 'delay', 'lock-screen-delay', 'lock', 'plugged-in-time', 'battery-time', 'scene',
+    'photo-folder', 'clock', 'weather', 'song'].map(key => `screen-saver-${key}`);
 
 // Every schema key Reset all settings leaves alone. A new key fails this test until it is put here or behind a row.
 const KEPT = [
+    'screen-saver-preview-requested', 'screen-saver-download', 'screen-saver-download-requested', 'screen-saver-weather-now',
     'glance-travel-cleared',
     // Older running versions can still read these retired settings.
     'app-drawer-enabled', 'desk-label-enabled', 'desk-switcher-placement', 'taskbar-enabled',
@@ -111,6 +114,13 @@ try {
     settings.set_strv(DISABLED_EXTENSIONS, ['ubuntu-dock@ubuntu.com']);
     const motionJournal = JSON.stringify({before: null, temporary: 'reduce'});
     settings.set_string('app-reload-motion', motionJournal);
+    const saverValues = [true, 45, 0, false, 120, 5, 'drift', 'file:///tmp/photos', false, false, false];
+    for (const [index, key] of SAVER_CHOICES.entries())
+        settings.set_value(key, new GLib.Variant(schema.get_key(key).get_value_type().dup_string(), saverValues[index]));
+    settings.set_boolean('screen-saver-preview-requested', true);
+    settings.set_string('screen-saver-download', 'downloading 45');
+    settings.set_boolean('screen-saver-download-requested', true);
+    settings.set_string('screen-saver-weather-now', 'weather-clear-symbolic|72°');
     changed.clear();
 
     resetAndromedaSettings(settings);
@@ -120,6 +130,11 @@ try {
 
     for (const key of ['dynamic-color-enabled', 'clipboard-shortcut'])
         assert(settings.get_user_value(key) === null, `${key} is back to its default`);
+    for (const key of SAVER_CHOICES)
+        assert(settings.get_user_value(key) === null, `${key} is back to its default`);
+    assert(settings.get_boolean('screen-saver-preview-requested') && settings.get_boolean('screen-saver-download-requested') &&
+        settings.get_string('screen-saver-download') === 'downloading 45', 'Screen Saver request and download state stay');
+    assert(settings.get_string('screen-saver-weather-now') === 'weather-clear-symbolic|72°', 'Screen Saver weather state stays');
     assert(settings.get_boolean('clipboard-added-super-c') && settings.get_boolean('clipboard-took-super-v'),
         'The stock calendar shortcut ownership records stay');
     assert(settings.get_boolean('glance-travel-asked') && !settings.get_boolean('glance-travel'),

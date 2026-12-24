@@ -64,6 +64,7 @@ export async function osUpdates(ext, check, {paintFrame, poll, shot, probeScale}
     const file = Gio.File.new_for_path(`${updaterDir}/state.json`);
     const savedState = file.query_exists(null) ? file.load_contents(null)[1] : null;
     const savedLater = config.get_string('update-later');
+    const savedChannel = config.get_string('update-channel');
     const barSize = config.get_string('bar-size');
     let os;
     let shareChip;
@@ -128,6 +129,8 @@ export async function osUpdates(ext, check, {paintFrame, poll, shot, probeScale}
         await expect('Andromeda worker is isolated and initialized', () => andromeda?._state);
         savedRunningCommit = andromeda._session.runningCommit;
         config.reset('update-later');
+        // The staged Andromeda update below is a branch build; other channels ignore it.
+        config.set_string('update-channel', 'branch');
         andromedaChip('idle');
 
         start();
@@ -412,6 +415,7 @@ export async function osUpdates(ext, check, {paintFrame, poll, shot, probeScale}
         child?.force_exit();
         config.set_string('bar-size', barSize);
         config.set_string('update-later', savedLater);
+        config.set_string('update-channel', savedChannel);
         if (savedRunningCommit !== undefined)
             andromeda._session.runningCommit = savedRunningCommit;
         if (savedState !== null)

@@ -442,7 +442,8 @@ class DesktopItem extends St.Widget {
         this.accessible_name = feature.name(item);
         if (item.type === 'app')
             watchAppIdentity(this, this._content._desktopIcon?._app, ({name}) => this._syncAppName(name));
-        if (['bouncy-ball', 'disk-space', 'now-playing', 'volume-mixer', 'sun', 'moon', 'quick-toggles', 'screenshots', 'clipboard', 'focus'].includes(item.kind)) {
+        if (['bouncy-ball', 'disk-space', 'now-playing', 'volume-mixer', 'sun', 'moon', 'quick-toggles', 'screenshots',
+            'clipboard', 'focus', 'screen-time', 'breaks'].includes(item.kind)) {
             const syncName = () => { this.accessible_name = this._content.accessible_name ?? feature.name(item); };
             this._content.connectObject('notify::accessible-name', syncName, this);
             syncName();
@@ -3389,6 +3390,8 @@ export class DesktopFeature {
                             !this._store.items.includes(item) || this._actors.get(item) !== actor || actor._content !== content) return;
                         customize(); roundRows(menu._getMenuItems());
                     }).catch(error => console.warn(`Andromeda widget menu: ${error.message}`));
+                } else if (actor._content.canConfigure?.()) {
+                    add('Customize', new Gio.ThemedIcon({name: 'preferences-system-symbolic'}), () => actor._content.configure());
                 }
                 if (external?.thirdParty && !external.provider && external.manifest) {
                     if (external.manifest.commands.refresh)

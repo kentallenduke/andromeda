@@ -138,9 +138,52 @@ async function testWindow(schemaDir) {
         const sidebar = [];
         for (let row = window._pageList.get_first_child(); row; row = row.get_next_sibling())
             sidebar.push(row._pageName);
-        assert(pageNames.join() === 'top-bar,appearance,home-screen,glint,agents,phone,sounds,keyboard,lock-login,hot-corners' &&
+        assert(pageNames.join() === 'top-bar,appearance,home-screen,glint,agents,phone,sounds,keyboard,lock-login,screen-saver,hot-corners' &&
             sidebar.join() === [...pageNames, 'about'].join(),
             'the sidebar lists the preference pages in order, then About');
+
+        settings.set_int('screen-saver-delay', 17);
+        settings.set_int('screen-saver-plugged-in-time', 90);
+        settings.set_boolean('screen-saver-song', false);
+        settings.set_string('prefs-initial-page', 'screen-saver');
+        const saver = window._contentStack.visible_child;
+        const saverRow = name => find(saver, widget => widget instanceof Adw.PreferencesRow && widget.name === `screen-saver-${name}`);
+        const idle = find(saverRow('delay'), widget => widget instanceof Adw.ToggleGroup);
+        const pluggedIn = saverRow('plugged-in-time');
+        assert(saver.name === 'screen-saver' && !pluggedIn.is_sensitive() &&
+            idle.active === Gtk.INVALID_LIST_POSITION && pluggedIn.selected_item.string === 'After 90 minutes' &&
+            settings.get_int('screen-saver-delay') === 17 && settings.get_int('screen-saver-plugged-in-time') === 90,
+        'Opening the Screen Saver page keeps custom times and starts with the dependent controls disabled');
+        const previewButton = find(saverRow('preview'), widget => widget instanceof Gtk.Button && widget.label === 'Preview');
+        assert(!previewButton.sensitive, 'Preview waits until the saver is on');
+        find(saver, widget => widget instanceof Adw.SwitchRow && widget.title === 'Screen saver').active = true;
+        assert(previewButton.sensitive, 'Turning the saver on enables Preview');
+        previewButton.emit('clicked');
+        assert(settings.get_boolean('screen-saver-preview-requested'), 'Preview asks the Shell to start the saver');
+        assert(settings.get_boolean('screen-saver-download-requested'), 'Turning the saver on asks for its pictures');
+        settings.set_boolean('screen-saver-download-requested', false);
+        idle.active = 3;
+        pluggedIn.selected = 4;
+        assert(settings.get_int('screen-saver-delay') === 60 && settings.get_int('screen-saver-plugged-in-time') === 0 &&
+            !!find(saver, widget => widget instanceof Gtk.Label &&
+                widget.label === 'Plugged in, the screen saver starts after 1 hour and keeps running until you come back. On battery, it doesn’t start, which saves power.'),
+        'The segmented control and dropdown write integers and update the power caption');
+        assert(!saverRow('photo-folder').visible, 'Andromeda has no folder row');
+        settings.set_string('screen-saver-photo-folder', 'file:///nonexistent/andromeda-saver-test');
+        settings.set_string('screen-saver-scene', 'drift');
+        const selectedTile = find(saverRow('scene'), widget => widget instanceof Gtk.CheckButton && widget.active);
+        assert(selectedTile.get_accessible_role() === Gtk.AccessibleRole.RADIO && saverRow('photo-folder').visible &&
+            await waitFor(() => saverRow('photo-folder').subtitle.endsWith('(folder not found)')),
+        'A photo scene checks its radio tile and shows a missing folder');
+        settings.set_string('screen-saver-download', 'downloading 45');
+        assert(saverRow('retry').title === 'Downloading pictures… 45%', 'Download progress follows the Shell');
+        settings.set_string('screen-saver-download', 'error');
+        find(saverRow('retry'), widget => widget instanceof Gtk.Button && widget.label === 'Try again').emit('clicked');
+        assert(settings.get_boolean('screen-saver-download-requested'), 'Retry sets the download request');
+        settings.set_string('screen-saver-download', 'ready');
+        assert(!saverRow('retry').visible, 'Ready removes the download row');
+        for (const key of ['enabled', 'delay', 'plugged-in-time', 'scene', 'photo-folder', 'song', 'preview-requested', 'download', 'download-requested'])
+            settings.reset(`screen-saver-${key}`);
 
         const gtkSettings = Gtk.Settings.get_default();
         gtkSettings.gtk_decoration_layout = 'close,minimize,maximize:appmenu';

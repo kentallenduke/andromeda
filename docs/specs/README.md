@@ -86,6 +86,8 @@ Spec 81 (2026-11-21) follows time-of-day slideshow wallpapers like ChromeOS's Ch
 
 Spec 82 (2026-11-22) gives GTK 4 (libadwaita) and GTK 3 apps Googlebook window shapes through the app-theming `gtk.css` blocks: 16 px corners (GTK 3: top only), a 36 px title bar (42 px before Rev 9, 38 px in Rev 9), 30 px pill and circle header buttons, and window buttons as 20 px circles (spec 129 Rev 3). The extension leaves `button-layout` to GNOME. [Spec 93 Rev 6](93-one-line-install.md#rev-6-2026-11-30-minimize-maximize-and-close-by-default-on-every-install) sets the system default at install time. Key `app-window-shape` (row Googlebook windows), active only with Color apps. The app-name chip, its menu and the centered title can't be changed from CSS and are not attempted.
 
+[Spec 161](161-daily-widgets.md) (2026-12-23) adds four widgets, with the feature freeze lifted for them: Screen time and Breaks from GNOME's Wellbeing data, Reminders from Google Tasks or a list on this computer, News from Google News or an RSS feed, and Stocks through the user's own free Twelve Data key. Check: `gjs -m tools/daily-widgets-test.js`.
+
 [Spec 83](83-public-release.md) (2026-11-25) records the public release changes to source code, artwork, documentation, credits and licensing, and adds the public-source lint guard.
 
 [Spec 84](84-secondary-top-bar.md) (2026-11-26) gives every secondary display a minimal top bar: the clock on the left (opening the calendar there) and one status pill mirroring the Quick Settings icons (opening Quick Settings there). Popups stay single and move to the clicked display; ink, scrim and opacity work per monitor. Key `secondary-top-bar-enabled`, no row. Phase 3 adds the desk label and desk-switch popup when desks span displays.
@@ -382,3 +384,5 @@ Spec 123 (2026-12-09) adds compact mode for small screens: a 28 dp top bar and a
 [Spec 136](136-frosted-glass.md) (2026-12-15) brings frosted glass back as a choice, off by default: menus, panels, banners, pop-ups, the app drawer and the taskbar blur what's behind them. Someone with Blur my Shell installed is told about it once. Key `frosted-glass-enabled` (tiles "Solid" and "Frosted glass" at the top of Appearance and in setup). Checks: `gjs -m tools/glass-test.js`, `PROBE_MODE=frosted-glass`.
 
 [Spec 137](137-osd-motion.md) (2026-12-15) makes every on-screen display's icon move, also on a single press, and lets the bottom pill rise and open. Checks: `gjs -m tools/osd-icon-motion-test.js`, `gjs -m tools/osd-motion-test.js`, probe step `osdMotion`.
+
+[Spec 162](162-screen-saver.md) (2026-12-23) adds a screen saver, off by default: 14 moving scenes with a small clock, the weather and the song, from idle or the lock screen. The scene pictures are a separate download. Key `screen-saver-enabled`. Check: `gjs -m tools/screen-saver-test.js`, probe step `screenSaver`.

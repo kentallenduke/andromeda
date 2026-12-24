@@ -8,6 +8,9 @@ anything about you. It goes online or talks to other devices only for the things
   include anything about you, though GitHub sees your IP address, as with any website you visit.
   You can turn it off with **Check for updates automatically** in
   Andromeda Settings > About.
+- **Screen saver pictures** are downloaded once from GitHub when you turn on the screen saver.
+  The screen saver is off by default. The download doesn't include anything about you, though
+  GitHub sees your IP address. Uninstall removes the downloaded pictures.
 - **Weather** comes from GNOME's own weather service, the same one GNOME's clock uses. GNOME asks
   MET Norway (the Norwegian Meteorological Institute), OpenWeatherMap and aviation weather reports
   (METAR) for the weather at your weather location, or in a city you search for in the app drawer. Andromeda adds no weather sources of its own.
@@ -41,6 +44,16 @@ anything about you. It goes online or talks to other devices only for the things
   "chicken meaning", the word is sent only if you go to the Wikipedia card beside it. They're off until you
   allow them. The definitions themselves come from a dictionary on your computer. While Wikipedia answers
   are off, looking one up sends nothing to Wikipedia.
+- **News** fetches headlines only after you add the widget and while it is visible and online.
+  Google News receives the selected topic, your system language and region, and the place you enter
+  if you select Local. If you choose your own RSS or Atom feed, the widget requests that HTTPS address
+  instead. The feed provider sees your IP address. Headlines are kept in memory for the current
+  session. Opening a headline visits its link in your browser.
+- **Stocks** uses Twelve Data after you add the widget. While it is visible, Twelve Data receives your
+  watchlist symbols and exchange codes. It also receives any name or symbol you search for in Customize.
+  Requests send your free API key in an HTTPS authorization header. Andromeda stores the key in your
+  system keyring and keeps the prices in memory. Selecting a symbol opens Google Finance or a Google
+  search in your browser.
 - **Translations** in the app drawer run on your computer when you have a local model. Otherwise, choosing
   one opens Google Translate in your browser with your text. The voices that read translations aloud are
   downloaded from GitHub and the Python Package Index, then run on your computer.

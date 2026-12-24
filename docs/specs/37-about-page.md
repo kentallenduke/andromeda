@@ -1189,3 +1189,17 @@ Dev: `"version": 73` stays, `"version-name": "nightly-12232026-4"`. Public: a qu
 `tools/release-stable.sh --quiet --add-items --version-name "Public Beta"`. **In:** 121 Rev 9 (Travel time asks before anything is sent), 113 (the "Know when to leave" tip).
 122 Rev 12 (public What's New by day) went out just before it, to Dev without a new nightly name and to public with `--catalog`. **Not in:** spec 161 (widgets), Dev only for now.
 Dev's What's New drops its oldest entry (cap 10). Checked with unit tests, lint and targeted probes; no full sweep (user's choice).
+
+## *Rev 88* nightly-12232026-5, still version 73, Dev only (2026-12-23)
+Dev: `"version": 73` stays, `"version-name": "nightly-12232026-5"`. **In:** spec 161 (Screen time, Breaks, Reminders, News and Stocks widgets), with `channel: 'dev'` on its What's New items.
+**Public:** held until the user says so (user: "widgets should go in dev, don't push in the public beta yet"). `tools/release-stable.sh` ships all of master, so don't run it from here
+until then. A public fix goes on a branch from 1e1a6cfc7, the last master without the widgets.
+Dev's What's New drops its oldest entry (cap 10). Checked with unit tests, lint and targeted probes; no full sweep (user's choice).
+
+## *Rev 89* nightly-12242026, version 74, a visible feature update (2026-12-24)
+User, 2026-12-23: release the screen saver "and the rest into dev and beta", with a full sweep, and not as "a silent update either since this is a big update".
+Dev: `"version": 74` (and `Release: 74` in `packaging/andromeda.spec`), `"version-name": "nightly-12242026"`. Public: the same tree under the same name,
+not quiet, so the higher version shows "Update installed": `tools/release-stable.sh --version-name "Public Beta"`, with its own page `public-beta-v74`.
+**In:** spec 162 (screen saver, off by default; its pictures download from the release `screen-saver-scenes-1`, whose files never change) and spec 161
+(Screen time, Breaks, Reminders, News and Stocks widgets), whose Dev-only hold ends here. The v73 entry nightly-12232026-5 is folded into this one, without `channel: 'dev'`.
+Also: Glint's overlay opens without restyling itself several times, and the probe's outdated checks follow the update channel, the second monitor's top bar and the taskbar's monitor clip.

@@ -47,6 +47,7 @@ import {hasVoicePacks, removeVoices, voiceDirectory, voiceDiskSize, VOICE_ERRORS
 import {createClockPicker} from './lib/prefsClockPicker.js';
 import {createSurfacePicker} from './lib/prefsSurfacePicker.js';
 import {createTravelGroup} from './lib/prefsTravelGroup.js';
+import {createScreenSaverPage} from './lib/prefsScreenSaver.js';
 import {resetAndromedaSettings} from './lib/settingsReset.js';
 import {collectSystemInfo, formatSystemInfo} from './lib/systemInfo.js';
 import {Hct} from './lib/material-color-utilities/hct/hct.js';
@@ -121,7 +122,7 @@ export class PreferencesPages {
             ...ADDONS.map(addon => this._createAddonPage(settings, addon)),
             this._createPhonePage(settings),
             this._createSoundsPage(settings), this._createKeyboardPage(settings), this._createLockPage(settings),
-            this._createHotCornersPage(settings)];
+            this._createScreenSaverPage(settings), this._createHotCornersPage(settings)];
     }
 
     // A feature's on/off switch; bindings are removed when their target is finalized.
@@ -1112,6 +1113,8 @@ export class PreferencesPages {
 
     destroy() {
         this.closeAboutSubpage();
+        this._screenSaver?.destroy();
+        this._screenSaver = null;
         this.popAgentAccessPage();
         for (const state of this._addonPages.values())
             state.destroy();
@@ -1376,6 +1379,11 @@ export class PreferencesPages {
         });
         state.build = {cancellable, promise};
         return promise;
+    }
+
+    _createScreenSaverPage(settings) {
+        this._screenSaver = createScreenSaverPage(settings, this);
+        return this._screenSaver.page;
     }
 
     _createHotCornersPage(settings) {

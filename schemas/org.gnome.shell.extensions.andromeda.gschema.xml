@@ -679,6 +679,86 @@
       <default>true</default>
       <summary>After you snap a window to one side, pick another window for the other side</summary>
     </key>
+    <key name="screen-saver-enabled" type="b">
+      <default>false</default>
+      <summary>Show a moving picture when the computer is not in use</summary>
+    </key>
+    <key name="screen-saver-delay" type="i">
+      <range min="15" max="60"/>
+      <default>15</default>
+      <summary>Minutes without use before the screen saver starts</summary>
+    </key>
+    <key name="screen-saver-lock-screen-delay" type="i">
+      <range min="0" max="60"/>
+      <default>5</default>
+      <summary>Seconds on the lock screen before the screen saver starts, 0 for the same time as on the desktop</summary>
+    </key>
+    <key name="screen-saver-lock" type="b">
+      <default>true</default>
+      <summary>Lock the computer when the screen saver starts</summary>
+    </key>
+    <key name="screen-saver-plugged-in-time" type="i">
+      <range min="0" max="240"/>
+      <default>60</default>
+      <summary>Minutes the screen saver runs before the screen turns off while plugged in, 0 for never</summary>
+    </key>
+    <key name="screen-saver-battery-time" type="i">
+      <range min="0" max="15"/>
+      <default>0</default>
+      <summary>Minutes the screen saver runs before the screen turns off on battery, 0 for no screen saver</summary>
+    </key>
+    <key name="screen-saver-scene" type="s">
+      <choices>
+        <choice value='dunes'/>
+        <choice value='hills'/>
+        <choice value='forest'/>
+        <choice value='mountains'/>
+        <choice value='seashore'/>
+        <choice value='sky'/>
+        <choice value='galaxy'/>
+        <choice value='earth'/>
+        <choice value='jupiter'/>
+        <choice value='prism'/>
+        <choice value='overlap'/>
+        <choice value='photos'/>
+        <choice value='drift'/>
+        <choice value='clothesline'/>
+      </choices>
+      <default>'galaxy'</default>
+      <summary>Screen saver picture</summary>
+    </key>
+    <key name="screen-saver-photo-folder" type="s">
+      <default>''</default>
+      <summary>Folder for the photo screen savers, empty for Pictures</summary>
+    </key>
+    <key name="screen-saver-clock" type="b">
+      <default>true</default>
+      <summary>Show the clock on the screen saver</summary>
+    </key>
+    <key name="screen-saver-weather" type="b">
+      <default>true</default>
+      <summary>Show the weather on the screen saver</summary>
+    </key>
+    <key name="screen-saver-song" type="b">
+      <default>true</default>
+      <summary>Show the playing song on the screen saver</summary>
+    </key>
+    <key name="screen-saver-preview-requested" type="b">
+      <default>false</default>
+      <summary>Set by Settings to show the screen saver now</summary>
+    </key>
+    <key name="screen-saver-download" type="s">
+      <default>''</default>
+      <summary>State of the screen saver picture download, for Settings</summary>
+    </key>
+    <key name="screen-saver-download-requested" type="b">
+      <default>false</default>
+      <summary>Set by Settings to try the picture download again</summary>
+    </key>
+    <key name="screen-saver-weather-now" type="s">
+      <default>''</default>
+      <summary>Current screen saver weather for Settings, as icon name|text, empty when unknown</summary>
+    </key>
     <key name="picture-in-picture-enabled" type="b">
       <default>true</default>
       <summary>Keep Picture-in-Picture windows on top and on every desk</summary>

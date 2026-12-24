@@ -9,6 +9,7 @@ import {State as ModalDialogState} from 'resource:///org/gnome/shell/ui/modalDia
 import {
     disableFeatures,
     featureReady,
+    gcPacingCounters,
     motionPreferenceSettled,
     poll,
     prepareTimedWindow,
@@ -1019,6 +1020,8 @@ async function sessionExitLocked(ext, check) {
             endDialog._applications = endDialog._sessions = [];
             endDialog._updateButtons();
             endDialog._checkBox.hide();
+            if (page === 'clock')
+                await wait(Number(GLib.getenv('PROBE_EXIT_SETTLE') || 0));
             check(name('power off dialog opens'), endDialog.open());
             endDialog._sync();
             check(name('dialog ready'), await poll(() => endDialog.dialogLayout.opacity === 255));
@@ -1038,15 +1041,36 @@ async function sessionExitLocked(ext, check) {
                 check(name('hand-off has faded parts and an opaque cover above the lock screen'),
                     parts.every(actor => actor.opacity === 0) && lockPage._stack.get_parent().opacity === 0 &&
                     layers.every(unchanged) && cover?.name === 'andromeda-wallpaper-cover' &&
-                    cover.get_next_sibling() === Main.layoutManager.modalDialogGroup && cover.mapped && cover.opacity === 255 &&
+                    cover.get_next_sibling() === Main.layoutManager.modalDialogGroup && cover.mapped &&
+                    // Without a sound the deadline is 500 ms from the start, so slow frames can leave the last few percent of the fade.
+                    cover.opacity >= 240 &&
                     cover.width === global.stage.width && cover.height === global.stage.height,
                     {parts: parts.map(state), cover: cover && [cover.name, cover.mapped, cover.opacity, cover.width, cover.height]});
             };
+            const started = GLib.get_monotonic_time();
+            const painted = [], stages = [], presented = [];
+            const collected = gcPacingCounters(ext);
+            const at = () => Math.round((GLib.get_monotonic_time() - started) / 100) / 10;
+            const paintId = global.stage.connect('after-paint', () => painted.push([at(), shown[0]?.opacity, !!exit._cover]));
+            const updateId = global.stage.connect('before-update', () => stages.push(at()));
+            const presentedId = global.stage.connect('presented', () => presented.push(at()));
             const confirmation = endDialog._confirm('ConfirmedShutdown');
+            const callMs = Math.round((GLib.get_monotonic_time() - started) / 1000);
             const fading = () => shown.every(actor => actor.opacity > 0 && actor.opacity < before.get(actor)[0]);
-            await poll(fading, 400, 5);
-            check(name('parts fade first and the wallpaper stays'), shown.length > 0 && fading() &&
-                lockPage._stack.get_parent().opacity === 255 && layers.every(unchanged) && !exit._cover, {parts: shown.map(state), cover: !!exit._cover});
+            const beats = [];
+            await poll(() => {
+                beats.push(at());
+                return fading();
+            }, 400, 5);
+            const stalls = beats.slice(1).map((time, i) => [beats[i], Math.round(time - beats[i])]).filter(([, gap]) => gap > 20);
+            const faded = shown.length > 0 && fading() &&
+                lockPage._stack.get_parent().opacity === 255 && layers.every(unchanged) && !exit._cover;
+            global.stage.disconnect(paintId);
+            global.stage.disconnect(updateId);
+            global.stage.disconnect(presentedId);
+            check(name('parts fade first and the wallpaper stays'), faded, {parts: shown.map(state), cover: !!exit._cover,
+                before: shown.map(actor => before.get(actor)[0]), callMs, painted: painted.slice(0, 30), stages: stages.slice(0, 5), presented: presented.slice(0, 5), stalls,
+                gc: [collected, gcPacingCounters(ext)]}, true);
             const half = await poll(() => {
                 const opacity = exit._cover?._covers.get(lockGroup)?.opacity ?? 0;
                 return opacity > 0 && opacity < 255;

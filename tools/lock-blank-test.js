@@ -1,16 +1,11 @@
 // Display-free shield and core idle monitor checks.
 // Run with: gjs -m tools/lock-blank-test.js
-import Gio from 'gi://Gio';
+import {acquireLockBlank} from '../lib/lockBlank.js';
 
-const root = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent();
-const source = new TextDecoder().decode(root.resolve_relative_path('lib/lockBlank.js').load_contents(null)[1]);
 const State = {HIDDEN: 0, SHOWN: 2};
 const PresenceStatus = {AVAILABLE: 0, IDLE: 3};
 const IdleMonitorWatchFlags = {START_NOW: 2, UNINHIBITABLE: 1};
 const watchFlags = IdleMonitorWatchFlags.START_NOW | IdleMonitorWatchFlags.UNINHIBITABLE;
-const LockBlank = new Function('State', 'PresenceStatus', 'Meta',
-    `${source.replace(/^import .*;\n/gm, '').replace('export class', 'class')}\nreturn LockBlank;`)(
-    State, PresenceStatus, {IdleMonitorWatchFlags});
 
 function assert(value, message) {
     if (!value)
@@ -33,6 +28,10 @@ class IdleMonitor {
 
     remove_watch(id) {
         assert(this.watches.delete(id), 'only remove a live idle watch');
+    }
+
+    get_idletime() {
+        return this._now - this._lastInput;
     }
 
     input() {
@@ -58,7 +57,7 @@ class Lightbox {
 
     connectObject(activeSignal, activeCallback, visibleSignal, visibleCallback, owner) {
         assert(activeSignal === 'notify::active' && visibleSignal === 'notify::visible', 'watch lightbox state');
-        assert(owner instanceof LockBlank && !this.handlers.has(owner), 'connect once with LockBlank as owner');
+        assert(!this.handlers.has(owner), 'connect once with LockBlank as owner');
         this.handlers.set(owner, {[activeSignal]: activeCallback, [visibleSignal]: visibleCallback});
     }
 
@@ -89,7 +88,10 @@ function fixture() {
         _shortLightbox: new Lightbox(),
         _isActive: false,
         _isLocked: true,
+        _grab: {},
         get active() { return this._isActive; },
+        get locked() { return this._isLocked; },
+        get lockScreenShown() { return this._lockScreenState === State.SHOWN; },
         _hidePointerUntilMotion() { calls.push('hide pointer'); },
         emit(name) { calls.push(name); },
         finishFade() {
@@ -108,6 +110,10 @@ function fixture() {
             calls.push(['stock shown', params]);
             if (params.fadeToBlack && !params.animateFade)
                 this._activateFade(this._shortLightbox, 0);
+        },
+        _completeDeactivate() {
+            this._isActive = this._isLocked = false;
+            calls.push('stock unlocked');
         },
         _onStatusChanged(status) { calls.push(['stock status', status, monitor.watches.size]); },
         _prepareForSleep(_manager, sleeping) { calls.push(['stock sleep', sleeping, this.active]); },
@@ -137,11 +143,11 @@ function fixture() {
                 target[name] = original;
         },
     };
-    const blank = new LockBlank(shield);
-    blank.enable(injections);
+    const {blank, release} = acquireLockBlank(shield, {injections, idleStatus: PresenceStatus.IDLE,
+        shownState: State.SHOWN, watchFlags, now: () => monitor._now});
     const show = (params = {fadeToBlack: true, animateFade: true}) => shield._lockScreenShown(params);
     const watch = () => [...monitor.watches.values()][0];
-    return {blank, calls, injections, login, monitor, originals, shield, show, watch, short: shield._shortLightbox};
+    return {blank, calls, release, login, monitor, originals, shield, show, watch, short: shield._shortLightbox};
 }
 
 for (const animateFade of [true, false]) {
@@ -187,7 +193,7 @@ for (const property of ['active', 'visible']) {
 }
 
 for (const state of ['active', 'deactivating', 'unlocked', 'disabled']) {
-    const {blank, monitor, shield, short, show, watch} = fixture();
+    const {blank, release, monitor, shield, short, show, watch} = fixture();
     show();
     monitor.advance(15000);
     if (state === 'active') {
@@ -198,7 +204,7 @@ for (const state of ['active', 'deactivating', 'unlocked', 'disabled']) {
     } else if (state === 'unlocked') {
         shield._isLocked = false;
     } else {
-        blank.disable();
+        release();
     }
     short.lightOff();
     assert(!watch(), `cancel after ${state} does not restart the wait`);
@@ -269,13 +275,12 @@ for (const [path, greeter, longVisible, fadeToBlack] of [
 }
 
 {
-    const {blank, calls, injections, login, originals, shield, show, watch} = fixture();
+    const {release, calls, login, originals, shield, show, watch} = fixture();
     const retainedShown = shield._lockScreenShown.bind(shield);
     const retainedEmit = login.emit.bind(login);
     show();
     const old = watch();
-    blank.disable();
-    injections.clear();
+    release();
     old.callback();
     assert(!watch() && shield.active && calls.at(-1).join() === 'fade,0',
         'disabling while waiting completes the fade immediately');
@@ -284,6 +289,101 @@ for (const [path, greeter, longVisible, fadeToBlack] of [
     retainedEmit('prepare-for-sleep', true);
     assert(!watch() && calls.at(-2)[0] === 'stock shown' && calls.at(-1)[0] === 'stock sleep',
         'retained overrides pass through to stock after disable');
+}
+
+{
+    const {blank, calls, release, login, monitor, shield, show, watch} = fixture();
+    const second = acquireLockBlank(shield);
+    assert(blank === second.blank, 'saver and lock screen share one shield patch');
+    release();
+    let delay = 5000, covered = false, sleep = false;
+    blank.setSaver({
+        blocksBlank: () => covered,
+        statusChanged: status => status === PresenceStatus.IDLE,
+        lockDelay: () => delay,
+        start: () => {
+            covered = true;
+            return true;
+        },
+        sleep: preparing => { sleep = preparing; },
+    });
+    show();
+    monitor.advance(1000);
+    delay = 2000;
+    blank.refresh();
+    assert(watch().ms === 1000, 'a delay edit counts the current lock and idle time');
+    shield._onStatusChanged(PresenceStatus.IDLE);
+    assert(watch() && calls.at(-1) === 'lock-screen-shown', 'saver swallows stock idle');
+    monitor.input();
+    monitor.advance(1000);
+    assert(!covered && watch().ms === 1000, 'activity after a delay edit restores the full idle interval');
+    monitor.advance(1000);
+    assert(covered && !watch() && !shield.active, 'lock timer starts saver without stock blank');
+    show();
+    assert(!watch() && !shield.active, 'locking under cover leaves shield inactive');
+    login.emit('prepare-for-sleep', true);
+    assert(sleep && calls.at(-1)[0] === 'stock sleep', 'saver sees sleep before stock');
+    blank.setSaver(null);
+    blank.refresh();
+    assert(watch().ms === 15000, 'removing saver restores the manual-lock wait');
+    second.release({finish: false});
+    assert(!watch() && !shield.active, 'last saver release leaves the stock lock usable');
+}
+
+{
+    const {blank, calls, release, shield, show, watch, originals} = fixture();
+    const bridge = acquireLockBlank(shield);
+    show();
+    blank.setBridgedSaver({blocksBlank: () => true, statusChanged: status => status === PresenceStatus.IDLE});
+    release();
+    blank.setSaver(null);
+    blank.refresh();
+    show();
+    shield._onStatusChanged(PresenceStatus.IDLE);
+    assert(!watch() && !shield.active && calls.at(-1) === 'lock-screen-shown',
+        'the bridge cancels the watch and keeps the idle hook after the lock screen releases');
+    blank.setBridgedSaver(null);
+    bridge.release({finish: false});
+    assert(!watch() && !shield.active &&
+        originals.every(([target, name, original]) => target[name] === original),
+        'a last bridge release leaves the lock usable and restores stock methods');
+}
+
+{
+    // The unlock slide: stock has dropped the grab and turned the lightboxes off, but is still locked.
+    const {blank, calls, monitor, shield, short, show, watch} = fixture();
+    show();
+    shield._grab = null;
+    const before = calls.length;
+    blank.fade(300);
+    blank.force();
+    show({fadeToBlack: false, animateFade: false});
+    monitor.advance(15000);
+    assert(!watch() && !short.visible && calls.slice(before).every(call => call[0] !== 'fade'),
+        'nothing blanks the screen during the unlock slide');
+    short.notify('visible', true);
+    shield._completeDeactivate();
+    assert(!shield.locked && !short.visible && !short.active, 'a lightbox left on by anyone is off once unlocked');
+}
+
+{
+    const {blank, monitor, shield, show, watch} = fixture();
+    let started = false;
+    blank.setSaver({blocksBlank: () => false, lockDelay: () => 1000, start: () => (started = true)});
+    show();
+    assert(watch().ms === 1000, 'the saver waits on the lock screen');
+    shield._grab = null;
+    monitor.advance(1000);
+    assert(!started && !watch() && !shield._shortLightbox.visible, 'the saver does not start during the unlock slide');
+}
+
+for (const finish of [true, false]) {
+    const {release, shield, short, show} = fixture();
+    show();
+    shield._grab = null;
+    short.notify('visible', true);
+    release({finish});
+    assert(!short.visible, 'turning off during the unlock slide leaves no lightbox on');
 }
 
 print('Lock blank: idle flags, stock fade, re-arming, bypasses and teardown PASS');

@@ -11,11 +11,12 @@ import Gettext from 'gettext';
 import {InjectionManager} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as Volume from 'resource:///org/gnome/shell/ui/status/volume.js';
-import {NotificationDestroyedReason} from 'resource:///org/gnome/shell/ui/messageTray.js';
+import {NotificationDestroyedReason, State} from 'resource:///org/gnome/shell/ui/messageTray.js';
 import {UnlockDialog} from 'resource:///org/gnome/shell/ui/unlockDialog.js';
 import {Avatar} from 'resource:///org/gnome/shell/ui/userWidget.js';
 import {AuthPrompt} from 'resource:///org/gnome/shell/gdm/authPrompt.js';
 import {fixMarkup} from 'resource:///org/gnome/shell/misc/util.js';
+import {PresenceStatus} from 'resource:///org/gnome/shell/misc/gnomeSession.js';
 import * as LoginManager from 'resource:///org/gnome/shell/misc/loginManager.js';
 
 import {acquireMediaController, releaseMediaController, MediaCard} from './media.js';
@@ -46,7 +47,7 @@ import {syncTextAlignment} from '../lib/textDirection.js';
 import {batteryModel} from '../lib/batteryModel.js';
 import {stable, stableTree, holdStable} from '../lib/a11y.js';
 import {easeAdjustment, easeActor} from '../lib/motion.js';
-import {LockBlank} from '../lib/lockBlank.js';
+import {acquireLockBlank} from '../lib/lockBlank.js';
 import {UnlockAnimation} from '../lib/unlockAnimation.js';
 
 // Android 17 lock screen (android-17.0.0_r1, packages/SystemUI):
@@ -1397,14 +1398,21 @@ export class LockScreenFeature {
         const locks = this._locks = new Map();
         const notificationLocks = this._notificationLocks = new Map();
         this._injections = new InjectionManager();
-        this._lockBlank = new LockBlank(Main.screenShield);
-        this._lockBlank.enable(this._injections);
+        const {blank, release} = acquireLockBlank(Main.screenShield, {
+            injections: new InjectionManager(),
+            idleStatus: PresenceStatus.IDLE,
+            shownState: State.SHOWN,
+            watchFlags: Meta.IdleMonitorWatchFlags.START_NOW | Meta.IdleMonitorWatchFlags.UNINHIBITABLE,
+            now: () => GLib.get_monotonic_time() / 1000,
+        });
+        this._lockBlank = blank;
+        this._releaseLockBlank = release;
         this._unlockAnimation = new UnlockAnimation(this._extension, dialog => locks.get(dialog).animationActors(), dialog => {
             const lock = locks.get(dialog);
             lock?._queueLiveBackground();
             lock?.queueSample();
         });
-        this._unlockAnimation.enable(this._injections, this._lockBlank);
+        this._unlockAnimation.enable(this._injections, blank);
         this._injections.overrideMethod(Avatar.prototype, 'update', original => function (...args) {
             const restore = avatars.has(this) ? holdStable(this) : null;
             try {
@@ -1563,7 +1571,7 @@ export class LockScreenFeature {
         // Finishing an in-flight lock can arm the watch before blanking is disabled.
         this._unlockAnimation?.disable();
         this._unlockAnimation = null;
-        this._lockBlank?.disable();
+        this._releaseLockBlank?.();
         this._stopWallpaper();
         this._injections.clear();
         this._powerSaver.destroy();

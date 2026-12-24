@@ -561,7 +561,7 @@
         "drawerFolder": 45, "drawerOpenTrace": 14, "drawerWheelScroll": 42, "drawerFilletsUndimmed": 22, "drawerMemory": 40, "drawerMic": 10}
     },
     "drawer-scopes": {
-      "globs": ["features/drawerAnswers.js", "features/drawerAnswerCarousel.js", "lib/carouselMotion.js", "lib/wikipedia.js",
+      "globs": ["features/drawerAnswers.js", "features/drawerAnswerCarousel.js", "lib/carouselMotion.js", "lib/wikipedia.js", "lib/httpFetch.js",
         "lib/drawerPlaces.js", "lib/drawerTime.js", "lib/drawerQuestions.js",
         "features/drawerCalculator.js", "lib/drawerCalculator.js",
         "features/drawerScopes.js", "lib/drawerScopes.js", "lib/drawerCommands.js", "tools/drawer-commands-test.js",
@@ -748,6 +748,22 @@
       "needs": [],
       "scaled": false,
       "secs": {"widgetLimit": 45, "widgetSdk": 2}
+    },
+    "daily-widgets": {
+      "globs": ["lib/desktopWidgets.js", "lib/widgets/screenTime.js", "lib/widgets/screenTimeData.js",
+        "lib/widgets/reminders.js", "lib/widgets/remindersData.js", "lib/widgets/remindersSource.js",
+        "lib/httpFetch.js", "lib/widgets/news.js", "lib/widgets/newsData.js", "lib/widgets/newsSource.js",
+        "lib/widgets/stocks*.js", "icons/andromeda-stocks-symbolic.svg",
+        "icons/andromeda-news-symbolic.svg", "lib/calendarWrite.js", "icons/andromeda-reminders-symbolic.svg",
+        "icons/andromeda-break-movement-symbolic.svg", "tools/daily-widgets-test.js", "tools/probe/dailyWidgets.js",
+        "docs/specs/161-daily-widgets.md"],
+      "css": ["andromeda-widget-wellbeing", "andromeda-widget-reminders", "andromeda-widget-news", "andromeda-widget-stocks"],
+      "steps": ["daily-widgets"],
+      "modes": [],
+      "needs": [],
+      "scaled": true,
+      "lanes": ["s1", "s1667", "s2", "lt"],
+      "secs": {"daily-widgets": 40}
     },
     "system-widgets": {
       "globs": ["tools/probe/systemWidgets.js", "lib/deskIcon.js"],
@@ -1442,8 +1458,19 @@
       "scaled": false,
       "secs": {"lockFingerprint": 15, "unlockAnimation": 13}
     },
+    "screen-saver": {
+      "globs": ["extension.js", "features/screenSaver.js", "lib/screenSaver/*.js", "lib/lockBlank.js",
+        "tools/screen-saver-test.js", "tools/screen-saver-scenes-test.js", "tools/lock-blank-test.js",
+        "tools/probe/screenSaver.js", "docs/specs/162-screen-saver.md"],
+      "css": [],
+      "steps": ["screenSaver"],
+      "modes": [],
+      "needs": [],
+      "scaled": true,
+      "secs": {"screenSaver": 23}
+    },
     "lock-idle": {
-      "globs": [],
+      "globs": ["lib/lockBlank.js", "tools/lock-blank-test.js"],
       "css": [],
       "steps": ["lockBlank"],
       "modes": ["lock-blank"],

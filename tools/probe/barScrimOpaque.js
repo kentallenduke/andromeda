@@ -101,7 +101,8 @@ export async function barScrimOpaqueProbe(ext, check, {featureReady, paintFrame,
 
         window.make_fullscreen();
         await until('window is fullscreen', () => monitor.inFullscreen, detail);
-        await paintFrame();
+        // The sync is queued and the window covers the gradient, so it may take a few frames, but never a fade.
+        await poll(() => rests(0) || scrim.get_transition('opacity'), 300);
         check(name('fullscreen hides the gradient without a fade'), rests(0), detail());
         window.unmake_fullscreen();
         await until('gradient returns after fullscreen', () => !monitor.inFullscreen && rests(255), detail);

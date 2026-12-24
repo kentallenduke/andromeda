@@ -619,6 +619,9 @@ faded out of sight, its clock and sign-in parts stayed, and the screen cut to bl
 - **Step 2:** a stage-sized cover above the screen shield and window groups fades to black over 250 ms.
 - `restore()` (blocked dialog, cancel, refused restart) puts the lock screen back.
 - Lock, unlock and suspend are untouched.
+- **Known limit (v74, older than it):** the first exit from the lock screen keeps the main loop busy for 60-200 ms around
+  its first frame, longest in a long session. Step 1 then paints one or two frames, or none, so the clock can
+  disappear at once instead of fading. Step 2 is unaffected. Not a garbage collection; the cause is not found yet.
 
 ### Checks
 - `tools/session-exit-test.js`: animated, reduced motion and animations off on a lock page.

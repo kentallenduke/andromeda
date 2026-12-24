@@ -31,7 +31,8 @@ foreach runtime_file : ['andromeda-rambler.py', 'rambler_cleanup.py', 'andromeda
                         'andromeda-voice.py', 'data/voice-requirements.txt', 'lib/translationVoice.js',
                         'andromeda-model-server.py', 'data/model-server.json', 'lib/modelServer.js',
                         'magic-pointer-local.js', 'local-answer/answer.js', 'local-answer/view.js',
-                        'local-answer/style.js', 'local-answer/inputPrivacy.js']
+                        'local-answer/style.js', 'local-answer/inputPrivacy.js',
+                        'screen-saver-film.js', 'data/screen-saver/scenes.json']
   if not fs.is_file(runtime_file)
     error('Missing runtime file: ' + runtime_file)
   endif

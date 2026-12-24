@@ -3411,6 +3411,20 @@ async function run() {
             await restoreScale?.();
         }
     });
+    await step('daily-widgets', async () => {
+        const {dailyWidgets} = await import(`file://${ext.path}/tools/probe/dailyWidgets.js`);
+        const requestedScale = Number(GLib.getenv('PROBE_SCALE') || 1);
+        const layoutMode = Number.isInteger(requestedScale) && requestedScale > 1 ? 2 : null;
+        const restore = requestedScale === 1 ? null : await probeScale(check, requestedScale, false, layoutMode);
+        try {
+            if (requestedScale !== 1)
+                check('daily widgets: requested display scale is active', Math.abs(restore?.scale - requestedScale) < 0.01 &&
+                    St.ThemeContext.get_for_stage(global.stage).scale_factor === (layoutMode ? requestedScale : 1));
+            await dailyWidgets(ext, check, {mode, paintFrame, poll, probeDesktop, shot});
+        } finally {
+            await restore?.();
+        }
+    });
     await step('systemWidgets', async () => {
         const {systemWidgets} = await import(`file://${ext.path}/tools/probe/systemWidgets.js`);
         const requestedScale = Number(GLib.getenv('PROBE_SCALE') || 1);
@@ -3512,6 +3526,17 @@ async function run() {
         try {
             await pictureInPictureProbe(ext, check, {featureReady, paintFrame, poll, wait, motionPreferenceSettled,
                 shellLogOffset, shellErrorsSince});
+        } finally {
+            await restoreScale?.();
+        }
+    });
+    await step('screenSaver', async () => {
+        const {screenSaverProbe} = await import(`file://${ext.path}/tools/probe/screenSaver.js`);
+        const requested = Number(GLib.getenv('PROBE_SCALE') || 1);
+        const restoreScale = requested !== 1 ? await probeScale(check, requested, false, 1) : null;
+        try {
+            await screenSaverProbe(ext, check, {featureReady, paintFrame, poll, wait, probeScale, motionPreferenceSettled,
+                pointer: globalThis._probePointer, keyboard: bouncerKeyboardDevice()});
         } finally {
             await restoreScale?.();
         }
@@ -3652,6 +3677,8 @@ async function run() {
             apps.accessible_name === `Active apps, ${subtitle}` && apps.opacity === (rows.length ? 255 : 153));
         const chevron = walk(apps).find(a => a.has_style_class_name?.('andromeda-qs-apps-chevron'));
         const badge = walk(apps).find(a => a.has_style_class_name?.('andromeda-qs-apps-badge'));
+        // A short run can get here before the first dynamic colors are on.
+        await poll(() => entry?.size === 'small' || apps._icon.get_theme_node().get_background_color().alpha > 0);
         const iconBackground = apps._icon.get_theme_node().get_background_color();
         check('spec01: active-apps-circle-and-badge', !chevron &&
             (entry?.size === 'small' ? iconBackground.alpha === 0 : iconBackground.alpha > 0) &&

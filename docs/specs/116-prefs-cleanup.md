@@ -29,7 +29,7 @@ The "Sounds" group leaves the Top Bar page and becomes a page:
 `new Adw.PreferencesPage({name: 'sounds', title: 'Sounds', icon_name: 'audio-volume-high-symbolic'})`,
 built by a new `_createSoundsPage(settings)`, with one untitled group holding the same three rows, same
 order, titles and subtitles (Notification sounds, Alert sounds, Sound when signing in and out).
-Page order: top-bar, appearance, home-screen, glint, phone, **sounds**, keyboard, lock-login, hot-corners.
+Current page order: top-bar, appearance, home-screen, glint, agents, phone, **sounds**, keyboard, lock-login, screen-saver, hot-corners.
 Index entries for the three rows move to `page: 'sounds', pageTitle: 'Sounds'`.
 
 ### A4 System tray moves to Top Bar > Bar

@@ -40,6 +40,7 @@ export async function updateChip(ext, check, {paintFrame, poll, shot}) {
     const destination = Gio.File.new_for_path(name);
     const savedState = destination.query_exists(null) ? destination.load_contents(null)[1] : null;
     const savedLater = settings.get_string('update-later');
+    const savedChannel = settings.get_string('update-channel');
     const put = (phase, percent = 0, extra = {}) => {
         const snapshot = {schema: 1, phase, percent, installed, target, channel: 'branch', branch: 'master',
             changes: ['Smooth wheel scrolling in the app drawer'], moreChanges: 6,
@@ -78,6 +79,8 @@ export async function updateChip(ext, check, {paintFrame, poll, shot}) {
     let arrivalId;
     try {
         settings.reset('update-later');
+        // The fixture is a Dev offer; the chip hides offers from the channel that isn't chosen.
+        settings.set_string('update-channel', 'branch');
         put('idle');
         check('updater: idle has no chip or card', await poll(() => feature._snapshot.phase === 'idle' && !chip() && closed()));
 
@@ -226,6 +229,7 @@ export async function updateChip(ext, check, {paintFrame, poll, shot}) {
             GLib.file_set_contents(name, savedState);
         }
         settings.set_string('update-later', savedLater);
+        settings.set_string('update-channel', savedChannel);
         moveTo(...previousPointer);
         await poll(() => !Main.layoutManager.primaryMonitor.inFullscreen);
     }

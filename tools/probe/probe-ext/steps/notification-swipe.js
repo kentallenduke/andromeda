@@ -60,7 +60,16 @@ async function emptyNotificationsAtScale(ext, feature, check) {
     const colors = ext.stateObj._features.get('dynamic-color');
     await colors?.whenIdle();
     await motionPreferenceSettled(ext);
+    // Earlier steps can leave notifications behind. Name them, so a leftover of our own shows, then start clean.
+    const leftovers = Main.messageTray.getSources();
+    if (leftovers.length)
+        log(`empty notifications: leftovers ${JSON.stringify(leftovers.map(({title, notifications}) =>
+            ({title, notifications: notifications.map(item => item.title)})))}`);
+    for (const source of leftovers)
+        source.destroy();
     const initiallyEmpty = await poll(() => view.empty);
+    if (!initiallyEmpty)
+        log(`empty notifications: still shown ${view.get_children().map(child => `${child} ${child.accessible_name}`).join('; ')}`);
     check('empty notifications: tray starts empty', initiallyEmpty);
     if (!initiallyEmpty)
         return;

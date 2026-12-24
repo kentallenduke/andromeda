@@ -284,9 +284,12 @@ async function taskbarPosition(ext, check) {
                 if (edge !== 'bottom') {
                     check(`taskbarPosition: ${edge} monitor ${monitor.index} above panel, below shield`,
                         above(bar, panel) && above(Main.layoutManager.screenShieldGroup, bar));
+                    const secondary = [...extension._features.get('secondary-top-bar')?._bars ?? []]
+                        .find(([other]) => other.index === monitor.index)?.[1];
                     check(`taskbarPosition: ${edge} monitor ${monitor.index} top strut unchanged`,
                         near(area.y, monitor.index === Main.layoutManager.primaryIndex && panel.visible
-                            ? panel.y + panel.height : monitor.y));
+                            ? panel.y + panel.height : secondary ? secondary.y + secondary.height : monitor.y),
+                        {area: area.y, secondary: secondary && [secondary.y, secondary.height]});
                     checkSideTaskbarLayout(bar, scale, check, `taskbarPosition: ${edge} monitor ${monitor.index}`);
                 }
                 const interior = monitors.some(other => other.index !== monitor.index && (edge === 'bottom'

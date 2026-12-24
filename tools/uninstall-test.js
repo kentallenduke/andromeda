@@ -119,6 +119,7 @@ function makeSource(path) {
     write(`${path}/nested/keep.js`, 'keep every file in the worktree\n');
 }
 
+let stocksKeyCleared = false;
 function stubs({system = false, active = false, cancel = false, invalid = false,
     helperOwned = false, states = [2], onState = null, onStop = null, resetApps = null, rpmError = null,
     dconfError = null, disableError = null, directInstall = false, others = [], eraseError = null,
@@ -131,6 +132,7 @@ function stubs({system = false, active = false, cancel = false, invalid = false,
         calls,
         sessionCalls,
         systemMetadata,
+        clearStocksKey: async () => { stocksKeyCleared = true; },
         adminArgv: (path, ...args) => ['pkexec', `${path}/gdm-install.sh`, ...args],
         now: () => elapsed,
         systemStateExists: () => system,
@@ -322,7 +324,10 @@ GLib.mkdir_with_parents(`${worktree}/schemas`, 0o700);
 Gio.File.new_for_path(`${GLib.getenv('GSETTINGS_SCHEMA_DIR')}/gschemas.compiled`)
     .copy(Gio.File.new_for_path(`${worktree}/${compiled}`), Gio.FileCopyFlags.NONE, null, null);
 const worktreeContents = new Map(['gdm-helper-path', ...filesSources, 'nested/keep.js'].map(name => [name, read(`${worktree}/${name}`)]));
-const restoreFixture = () => restoreUser(settings, {path: worktree, command: stubs().command});
+const restoreFixture = () => {
+    const {command, clearStocksKey} = stubs();
+    return restoreUser(settings, {path: worktree, command, clearStocksKey});
+};
 const scriptPath = name => `${data}/nautilus/scripts/${name}`;
 const pythonPath = name => `${data}/nautilus-python/extensions/${name}`;
 const stashProvider = pythonPath('andromeda-stash.py');
@@ -685,6 +690,9 @@ const dictationPaths = [
 for (const [directory, file] of dictationPaths)
     write(`${directory}/${file}`, 'dictation data');
 write(`${data}/andromeda/voices/supertonic/voice.bin`, 'translation voice');
+write(`${data}/andromeda/screen-saver/1/galaxy.jpg`, 'screen saver picture');
+write(`${data}/andromeda/screen-saver/1/moon.jpg.part`, 'partial screen saver picture');
+link(`${data}/andromeda/screen-saver/0`, `${root}/user-files`);
 write(`${stateDir}/andromeda/session.json`, 'previous session');
 const promotionFiles = [`${config}/andromeda/promote-hold`, `${stateDir}/andromeda/installs.jsonl`,
     `${stateDir}/andromeda/sweeps/commit.json`, `${stateDir}/andromeda/promotion.json`,
@@ -856,6 +864,7 @@ assert(read(scriptPath('Pin to Tote')) === unrelatedScript && !exists(scriptPath
 assert(read(`${config}/autostart/libcanberra-login-sound.desktop`) === '[Desktop Entry]\nHidden=true\n', 'Unmanaged autostart entry was touched');
 assert(dictationPaths.every(([directory]) => !exists(directory)), 'Uninstall removes the Dictation venv, models and cache');
 assert(!exists(`${data}/andromeda/voices`), 'Uninstall removes translation voices');
+assert(!exists(`${data}/andromeda/screen-saver`), 'Uninstall removes cached and partial screen saver pictures');
 for (const path of [`${data}/andromeda`, `${data}/tote`, `${cache}/andromeda`, `${runtime}/andromeda`, `${stateDir}/andromeda`,
     `${GLib.get_home_dir()}/.cache/andromeda`,
     ...['andromeda', 'chromeos-gnome', 'tonal'].map(theme => `${data}/sounds/${theme}`),
@@ -1520,9 +1529,11 @@ print('PASS: an empty Shell reply allows uninstall before the first login');
 
 const fullProgress = [];
 const fullOps = stubs({system: true});
+stocksKeyCleared = false;
 const fullResult = await run({settings, path: worktree,
     onProgress: (fraction, label) => fullProgress.push([fraction, label, fullOps.calls.length])}, fullOps);
 assert(!fullResult.failures.length, fullResult.failures.join('\n'));
+assert(stocksKeyCleared, 'Uninstall must clear the Stocks key through its injected keyring port');
 assert(fullProgress.every(([fraction], i) => i === 0 || fraction >= fullProgress[i - 1][0]),
     'Progress must be non-decreasing');
 const restoreLabel = 'Restoring your settings…';

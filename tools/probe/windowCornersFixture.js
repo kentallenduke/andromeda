@@ -17,9 +17,8 @@ export async function readback(ext, dir) {
     // the length of our fixed-size RGBA bitmap so it can copy the mapped bytes.
     if (!native) {
         const repository = GIRepository.Repository.dup_default();
-        const include = GLib.path_get_dirname(repository.get_typelib_path('Cogl'));
         const name = 'WindowCornersReadback-1.0';
-        const compiler = Gio.Subprocess.new(['g-ir-compiler', `--includedir=${include}`,
+        const compiler = Gio.Subprocess.new(['gi-compile-repository', `--includedir=${ext.path}/tools/probe/gir`,
             `${ext.path}/tools/probe/${name}.gir`, '-o', `${dir}/${name}.typelib`], Gio.SubprocessFlags.NONE);
         await compiler.wait_check_async(null);
         repository.prepend_search_path(dir);

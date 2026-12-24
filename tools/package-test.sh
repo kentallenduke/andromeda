@@ -142,6 +142,7 @@ for name in ('README.md', 'LICENSE', 'NOTICE.md', 'gdm-install.sh', 'andromeda-r
              'local-answer/style.js', 'local-answer/inputPrivacy.js',
              'lib/rewrite.js', 'lib/selectedText.js', 'lib/quickInsertRewrite.js',
              'lib/quickInsertSheet.js',
+             'screen-saver-film.js', 'data/screen-saver/scenes.json', 'data/screen-saver/galaxy.jpg',
              'lib/clipboardPaste.js'):
     assert (extension / name).is_file(), name
 assert (extension / 'data/rambler-requirements.txt').read_bytes() == (source / 'data/rambler-requirements.txt').read_bytes()

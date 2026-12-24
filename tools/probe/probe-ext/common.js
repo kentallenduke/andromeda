@@ -877,8 +877,11 @@ function deskCountFixture(target) {
     }
     let applied = false;
     const setCount = async count => {
-        wm.set_int(countKey, count);
         mutter.set_boolean(dynamicKey, false);
+        // Mutter resizes only when the key changes, and an earlier step can leave more dynamic desks than the key says.
+        if (wm.get_int(countKey) === count && manager.n_workspaces !== count)
+            wm.set_int(countKey, count + 1);
+        wm.set_int(countKey, count);
         if (!await poll(() => !Meta.prefs_get_dynamic_workspaces() && manager.n_workspaces === count, 4000, 20))
             throw new Error(`Expected ${count} desks, found ${manager.n_workspaces}`);
     };
@@ -2768,6 +2771,9 @@ async function probeScale(check, requested = Number(GLib.getenv('PROBE_SCALE') |
 }
 
 async function captureArea(x, y, width, height) {
+    // Stock crashes on another thread when a screenshot fails for having no pixels on the stage.
+    if (!(width >= 1 && height >= 1 && x + width > 0 && y + height > 0 && x < global.stage.width && y < global.stage.height))
+        throw new Error(`capture outside the stage: ${[x, y, width, height]}`);
     const stream = Gio.MemoryOutputStream.new_resizable();
     await new Shell.Screenshot().screenshot_area(x, y, width, height, stream);
     stream.close(null);

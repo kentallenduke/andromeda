@@ -96,7 +96,10 @@ async function taskbarDots(ext, check) {
         const glowHidden = () => !glow.visible && glow.opacity === 0;
         const glowUnclipped = actor => {
             for (; actor && actor !== global.stage; actor = actor.get_parent()) {
-                if (actor.clip_to_allocation || actor.has_clip)
+                // The bar's content is clipped to its monitor's size (152), which leaves the glow whole.
+                const [, , clipWidth, clipHeight] = actor.get_clip();
+                const atMonitor = Main.layoutManager.monitors.some(({width, height}) => width === clipWidth && height === clipHeight);
+                if (actor.clip_to_allocation || (actor.has_clip && !atMonitor))
                     return false;
             }
             return true;

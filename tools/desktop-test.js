@@ -9091,7 +9091,7 @@ try {
             const folder = {type: 'folder', name: 'Apps'}, widget = {type: 'widget', kind: 'digital-clock'};
             for (const item of [folderItem, launcher, app, place, folder, widget, {type: 'file', name: 'unknown'}]) {
                 rows.length = 0; actionHost._selected.clear();
-                actionHost.itemMenu({item});
+                actionHost.itemMenu({item, _content: {}});
                 assert(!rows.some(row => row.label.endsWith(' to nearby device…')),
                     'folders, shortcuts, widgets and unknown file types cannot be shared');
             }
@@ -9505,10 +9505,10 @@ try {
         open.emit('clicked');
         assert(location.subtitle === expectedPath && open.label === 'Open' && bindings[0].uri === Gio.File.new_for_path(expectedPath).get_uri(),
             'the read-only desktop location uses the XDG path and opens it asynchronously');
-        for (const name of ['TopBar', 'Appearance', 'MagicPointer', 'Phone', 'Sounds', 'Keyboard', 'Lock', 'HotCorners'])
+        for (const name of ['TopBar', 'Appearance', 'MagicPointer', 'Phone', 'Sounds', 'Keyboard', 'Lock', 'ScreenSaver', 'HotCorners'])
             pages[`_create${name}Page`] = () => new PrefNode({title: name});
         pages._createAddonPage = (_settings, addon) => new PrefNode({title: addon.title});
-        assert(pages.createPreferencesPages(settings).map(value => value.title).join() === 'TopBar,Appearance,Home screen,MagicPointer,Agents,Phone,Sounds,Keyboard,Lock,HotCorners',
+        assert(pages.createPreferencesPages(settings).map(value => value.title).join() === 'TopBar,Appearance,Home screen,MagicPointer,Agents,Phone,Sounds,Keyboard,Lock,ScreenSaver,HotCorners',
             'the Home screen page is registered in the window');
         assert(iconPaths.join() === `${root.get_path()}/icons`, 'preferences registers its icon search path');
         class PrefSearchNode extends PrefNode {

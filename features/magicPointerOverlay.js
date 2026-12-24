@@ -50,6 +50,11 @@ const SPARKLE_ANGLE = -180;
 const SPARKLE_LAND_DELAY = 33;
 const SPARKLE_GLOW_FADE = 400;
 
+function lightShell() {
+    return Main.sessionMode.colorScheme !== 'force-dark' &&
+        St.Settings.get().color_scheme !== St.SystemColorScheme.PREFER_DARK;
+}
+
 function contains(rect, x, y) {
     return rect && x >= rect.x && y >= rect.y && x < rect.x + rect.width && y < rect.y + rect.height;
 }
@@ -317,7 +322,11 @@ export class MagicPointerOverlay {
         this._energyClock = new AnimationClock(GLib.get_monotonic_time() / 1000);
         this._firstAoiStarted = null;
         this._captureScale = captureScale;
+        this._provider = glintAssistant(this._settings);
+        // Each class set after the root is mapped restyles everything in it, so start with all of them.
         this._root = stable(new St.Widget({x, y, width, height, reactive: true, can_focus: true, clip_to_allocation: true,
+            style_class: [`${PREFIX}-assistant-${this._provider.id}`, `${PREFIX}-neutral`,
+                ...lightShell() ? [`${PREFIX}-neutral-light`] : []].join(' '),
             opacity: needsSetup ? 0 : 255, accessible_name: 'Glint selection'}));
         this._root.set_cursor_type(Clutter.CursorType.DEFAULT);
         Main.layoutManager.uiGroup.add_child(this._root);
@@ -337,7 +346,6 @@ export class MagicPointerOverlay {
                 width: circle.width, height: circle.height}));
         }
         this._energy = new Set();
-        this._provider = glintAssistant(this._settings);
         this._desktopRect = this._desktopAoi();
         const area = this._desktopRect;
         const inset = 6 * this._scale;
@@ -959,11 +967,9 @@ export class MagicPointerOverlay {
             this._root.remove_style_class_name(`${PREFIX}-assistant-${previous.id}`);
             this._root.add_style_class_name(`${PREFIX}-assistant-${this._provider.id}`);
         }
-        const light = Main.sessionMode.colorScheme !== 'force-dark' &&
-            St.Settings.get().color_scheme !== St.SystemColorScheme.PREFER_DARK;
         // Wallpaper colors clash with the assistant's fixed ring colors, so every assistant gets the grays.
         this._root.add_style_class_name(`${PREFIX}-neutral`);
-        if (light)
+        if (lightShell())
             this._root.add_style_class_name(`${PREFIX}-neutral-light`);
         else
             this._root.remove_style_class_name(`${PREFIX}-neutral-light`);

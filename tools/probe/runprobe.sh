@@ -30,6 +30,7 @@
 # PROBE_STEPS=pixelShift PROBE_SCALE=1|2 checks OLED pixel shift with a synthetic detection result.
 # PROBE_BAR_SIZE=auto|normal|compact seeds bar-size (default normal; spec 123).
 # PROBE_STEPS=name,name runs only those steps of the full run (step names as the log prints them).
+# PROBE_EXTRA_PATH=<dir> adds a folder of tools, e.g. an unpacked g-ir-compiler for the pixel checks.
 # PROBE_STEPS=windowCorners runs the short gates. Use PROBE_CORNERS_LONG=1 for the five-minute memory gate.
 # PROBE_TASKBAR_IDLE_TRACE=1 records paint clips and actor changes around the taskbar idle sample.
 # PROBE_STEPS=liveLockscreen MONITOR=3840x2160 PROBE_SCALE=1 or 2 checks live lock backgrounds and hidden windows.
@@ -392,7 +393,7 @@ if [ -n "$seed_home" ]; then
 fi
 # Settings windows opened by a probe must not reach the real fwupd.
 FIRMWARE_ENV=(FWUPD_DBUS_SOCKET=unix:path=/nonexistent/andromeda-no-fwupd)
-PROBE_PATH=/usr/bin:/bin
+PROBE_PATH=/usr/bin:/bin${PROBE_EXTRA_PATH:+:$PROBE_EXTRA_PATH}
 start_fixture_bus() {
   local name=$1 pid_var=$2 services=$3
   cat > "$RT/$name-bus.conf" <<BUS
@@ -873,7 +874,7 @@ env -i GTK_IM_MODULE=${PROBE_GTK_IM:-wayland} HOME="$H" TMPDIR="$H/tmp" XDG_CONF
   "${PROBE_DATA_ENV[@]}" "${FIRMWARE_ENV[@]}" "${DNF_ENV[@]}" \
   XDG_RUNTIME_DIR="$RT" GSETTINGS_BACKEND=keyfile PATH="$PROBE_PATH" PROBE_OUT="$OUT" PROBE_MODE="$PROBE_MODE" \
   PROBE_SOFTWARE_RENDERER="${PROBE_SOFTWARE_RENDERER:-}" PROBE_COGL_DEBUG="${PROBE_COGL_DEBUG:-}" \
-  USER="$USER" LANG="${PROBE_LANG:-en_US.UTF-8}" ${CLUTTER_TEXT_DIRECTION:+CLUTTER_TEXT_DIRECTION="$CLUTTER_TEXT_DIRECTION"} PROBE_SESSION="${SESSION_MODE:-user}" PROBE_GREETER_THEME="${PROBE_GREETER_THEME:-}" PROBE_LATE_ENABLE="${PROBE_LATE_ENABLE:-}" PROBE_APPS="${PROBE_APPS:-}" PROBE_SCALE="${PROBE_SCALE:-1}" PROBE_CONTINUE="${PROBE_CONTINUE:-}" PROBE_STEPS="${PROBE_STEPS:-}" PROBE_SKIP="${PROBE_SKIP:-}" \
+  USER="$USER" LANG="${PROBE_LANG:-en_US.UTF-8}" ${CLUTTER_TEXT_DIRECTION:+CLUTTER_TEXT_DIRECTION="$CLUTTER_TEXT_DIRECTION"} PROBE_SESSION="${SESSION_MODE:-user}" PROBE_GREETER_THEME="${PROBE_GREETER_THEME:-}" PROBE_LATE_ENABLE="${PROBE_LATE_ENABLE:-}" PROBE_APPS="${PROBE_APPS:-}" PROBE_SCALE="${PROBE_SCALE:-1}" PROBE_CONTINUE="${PROBE_CONTINUE:-}" PROBE_STEPS="${PROBE_STEPS:-}" PROBE_SKIP="${PROBE_SKIP:-}" PROBE_EXIT_SETTLE="${PROBE_EXIT_SETTLE:-}" \
   PROBE_SCALE2="${PROBE_SCALE2:-1}" PROBE_TEXT_SCALE="$PROBE_TEXT_SCALE" PROBE_TASKBAR_IDLE_TRACE="${PROBE_TASKBAR_IDLE_TRACE:-}" \
   PROBE_CORNERS_LONG="${PROBE_CORNERS_LONG:-}" \
   ANDROMEDA_RAMBLER_FAKE="${ANDROMEDA_RAMBLER_FAKE-$RAMBLER_FAKE_DEFAULT}" \

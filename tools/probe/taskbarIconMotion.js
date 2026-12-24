@@ -62,7 +62,10 @@ export async function taskbarIconMotionProbe(ext, check, {featureReady, taskbarI
     const partialOpacity = opacity => opacity > 0 && opacity < 255;
     const glowUnclipped = glow => {
         for (let actor = glow; actor && actor !== global.stage; actor = actor.get_parent()) {
-            if (actor.has_clip || actor.clip_to_allocation)
+            // The bar's content is clipped to its monitor's size (152), which leaves the glow whole.
+            const [, , clipWidth, clipHeight] = actor.get_clip();
+            const atMonitor = Main.layoutManager.monitors.some(({width, height}) => width === clipWidth && height === clipHeight);
+            if (actor.clip_to_allocation || (actor.has_clip && !atMonitor))
                 return false;
         }
         return true;
@@ -224,7 +227,8 @@ export async function taskbarIconMotionProbe(ext, check, {featureReady, taskbarI
                         !bar.launcher.has_style_class_name(alertClass) && sameColor(alertColors.fill, checkedColors.fill) &&
                         sameColor(alertColors.glyph, checkedColors.glyph), {alertColors, checkedColors, opacity: fill.opacity});
                 });
-                await poll(() => arrivalAge() >= 1300);
+                // The fade starts at about 1.3 s, a frame or two either way.
+                await poll(() => partialOpacity(fill.opacity) || arrivalAge() >= 1400);
                 const earlyOpacity = fill.opacity;
                 await poll(() => arrivalAge() >= 1450);
                 const lateOpacity = fill.opacity;

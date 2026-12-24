@@ -2143,6 +2143,33 @@ def native_entries(root):
             if line.strip() and not line.startswith('#')}
 
 
+# These receivers have known stock classes and no public equivalent for the
+# requested data. Keep the inventory explicit so our own private fields are ignored.
+STOCK_FIELD_READS = {
+    'lib/widgets/screenTime.js': (
+        ('misc/timeLimitsManager.js', 'TimeLimitsManager', '_stateTransitions'),
+        ('misc/breakManager.js', 'BreakManager', '_breakLastEnd'),
+    ),
+}
+
+
+def check_field_reads(source, stock, delayed):
+    for module, cls, field in STOCK_FIELD_READS.get(source.path, ()):
+        pos = re.search(rf'\.{re.escape(field)}\b', source.clean)
+        if not pos:
+            continue
+        found, _, members = stock.member(module, cls, field, False)
+        if members:
+            continue
+        for path, _, owner in stock.chain(module, cls):
+            if owner and re.search(rf'\bthis\.{re.escape(field)}\s*=(?!=)',
+                                   stock.sources[path].clean[owner.start:owner.end]):
+                break
+        else:
+            yield Finding(source.path, source.line(pos.start()), 'WARN' if delayed else 'ERROR',
+                          f'{cls}.{field} is missing', found, 2)
+
+
 def run_checks(args, trees, sources, sites, analyses):
     checks = sorted(set(args.check or (1, 2, 3)))
     native = native_entries(args.root.resolve()) if 2 in checks else None
@@ -2166,6 +2193,7 @@ def run_checks(args, trees, sources, sites, analyses):
                 if 2 in checks:
                     findings.extend(uncovered_overrides(analyses[path], stock))
                     findings.extend(check_patches(source, sites[path], stock, skipped, path in delayed))
+                    findings.extend(check_field_reads(source, stock, path in delayed))
                 if 3 in checks:
                     analysis = analyses[path]
                     findings.extend(analysis.errors)

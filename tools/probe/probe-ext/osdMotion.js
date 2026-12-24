@@ -93,6 +93,9 @@ export async function osdMotion(ext, check, {featureReady, paintFrame, poll, pro
                 check(`OSD motion ${tag} paints distinct glyph frames`, film.frames.size > 1, film.frames.size);
                 check(`OSD motion ${tag} ends at rest`, rest());
                 if (pill) {
+                    // The glyph can settle before the width does.
+                    await poll(() => !pill.natural_width_set, 500);
+                    await paintFrame();
                     const {x1, x2} = pill.allocation;
                     const [naturalWidth] = osd._measure();
                     check(`OSD motion ${tag} opens at a constant icon inset`,
@@ -100,7 +103,8 @@ export async function osdMotion(ext, check, {featureReady, paintFrame, poll, pro
                         widths.every(frame => Math.abs(frame.inset - 8 * scale) <= 1), widths);
                     check(`OSD motion ${tag} ends centered at natural width`,
                         x2 - x1 === naturalWidth && !pill.natural_width_set && pill.translation_y === 0 &&
-                        Math.abs((x1 + x2) / 2 - (monitor.x + monitor.width / 2)) <= 0.5);
+                        Math.abs((x1 + x2) / 2 - (monitor.x + monitor.width / 2)) <= 0.5,
+                        {x1, x2, naturalWidth, widthSet: pill.natural_width_set, y: pill.translation_y});
                 }
                 if (GLib.getenv('PROBE_MODE') === 'shots')
                     await shot(`osd-motion-${tag}-rest`, pill || (tag === 'power' ? power : osd.actor), 16);

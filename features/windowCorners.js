@@ -8,7 +8,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {MonitorGroup} from 'resource:///org/gnome/shell/ui/workspaceAnimation.js';
 
 import {appWindowRadius} from '../lib/appWindowShape.js';
-import {isHiddenPlayerWindow} from '../lib/hiddenWindows.js';
+import {isHelperWindow, isHiddenPlayerWindow} from '../lib/hiddenWindows.js';
 import {isPictureInPictureWindow} from '../lib/pictureInPicture.js';
 import {retainPaintInputs} from '../lib/softShadow.js';
 import {attachWindowCorners, cornerCandidate, cornerClip, coversWindow, detachWindowCorners,
@@ -18,13 +18,6 @@ const DELAY = 300;
 const UNSETTLED_READS = 5;
 const TYPES = new Map([[Meta.WindowType.NORMAL, 'normal'], [Meta.WindowType.DIALOG, 'dialog'],
     [Meta.WindowType.MODAL_DIALOG, 'modal-dialog'], [Meta.WindowType.UTILITY, 'utility']]);
-
-function helperWindow(window) {
-    return [window.get_gtk_application_id(), window.get_wm_class()].some(id =>
-        /^org\.gnome\.shell\.extensions\.andromeda\.(totedrag|desktopdrop)$/i.test(id || '')) ||
-        window.get_wm_class() === 'gjs' &&
-        ['Andromeda Stash drag surface', 'Andromeda desktop drop target'].includes(window.get_title());
-}
 
 function sameRect(a, b) {
     return a && ['x', 'y', 'width', 'height'].every(key => a[key] === b[key]);
@@ -203,7 +196,7 @@ export class WindowCornersFeature {
         if (!type || frame.width < 100 || frame.height < 100)
             return false;
         return cornerCandidate({type, frame, fullscreen: window.is_fullscreen(), maximized: window.get_maximize_flags(),
-            hidden: isHiddenPlayerWindow(window), helper: helperWindow(window)});
+            hidden: isHiddenPlayerWindow(window), helper: isHelperWindow(window)});
     }
 
     _sync() {
