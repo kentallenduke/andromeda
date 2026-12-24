@@ -976,6 +976,28 @@ async function magicPointerPanel(ext, check, feature) {
     }
 }
 
+function magicPointerInput(pointer) {
+    const now = () => GLib.get_monotonic_time();
+    let buttonDown = false;
+    const move = async (x, y) => {
+        pointer.notify_absolute_motion(now(), x, y);
+        await wait(40);
+        pointer.notify_absolute_motion(now(), x, y);
+        await wait(80);
+    };
+    const button = async pressed => {
+        buttonDown = pressed;
+        pointer.notify_button(now(), Clutter.BUTTON_PRIMARY,
+            pressed ? Clutter.ButtonState.PRESSED : Clutter.ButtonState.RELEASED);
+        await wait(60);
+    };
+    const release = async () => {
+        if (buttonDown)
+            await button(false);
+    };
+    return {move, button, release};
+}
+
 async function magicPointerActivation(ext, check) {
     const isolated = GLib.getenv('GSETTINGS_BACKEND') === 'keyfile';
     check('magic-pointer: isolated settings', isolated);
@@ -1042,8 +1064,10 @@ async function magicPointerActivation(ext, check) {
     const settings = ext.stateObj._settings;
     const saved = settings.get_boolean('magic-pointer-enabled');
     const savedSetup = settings.get_boolean('magic-pointer-setup-done');
+    const savedIcon = settings.get_user_value('magic-pointer-show-icon');
     try {
         check('magic-pointer: default assistant is Gemini', settings.get_default_value('magic-pointer-assistant').deep_unpack() === 'gemini');
+        settings.set_boolean('magic-pointer-show-icon', true);
         settings.set_boolean('magic-pointer-setup-done', false);
         settings.set_boolean('magic-pointer-enabled', true);
         await featureReady(ext, 'magic-pointer');
@@ -1128,10 +1152,50 @@ async function magicPointerActivation(ext, check) {
         check('magic-pointer: shadow failure still destroys root', !feature._active && destroyed &&
             !overlay._root && !overlay._tracker && Main.modalCount === modalCount && feature._buttonEnergy.intensity === 0);
         settings.set_boolean('magic-pointer-setup-done', true);
+        const panel = feature._panel;
+        const {container} = panel;
+        const rightBox = Main.panel._rightBox;
+        const overflow = ext.stateObj._features.get('panel-overflow');
+        await magicPointerUntil(check, 'magic-pointer: button ready before hiding', () =>
+            panel.mapped && panel.has_allocation() && panel.width > 0);
+        const index = rightBox.get_children().indexOf(container);
+        const [px, py] = panel.get_transformed_position();
+        const [pw, ph] = panel.get_transformed_size();
+        const hasCircleClone = () => overlay._root.get_children().some(child =>
+            child instanceof Clutter.Clone && child.source === feature._circle);
+        settings.set_boolean('magic-pointer-show-icon', false);
+        // The layout skips hidden buttons but keeps their last allocation.
+        await magicPointerUntil(check, 'magic-pointer: hidden button takes no top bar width', () =>
+            !panel.visible && !overflow._layout._isVisible(container) && !overflow._leaves.has(container));
+        const seat = global.stage.context.get_backend().get_default_seat();
+        const pointer = seat.create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
+        const {move, button, release} = magicPointerInput(pointer);
+        try {
+            feature.toggle();
+            await magicPointerUntil(check, 'magic-pointer: toggle opens with button hidden', () =>
+                feature._active && !!overlay._grab);
+            check('magic-pointer: hidden button has no circle clone', !hasCircleClone());
+            await move(Math.round(px + pw / 2), Math.round(py + ph / 2));
+            await button(true);
+            check('magic-pointer: pressing the old button position leaves Glint open',
+                feature._active && !!overlay._grab && !!overlay._drag);
+            await button(false);
+            feature.toggle();
+            await magicPointerUntil(check, 'magic-pointer: toggle closes with button hidden', () =>
+                !feature._active && !overlay._root && !overlay._exitRoot && Main.modalCount === modalCount);
+        } finally {
+            await release();
+            pointer.run_dispose();
+        }
+        settings.set_boolean('magic-pointer-show-icon', true);
+        await magicPointerUntil(check, 'magic-pointer: button returns in the same position', () =>
+            panel.visible && panel.mapped && overflow._layout._isVisible(container) &&
+            index >= 0 && rightBox.get_children()[index] === container);
         await magicPointerResponsive(check, 'three hover sizes', async report => {
             await magicPointerOpen(feature, report, 'magic-pointer selection');
             await magicPointerUntil(report, 'magic-pointer: selection ready for hover timing', () => !!overlay._grab,
                 () => ({active: feature._active, root: !!overlay._root, modals: Main.modalCount}));
+            report('magic-pointer: visible button has a circle clone', hasCircleClone());
             const {x, y, width, height} = overlay._monitor;
             const scale = overlay._scale;
             const sizes = [[64 * scale, 48 * scale], [width / 2, height / 2],
@@ -1181,6 +1245,10 @@ async function magicPointerActivation(ext, check) {
         }
         check('magic-pointer: restored after lock', !!ext.stateObj._features.get('magic-pointer'));
     } finally {
+        if (savedIcon)
+            settings.set_value('magic-pointer-show-icon', savedIcon);
+        else
+            settings.reset('magic-pointer-show-icon');
         settings.set_boolean('magic-pointer-setup-done', savedSetup);
         settings.set_boolean('magic-pointer-enabled', saved);
         await featureReady(ext);
@@ -1412,7 +1480,7 @@ async function magicPointerSelection(ext, check) {
     let placementFrames = null;
     const modalCount = Main.modalCount;
     const heldKeys = new Set();
-    let buttonDown = false;
+    const {move, button, release} = magicPointerInput(pointer);
     const cursorReleased = () => !overlay._exitRoot || overlay._exitRoot.get_cursor_type() === Clutter.CursorType.INHERIT;
     const now = () => GLib.get_monotonic_time();
     const walk = actor => [actor, ...actor.get_children().flatMap(walk)];
@@ -1420,18 +1488,6 @@ async function magicPointerSelection(ext, check) {
         `magic-pointer-selection: ${name}`, predicate, measured ?? (() => ({active: feature?._active,
             root: !!overlay?._root, grab: !!overlay?._grab, modals: Main.modalCount,
             focus: global.stage.key_focus?.accessible_name, selections: overlay?._selections?.length})));
-    const move = async (x, y) => {
-        pointer.notify_absolute_motion(now(), x, y);
-        await wait(40);
-        pointer.notify_absolute_motion(now(), x, y);
-        await wait(80);
-    };
-    const button = async pressed => {
-        buttonDown = pressed;
-        pointer.notify_button(now(), Clutter.BUTTON_PRIMARY,
-            pressed ? Clutter.ButtonState.PRESSED : Clutter.ButtonState.RELEASED);
-        await wait(60);
-    };
     const key = (symbol, pressed) => {
         if (pressed)
             heldKeys.add(symbol);
@@ -2042,8 +2098,7 @@ async function magicPointerSelection(ext, check) {
         ext.stateObj._features.get('magic-pointer')?._setActive(false);
         for (const symbol of heldKeys)
             key(symbol, false);
-        if (buttonDown)
-            await button(false);
+        await release();
         settings.set_boolean('magic-pointer-setup-done', savedSetup);
         settings.set_boolean('magic-pointer-enabled', saved);
         if (savedActions)

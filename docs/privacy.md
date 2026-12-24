@@ -8,9 +8,10 @@ anything about you. It goes online or talks to other devices only for the things
   include anything about you, though GitHub sees your IP address, as with any website you visit.
   You can turn it off with **Check for updates automatically** in
   Andromeda Settings > About.
-- **Screen saver pictures** are downloaded once from GitHub when you turn on the screen saver.
-  The screen saver is off by default. The download doesn't include anything about you, though
-  GitHub sees your IP address. Uninstall removes the downloaded pictures.
+- **Screen saver pictures** are downloaded from GitHub once you pick a screen saver that needs them,
+  and again if an update brings new ones. The screen saver is on by default, with one that needs no download.
+  The download doesn't include anything about you, though GitHub sees your IP address.
+  Uninstall removes the downloaded pictures.
 - **Weather** comes from GNOME's own weather service, the same one GNOME's clock uses. GNOME asks
   MET Norway (the Norwegian Meteorological Institute), OpenWeatherMap and aviation weather reports
   (METAR) for the weather at your weather location, or in a city you search for in the app drawer. Andromeda adds no weather sources of its own.

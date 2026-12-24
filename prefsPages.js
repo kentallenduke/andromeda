@@ -1455,6 +1455,7 @@ export class PreferencesPages {
             });
             sync();
         }
+        const showIcon = this._switch(settings, 'magic-pointer-show-icon', 'Show in top bar');
         const wiggle = this._switch(settings, 'magic-pointer-wiggle', 'Wiggle to start');
         const sensitivity = new Adw.ActionRow({title: 'Cursor wiggling sensitivity'});
         for (const row of [wiggle, sensitivity]) {
@@ -1497,7 +1498,7 @@ export class PreferencesPages {
             ? 'Add to calendar, save to a note or copy a table. Text is read on this computer'
             : 'Install Tesseract to use this');
         const vision = this._visionDeviceRow(settings);
-        for (const row of [shortcut, assistant, actions, setup, vision]) {
+        for (const row of [showIcon, shortcut, assistant, actions, setup, vision]) {
             if (row === actions && !tesseract) {
                 row.sensitive = false;
                 continue;
@@ -1514,7 +1515,7 @@ export class PreferencesPages {
             row.connect('destroy', () => ids.forEach(id => settings.disconnect(id)));
             sync();
         }
-        return this._group('', [enabled, wiggle, sensitivity, shortcut, assistant, actions, setup, vision]);
+        return this._group('', [enabled, showIcon, wiggle, sensitivity, shortcut, assistant, actions, setup, vision]);
     }
 
     _assistantRows(settings) {

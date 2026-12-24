@@ -147,7 +147,8 @@ const mainSource = new TextDecoder().decode(mainBytes);
 const readerSource = mainSource.slice(mainSource.indexOf('const MAX_RELEASES_BYTES'), mainSource.indexOf('\nlet tips;'));
 const makeReader = new Function('Gio', 'GLib', 'updateReleases', 'console', `${readerSource}\nreturn readReleases;`);
 const releaseLimit = 256 * 1024;
-const releaseJson = JSON.stringify(notes(release('nightly-12242026')));
+// Always newer than the newest catalog entry.
+const releaseJson = JSON.stringify(notes(release('nightly-12312099')));
 for (const [name, content, expected] of [
     ['at the byte limit', releaseJson.padEnd(releaseLimit), true],
     ['over the byte limit', releaseJson.padEnd(releaseLimit + 100), 'exceed 256 KiB'],
@@ -179,7 +180,7 @@ for (const [name, content, expected] of [
     const result = readReleases({get_cwd: () => '/tmp'}, 'whats-new.json');
     assert(offset === Math.min(bytes.length, releaseLimit + 1) && closed === (content !== null), `Bound and close the read ${name}`);
     if (expected === true) {
-        assert(result?.[0].version === 'nightly-12242026' && !warnings.length, 'Read valid notes at the byte limit');
+        assert(result?.[0].version === 'nightly-12312099' && !warnings.length, 'Read valid notes at the byte limit');
     } else {
         assert(result === null && warnings.length === 1 && !warnings[0].includes('\n') &&
             warnings[0].startsWith('Andromeda Explore could not read update release notes: ') &&

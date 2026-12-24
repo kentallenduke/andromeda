@@ -327,6 +327,10 @@
       <default>true</default>
       <summary>Use Glint</summary>
     </key>
+    <key name="magic-pointer-show-icon" type="b">
+      <default>true</default>
+      <summary>Show Glint in the top bar</summary>
+    </key>
     <key name="magic-pointer-web-engine" type="s">
       <choices><choice value="auto"/><choice value="chromium"/><choice value="webkit"/></choices>
       <default>'auto'</default>
@@ -680,7 +684,7 @@
       <summary>After you snap a window to one side, pick another window for the other side</summary>
     </key>
     <key name="screen-saver-enabled" type="b">
-      <default>false</default>
+      <default>true</default>
       <summary>Show a moving picture when the computer is not in use</summary>
     </key>
     <key name="screen-saver-delay" type="i">
@@ -711,7 +715,6 @@
       <choices>
         <choice value='dunes'/>
         <choice value='hills'/>
-        <choice value='forest'/>
         <choice value='mountains'/>
         <choice value='seashore'/>
         <choice value='sky'/>
@@ -724,7 +727,7 @@
         <choice value='drift'/>
         <choice value='clothesline'/>
       </choices>
-      <default>'galaxy'</default>
+      <default>'prism'</default>
       <summary>Screen saver picture</summary>
     </key>
     <key name="screen-saver-photo-folder" type="s">

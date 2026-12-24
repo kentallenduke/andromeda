@@ -1203,3 +1203,11 @@ not quiet, so the higher version shows "Update installed": `tools/release-stable
 **In:** spec 162 (screen saver, off by default; its pictures download from the release `screen-saver-scenes-1`, whose files never change) and spec 161
 (Screen time, Breaks, Reminders, News and Stocks widgets), whose Dev-only hold ends here. The v73 entry nightly-12232026-5 is folded into this one, without `channel: 'dev'`.
 Also: Glint's overlay opens without restyling itself several times, and the probe's outdated checks follow the update channel, the second monitor's top bar and the taskbar's monitor clip.
+
+## *Rev 90* nightly-12242026-2, still version 74 (2026-12-24)
+Dev: `"version": 74` stays, `"version-name": "nightly-12242026-2"`. Public: a quiet update under the same name:
+`tools/release-stable.sh --quiet --add-items --version-name "Public Beta"`.
+**In:** 13 Rev BH (Show in top bar switch for Glint; the user asked for it, freeze lifted for it only) and 162 (the screen saver is on by default with Prism & Ember,
+pictures download only for scenes that need them, a steady Seashore, Forest removed). Pictures now come from the release `screen-saver-scenes-2`;
+`screen-saver-scenes-1` stays up for installed versions. `docs/privacy.md` follows the new default and download rule.
+Dev's What's New drops its oldest entry (cap 10). Checked with unit tests, lint and targeted probes; no full sweep (user's choice).

@@ -18,8 +18,8 @@ import {easeActor} from '../lib/motion.js';
 import {SaverHost} from '../lib/screenSaver/host.js';
 import {SaverInhibitors} from '../lib/screenSaver/inhibitors.js';
 import {INTRO_EASE, introTiming} from '../lib/screenSaver/intro.js';
-import {ScreenSaverPolicy} from '../lib/screenSaver/policy.js';
-import {SceneDownload} from '../lib/screenSaver/sceneFiles.js';
+import {ScreenSaverPolicy, startsAlone} from '../lib/screenSaver/policy.js';
+import {needsPictures, SceneDownload} from '../lib/screenSaver/sceneFiles.js';
 import {animationsEnabled} from '../lib/titlePan.js';
 import {temperatureText, weatherClient, weatherInfo} from '../lib/weather.js';
 
@@ -113,9 +113,14 @@ export class ScreenSaverFeature {
         };
         this._inhibitors = new SaverInhibitors(this._inhibitorCallbacks);
         this._releasePower = this._power.ref(() => this._syncPower());
-        this._settings.connectObject(...TIMING_KEYS.flatMap(key =>
+        this._session = new Gio.Settings({schema_id: 'org.gnome.desktop.session'});
+        this._session.connectObject('changed::idle-delay', () => this._syncSettings(), this);
+        this._settings.connectObject(`changed::${ENABLED}`, () => this._syncSettings(), ...TIMING_KEYS.flatMap(key =>
             [`changed::${KEY}${key}`, () => this._syncSettings()]), `changed::${PREVIEW}`, () => this._preview(),
-            `changed::${DOWNLOAD}`, () => this._requestDownload(), this);
+            `changed::${DOWNLOAD}`, () => this._requestDownload(), `changed::${KEY}scene`, () => {
+                if (!needsPictures(this._settings.get_string(`${KEY}scene`)))
+                    this._download.cancel();
+            }, this);
         this._shield._settings.connectObject('changed::lock-enabled', () => this._syncSettings(), this);
         this._shield._lockSettings.connectObject('changed::disable-lock-screen', () => this._syncSettings(), this);
         this._shield.connectObject('active-changed', () => this._syncShield(),
@@ -169,6 +174,7 @@ export class ScreenSaverFeature {
         this._lockDelay = this._test.lockDelay ?? (read('lock-screen-delay') * 1000 || delay);
         this._event('settings', {settings: {
             enabled: true,
+            startsAlone: startsAlone(this._session.get_uint('idle-delay'), this._settings.get_user_value(ENABLED)),
             lock: this._settings.get_boolean(KEY + 'lock'),
             lockAllowed: this._shield._settings.get_boolean('lock-enabled') &&
                 !this._shield._lockSettings.get_boolean('disable-lock-screen'),
@@ -745,6 +751,7 @@ export class ScreenSaverFeature {
             this._inhibitors.destroy();
         }
         this._settings.disconnectObject(this);
+        this._session.disconnectObject(this);
         this._shield._settings.disconnectObject(this);
         this._shield._lockSettings.disconnectObject(this);
         this._shield.disconnectObject(this);

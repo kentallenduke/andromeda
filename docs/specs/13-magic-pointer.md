@@ -2063,3 +2063,20 @@ the patched `_findBrowser`.
   refresh for a different default browser can be released by that browser's registration, so the first button can be generic
   (needs a default-browser change within the ~5 s cold wait); (b) if Shell indexes a site-icon rewrite before the write
   finishes, the waiting launch can sit the full 10 s once (a write completion doesn't re-check registration).
+
+## *Rev BH* The top bar button can be hidden (user request 2026-12-24, freeze lifted for this one)
+
+Settings > Glint gets **Show in top bar** right under Use Glint, the same row the clipboard has. Key `magic-pointer-show-icon`
+(b, default `true`). Off hides only the button: Super + G, the wiggle, tips and the setup keep working. The change applies at once.
+
+- `features/magicPointer.js` sets `this._panel.visible` from the key when it is enabled and on every change, like
+  `clipboard-show-icon` in `features/clipboard.js`. The button stays in the status area, so its place in the order is kept.
+- The overlay closes on a press inside the button's rectangle. A hidden button keeps its last allocation, so that check runs only
+  while the button is visible.
+- The overlay clones the button's circle above the frozen screen, and a clone paints even when its source is hidden. The clone is
+  made only while the button is visible.
+- The row follows Use Glint and the assistant's availability like Keyboard shortcut does, and is in the settings search.
+- Probe: `magicPointerActivation` hides the button, opens and closes Glint with `toggle()`, checks that a press where the button was
+  doesn't close it, checks that the overlay has no clone of the circle, and shows the button again.
+- Known limit: on a system with neither a supported browser nor WebKit, the drawer's settings search still lets this switch be
+  flipped while the row in Settings is grayed out (Suggest actions does the same). It has no visible effect there.

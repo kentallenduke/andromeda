@@ -49,7 +49,7 @@ equal(earth, [1, 2, ...sun], 'sun position preserves the home coordinates');
 close(mapDetail('mountains', 720), 1, 'mountain map mip level');
 close(mapDetail('earth', 4096 / (4 * Math.PI * .425)), 1, 'Earth map mip level');
 
-equal(fallbackScenes('forest'), ['forest', 'prism', 'overlap'], 'fallback order');
+equal(fallbackScenes('hills'), ['hills', 'prism', 'overlap'], 'fallback order');
 equal(fallbackScenes('prism'), ['prism', 'overlap'], 'Prism once');
 equal(fallbackScenes('overlap'), ['overlap', 'prism'], 'Overlap once');
 equal([5.99, 6, 18.59, 18.6].map(hour => overlayInk('clothesline', hour)),
@@ -59,11 +59,11 @@ equal([6.49, 6.5, 17.49, 17.5].map(hour => overlayInk('overlap', hour)),
 equal([0, 12].map(hour => overlayInk('drift', hour)), ['drift', 'drift'], 'Drift keeps its violet halo');
 equal(overlayInk('sky', 12), 'normal', 'other scenes keep white ink');
 
-equal(renderSize(1600, 1000, 'sky'), [1600, 1000], 'native size below the cap');
-equal(renderSize(1600, 1000, 'forest', .5), [600, 375], 'Forest and adaptive size factors');
-const [width, height] = renderSize(2560, 1600, 'sky');
+equal(renderSize(1600, 1000), [1600, 1000], 'native size below the cap');
+equal(renderSize(1600, 1000, .5), [800, 500], 'adaptive size factor');
+const [width, height] = renderSize(2560, 1600);
 assert(width * height <= 2300000 && width * height > 2290000, 'physical size cap');
-equal([sceneRate('forest', 30, true), sceneRate('seashore', 25, true), sceneRate('forest', 30, false)],
+equal([sceneRate('hills', 30, true), sceneRate('seashore', 25, true), sceneRate('hills', 30, false)],
     [15, 25, 30], 'animated rates on battery and AC');
 equal([125000, 179999, 180000, 180010].map(nextMinuteDelay), [55010, 11, 60010, 60000],
     'still frames tick just after the next wall-clock minute');

@@ -340,7 +340,7 @@ export class MagicPointerOverlay {
         this._root.add_child(this._scrim);
         // Keep the live panel pill above the frozen capture, at its original position.
         const circle = this._buttonEnergy?.get_actor();
-        if (circle) {
+        if (this._panel.visible && circle) {
             const [cx, cy] = circle.get_transformed_position();
             this._root.add_child(new Clutter.Clone({source: circle, x: cx - x, y: cy - y,
                 width: circle.width, height: circle.height}));
@@ -1038,11 +1038,13 @@ export class MagicPointerOverlay {
             return Clutter.EVENT_PROPAGATE;
         const [x, y] = event.get_coords();
         if (type === Clutter.EventType.BUTTON_PRESS && event.get_button() === Clutter.BUTTON_PRIMARY) {
-            const [px, py] = this._panel.get_transformed_position();
-            const [pw, ph] = this._panel.get_transformed_size();
-            if (contains({x: px, y: py, width: pw, height: ph}, x, y)) {
-                this.close();
-                return Clutter.EVENT_STOP;
+            if (this._panel.visible) {
+                const [px, py] = this._panel.get_transformed_position();
+                const [pw, ph] = this._panel.get_transformed_size();
+                if (contains({x: px, y: py, width: pw, height: ph}, x, y)) {
+                    this.close();
+                    return Clutter.EVENT_STOP;
+                }
             }
             if (!this._setup && !this._glintActions?.form) {
                 this._glintActions?.cancel();

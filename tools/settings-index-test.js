@@ -612,7 +612,7 @@ try {
     settings.set_string('assistant', 'chatgpt');
     settings.set_boolean('magic-pointer-follows-assistant', true);
     const {pages, widgets} = build();
-    const glintProviderRow = widgets.find(page => page.name === 'glint').children[1].children[4];
+    const glintProviderRow = widgets.find(page => page.name === 'glint').children[1].children[5];
     assert(glintProviderRow.selected === 1 && settings.get_string('magic-pointer-assistant') === 'chatgpt' &&
         settings.get_user_value('assistant') === null && settings.get_user_value('magic-pointer-follows-assistant') === null,
     'Opening Settings migrates before building the Glint row even when Glint is off');
@@ -1148,19 +1148,22 @@ try {
         saverEntries.every(entry => entry.pageTitle === 'Screen Saver' && (!entry.key || schema.has_key(entry.key))),
     'Screen Saver search includes every choice with its schema key');
     const saverEntry = name => saverEntries.find(entry => entry.id === `screen-saver-${name}`);
+    settings.set_boolean('screen-saver-enabled', false);
     assert(!saverEntry('preview').key && !saverEntry('retry').key &&
         !requirementsMet(saverEntry('preview'), settings) && !requirementsMet(saverEntry('delay'), settings),
     'Preview and the timers wait until the saver is on, and the two actions have no reset key');
-    settings.set_boolean('screen-saver-enabled', true);
+    settings.reset('screen-saver-enabled');
     assert(requirementsMet(saverEntry('preview'), settings) && requirementsMet(saverEntry('delay'), settings) &&
         !requirementsMet(saverEntry('photo-folder'), settings),
-        'Search offers Preview and timers while enabled and hides the folder for Andromeda');
+        'Search offers Preview and timers while enabled and hides the folder for Prism & Ember');
     settings.set_string('screen-saver-scene', 'clothesline');
     settings.set_string('screen-saver-download', 'error');
-    assert(requirementsMet(saverEntry('photo-folder'), settings) && requirementsMet(saverEntry('retry'), settings) &&
+    assert(requirementsMet(saverEntry('photo-folder'), settings) && !requirementsMet(saverEntry('retry'), settings) &&
         settingsDestination('screen-saver/screen-saver-scene').join() === 'screen-saver,screen-saver-scene' &&
         matchIndex(settingsSearchItems(false, false), 'clothesline', 3).some(result => result.id === saverEntry('scene').id),
-    'Photo folder and retry become searchable, and scene names find the Picture row');
+    'Photo folder becomes searchable, and scene names find the Picture row');
+    settings.set_string('screen-saver-scene', 'sky');
+    assert(requirementsMet(saverEntry('retry'), settings), 'Retry is searchable for a picture scene with an error');
     for (const key of ['screen-saver-enabled', 'screen-saver-scene', 'screen-saver-download'])
         settings.reset(key);
     const topBarGroups = widgets[0].children;
@@ -1335,8 +1338,9 @@ try {
     const glintGroup = glintPage.children[1];
     assert(glintGroup.title === '' && !glintGroup.children.some(row => row instanceof ExpanderRow) &&
         glintGroup.children[0] instanceof SwitchRow &&
+        glintGroup.children[1] instanceof SwitchRow && glintGroup.children[1].boundKey === 'magic-pointer-show-icon' &&
         glintGroup.children.filter(row => row.visible !== false).map(row => row.title).join('|') ===
-            'Use Glint|Wiggle to start|Cursor wiggling sensitivity|Keyboard shortcut|Assistant|Suggest actions|Run Glint setup again|Vision processor',
+            'Use Glint|Show in top bar|Wiggle to start|Cursor wiggling sensitivity|Keyboard shortcut|Assistant|Suggest actions|Run Glint setup again|Vision processor',
     'Glint settings are always expanded as top-level rows in order');
     const localModelGroup = glintPage.children[2];
     assert(localModelGroup.title === 'Local model' &&
@@ -1345,7 +1349,7 @@ try {
     'Glint shows the local model rows in their own group');
     checks.tesseract = false;
     const noOcr = build();
-    const noOcrRow = noOcr.widgets.find(page => page.name === 'glint').children[1].children[5];
+    const noOcrRow = noOcr.widgets.find(page => page.name === 'glint').children[1].children[6];
     assert(noOcrRow.title === 'Suggest actions' && !noOcrRow.sensitive &&
         noOcrRow.subtitle === 'Install Tesseract to use this', 'Suggest actions explains why OCR is unavailable');
     noOcr.pages.destroy();
@@ -1570,7 +1574,7 @@ try {
         assert(SETTINGS_INDEX.filter(entry => entry.page === page.name && entry.title === row.title).length === 1,
             `real row has exactly one index entry: ${page.name}/${row.title}`);
     }
-    const [assistantRow, actionsRow] = glintGroup.children.slice(4, 6);
+    const [assistantRow, actionsRow] = glintGroup.children.slice(5, 7);
     const [modelRow, addressRow, statusRow] = localModelGroup.children;
     assert(actionsRow.boundKey === 'glint-actions', 'Suggest actions binds its own switch');
     const selectedItem = {position: 0, item: {string: 'ChatGPT'}};

@@ -1,5 +1,5 @@
 import {introTiming} from '../lib/screenSaver/intro.js';
-import {ScreenSaverPolicy} from '../lib/screenSaver/policy.js';
+import {ScreenSaverPolicy, startsAlone} from '../lib/screenSaver/policy.js';
 
 function equal(actual, expected, label) {
     if (JSON.stringify(actual) !== JSON.stringify(expected))
@@ -18,7 +18,7 @@ for (const kind of ['desktop', 'windows', 'lock']) {
     equal(introTiming(kind, 240), {coverDuration: 240, scene: null}, `${kind} with a short test intro`);
 }
 
-const SETTINGS = {enabled: true, lock: true, lockAllowed: true, pluggedInTime: 1000, batteryTime: 0};
+const SETTINGS = {enabled: true, startsAlone: true, lock: true, lockAllowed: true, pluggedInTime: 1000, batteryTime: 0};
 
 function fixture(settings = {}) {
     let time = 100;
@@ -29,13 +29,40 @@ function fixture(settings = {}) {
     send('mode', {mode: 'user'});
     send('power', {onBattery: false});
     const locked = (active = false, black = active) => send('shield', {locked: true, active, black});
-    const start = (type = 'desktop-idle', scene = 'galaxy') => send(type, {scene});
+    const start = (type = 'desktop-idle', scene = 'prism') => send(type, {scene});
     const modal = (acquired = true) => send('modal', {acquired});
-    const intro = () => {
-        equal(start(), ['modal'], 'idle requests modal');
+    const intro = scene => {
+        equal(start('desktop-idle', scene), ['modal'], 'idle requests modal');
         equal(modal(), ['intro'], 'modal starts intro');
     };
     return {p, send, set, start, modal, intro, locked, advance: ms => { time += ms; }};
+}
+
+for (const delay of [0, 300]) {
+    equal(startsAlone(delay, null), delay !== 0, 'Screen Blank controls the untouched default');
+    equal(startsAlone(delay, true), true, 'An explicit choice overrides Screen Blank');
+}
+
+{
+    const {p, send, start, set, modal, locked} = fixture();
+    send('suspend-idle');
+    set({startsAlone: false});
+    equal([p.pending, p.suspend, start()], [false, false, []], 'Never stops idle starts and releases suspend');
+    locked();
+    equal(start('lock-idle'), [], 'Never also stops lock-screen starts');
+    equal(start('preview'), ['modal'], 'Preview works with Screen Blank set to Never');
+    modal();
+    send('cover-opaque');
+    set({startsAlone: true});
+    equal(p.phase, 'running', 'Changing the rule keeps the preview running');
+}
+
+{
+    const {p, send, set, intro} = fixture({lockAllowed: false});
+    intro();
+    equal(send('cover-opaque'), [], 'GNOME lock-enabled off prevents locking with the saver defaults');
+    equal(set({startsAlone: false}), [], 'Never keeps the running saver unlocked');
+    equal([p.phase, p.locked, p.scene], ['running', false, 'prism'], 'The running saver continues');
 }
 
 {
@@ -159,7 +186,7 @@ for (const lock of [false, true]) {
 
 {
     const old = fixture();
-    old.intro();
+    old.intro('galaxy');
     old.send('cover-opaque');
     old.locked();
     old.send('scene-failed');
@@ -230,7 +257,7 @@ for (const lock of [false, true]) {
 
 {
     const {p, intro, send} = fixture({lock: false});
-    intro();
+    intro('galaxy');
     for (const scene of ['galaxy', 'prism', 'overlap']) {
         equal(p.scene, scene, 'fallback order');
         equal(send('scene-failed'), ['scene'], 'failed load asks for fallback');

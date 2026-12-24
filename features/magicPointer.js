@@ -97,6 +97,10 @@ export class MagicPointerFeature {
         }, this);
         Main.panel.addToStatusArea(`${this._extension.uuid}-magic-pointer`, this._panel);
         placeInStatusArea(this._panel, 'magic-pointer');
+        const syncIcon = () => {
+            this._panel.visible = this._settings.get_boolean('magic-pointer-show-icon');
+        };
+        syncIcon();
         syncCircle();
         this._assistantWindows = acquireAssistantWindows(this._extension, this._settings, this);
         this._overlay = new MagicPointerOverlay(this._extension, this._settings, this._panel,
@@ -113,6 +117,7 @@ export class MagicPointerFeature {
         this._settings.connectObject('changed::magic-pointer-sensitivity', () =>
             this._detector.setSensitivity(this._settings.get_int('magic-pointer-sensitivity')),
         'changed::magic-pointer-wiggle', () => this._resetWiggle(),
+        'changed::magic-pointer-show-icon', syncIcon,
         'changed::cursor-shake-enabled', () => this._resetWiggle(),
         'changed::magic-pointer-web-engine', () => this._assistantWindows.queueDesktopEntry(),
         'changed::magic-pointer-assistant', () => this._syncAssistant(), this);

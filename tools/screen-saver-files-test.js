@@ -6,7 +6,7 @@ import {removeTree} from '../lib/ownedFiles.js';
 
 const ENABLED = 'screen-saver-enabled';
 const DOWNLOAD = 'screen-saver-download';
-const BASE = 'https://github.com/kentallenduke/andromeda/releases/download/screen-saver-scenes-1/';
+const BASE = 'https://github.com/kentallenduke/andromeda/releases/download/screen-saver-scenes-2/';
 const encoder = new TextEncoder();
 const bytes = text => encoder.encode(text);
 const checksum = data => GLib.compute_checksum_for_data(GLib.ChecksumType.SHA256, data);
@@ -61,7 +61,7 @@ function entry(name, data = body) {
 }
 
 function manifest(files, base = BASE) {
-    put(manifestFile, bytes(JSON.stringify({version: 1, base, files})));
+    put(manifestFile, bytes(JSON.stringify({version: 2, base, files})));
 }
 
 function response(data = body, status = 200, fields = {}) {
@@ -150,7 +150,7 @@ try {
     const never = () => { throw new Error('unexpected network request'); };
 
     function download(transport = never, {net = monitor(), now = Date.now, stallTimeout = 30_000,
-        enabled = true, retryDelay = 15} = {}) {
+        enabled = true, scene = 'sky', retryDelay = 15} = {}) {
         let status = '';
         const reports = [], reportTimes = [], calls = [], writes = [];
         const settings = {
@@ -159,6 +159,8 @@ try {
                 return enabled;
             },
             get_string(key) {
+                if (key === 'screen-saver-scene')
+                    return scene;
                 equal(key, DOWNLOAD, 'state key');
                 return status;
             },
@@ -185,7 +187,7 @@ try {
             }});
         downloads.add(instance);
         return {
-            instance, calls, reports, reportTimes, writes,
+            instance, calls, reports, reportTimes, writes, choose: name => { scene = name; },
             async run(state, userAsked = true) {
                 await instance.start({userAsked});
                 await until(() => reports.at(-1)?.state === state,
@@ -216,8 +218,9 @@ try {
     equal(insecure.calls, [], 'HTTP manifest address is refused');
     manifest([moon]);
 
+    equal(set.get_basename(), '2', 'set 2 cache');
     const old = pictures.resolve_relative_path('0/old.jpg');
-    const future = pictures.resolve_relative_path('2/future.jpg');
+    const future = pictures.resolve_relative_path('3/future.jpg');
     const other = pictures.resolve_relative_path('0.bak/keep.jpg');
     const outside = root.get_child('outside.jpg');
     for (const file of [old, future, other, outside])
@@ -227,7 +230,11 @@ try {
     const full = download(() => {
         assert(old.query_exists(null), 'old set survives until the new set is complete');
         return response();
-    });
+    }, {scene: 'prism'});
+    await full.instance.start();
+    await full.instance.start({userAsked: true});
+    equal([full.calls, full.reports], [[], []], 'Prism skips automatic and requested downloads');
+    full.choose('sky');
     await full.run('ready');
     equal(full.calls, [[`${BASE}moon.jpg`, null]], 'full request');
     equal(full.status(), 'ready', 'mirror ready in settings');
@@ -252,6 +259,43 @@ try {
     await verify(null);
     assert(!sceneReady('sky'), 'changed mtime makes verification hash again');
     final('moon.jpg').delete(null);
+
+    const previous = pictures.get_child('1');
+    put(previous.get_child('moon.jpg'), body);
+    put(previous.get_child('jupiter.jpg'), new Uint8Array(body.length).fill(42));
+    previous.get_child('galaxy.jpg').make_symbolic_link(outside.get_path(), null);
+    manifest([moon, entry('jupiter.jpg'), entry('galaxy.jpg')]);
+    const offline = download(never, {net: monitor({online: false})});
+    await offline.run('error');
+    equal(offline.calls, [], 'offline migration makes no requests');
+    assert(sceneReady('sky') && !sceneReady('jupiter') && previous.query_exists(null),
+        'offline migration verifies matching files and keeps set 1');
+    assert(!final('galaxy.jpg').query_exists(null), 'migration skips a symlink to matching content');
+    const upgrade = download(() => response());
+    await upgrade.run('ready');
+    equal(upgrade.calls, [[`${BASE}jupiter.jpg`, null], [`${BASE}galaxy.jpg`, null]], 'only changed and linked files are fetched');
+    assert(!previous.query_exists(null) && outside.query_exists(null), 'cleanup removes set 1 after completion');
+    for (const name of ['moon.jpg', 'jupiter.jpg', 'galaxy.jpg'])
+        final(name).delete(null);
+
+    manifest([moon, entry('jupiter.jpg')]);
+    const dropped = download(() => {
+        dropped.choose('prism');
+        return response();
+    });
+    await dropped.run('error');
+    equal(dropped.calls.length, 1, 'leaving the picture scenes stops before the next file');
+    await dropped.instance.cancel();
+    dropped.choose('sky');
+    dropped.calls.length = 0;
+    const resumed = dropped.instance.start({userAsked: true});
+    await resumed;
+    equal(dropped.calls.length, 1, 'a canceled download starts again for a picture scene');
+    await dropped.instance.cancel();
+    for (const name of ['moon.jpg', 'jupiter.jpg']) {
+        if (final(name).query_exists(null))
+            final(name).delete(null);
+    }
 
     const large = new Uint8Array(160_000).map((_, index) => index % 251);
     manifest([entry('preview-clothesline.webm'), entry('jupiter.jpg', large)]);
@@ -405,7 +449,6 @@ try {
     const filesByScene = {
         dunes: ['dunes.jpg', 'dunes-map.png', 'moon.jpg', 'dunes-shape.jpg'],
         hills: ['hills.jpg', 'hills-map.png', 'moon.jpg', 'hills-shape.jpg'],
-        forest: ['forest.jpg', 'forest-map.jpg', 'moon.jpg', 'forest-side.jpg'],
         mountains: ['mountains.jpg', 'mountains-map.png', 'moon.jpg', 'mountains-shape.jpg'],
         seashore: ['seashore.jpg', 'seashore.webm', 'moon.jpg'],
         sky: ['moon.jpg'],

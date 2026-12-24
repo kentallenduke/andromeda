@@ -453,8 +453,9 @@ async function frostedGlass(ext, check) {
                     tiles.add(actor.style_class);
                     return;
                 }
-                // Disabled rows are dim on purpose. An app glyph sits on its own white plate, the unit on the Focus dial.
-                if (actor instanceof PopupMenu.PopupMenuItem && !actor.sensitive || actor instanceof St.Button && !actor.reactive ||
+                // Disabled rows are dim on purpose, but stock's non-reactive system item holds the live toolbar.
+                // An app glyph sits on its own white plate, the unit on the Focus dial.
+                if (actor instanceof PopupMenu.PopupMenuItem && !actor.sensitive || actor instanceof St.Button && !actor.reactive && !actor.has_style_class_name('quick-settings-system-item') ||
                     ['andromeda-icon-plate-glyph', 'andromeda-focus-unit'].some(name => actor.has_style_class_name(name)))
                     return;
                 if (actor instanceof St.Label || actor instanceof St.Icon || actor instanceof St.Button && actor.label) {

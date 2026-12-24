@@ -4,7 +4,7 @@ User, 2026-12-23, on the moving mockups: "This is perfect. Let's implement this"
 A moving picture with a small clock, the weather and the song that's playing, when the computer isn't in use. ChromeOS and the Googlebook
 have the same thing (`ash/ambient`, `SmartDisplayPrebuilt`); no Google art, video or code is used.
 
-Off by default (`screen-saver-enabled`). Off, nothing here runs. Never on the login screen. We never write GNOME's lock, blank, dim or suspend settings.
+On by default (`screen-saver-enabled`) with Prism & Ember (`screen-saver-scene`). Off, nothing here runs. Never on the login screen. We never write GNOME's lock, blank, dim or suspend settings.
 
 Approved mockups: two web pages kept outside the repo, `index.html` (scenes) and `settings.html` (settings page and how it starts). They are the reference
 for every look, motion and text below; when this file and they disagree on looks, the mockups win.
@@ -15,7 +15,6 @@ for every look, motion and text below; when this file and they disagree on looks
 |---|---|---|---|---|
 | `dunes` | Dunes | shader | 4 | wind |
 | `hills` | Hills | shader | 4 | wind |
-| `forest` | Forest | shader | 4 | wind |
 | `mountains` | Mountains | shader | 4 | |
 | `seashore` | Seashore | shader over film | film + moon | |
 | `sky` | Sky | shader | moon | weather |
@@ -27,6 +26,8 @@ for every look, motion and text below; when this file and they disagree on looks
 | `photos` | Photos | actors | user's folder | |
 | `drift` | Drift | actors | user's folder | |
 | `clothesline` | Clothesline | shader wall + actors | user's folder | wind |
+
+Forest was removed on 2026-12-24 (user). Its files stay in the published set 1, which older versions still download. Set 2 has no Forest files.
 
 - Every scene follows the clock (`uH`, 0 to 24). Shadows and light move smoothly with it; Earth uses the real sun position for its place and date.
 - Wind (mph, from the weather Andromeda already has): below 6 Calm, below 18 Breezy, else Windy, with the mockup's `WIND` values and `blow()`.
@@ -45,7 +46,7 @@ New page "Screen Saver" in Andromeda Settings, between Lock & Login and Hot corn
 | Row | Key | Values (default first) |
 |---|---|---|
 | Live preview with a Preview button | | Preview starts the screen saver now, without locking. Disabled while the screen saver is off |
-| Screen saver. "Show a moving picture when you’re not using your computer" | `screen-saver-enabled` | false |
+| Screen saver. "Show a moving picture when you’re not using your computer" | `screen-saver-enabled` | true |
 | **When to start.** "Waits while a video plays or an app keeps the screen on" | | |
 | Not in use for | `screen-saver-delay` (min) | 15, 30, 45, 60 |
 | From the lock screen. "After you lock the computer yourself" | `screen-saver-lock-screen-delay` (s) | 5, 15, 30, 60, 0 = Same as above |
@@ -54,7 +55,7 @@ New page "Screen Saver" in Andromeda Settings, between Lock & Login and Hot corn
 | Plugged in. "How long the screen saver runs first" | `screen-saver-plugged-in-time` (min) | 60, 30, 120, 240, 0 = Never |
 | On battery. "The screen turns off as usual" / "How long the screen saver runs first" | `screen-saver-battery-time` (min) | 0 = No screen saver, 5, 15 |
 | (sentence under the group, as the mockup's `sum()`) | | |
-| **Picture**: tiles by group Nature, Space, Andromeda, Your photos | `screen-saver-scene` | `galaxy` |
+| **Picture**: tiles by group Nature, Space, Andromeda, Your photos | `screen-saver-scene` | `prism` |
 | Photo folder, Choose… (only with a Your photos scene) | `screen-saver-photo-folder` (URI) | empty |
 | **Show on top**: Clock, Weather, Song that’s playing | `screen-saver-clock`, `-weather`, `-song` | true |
 
@@ -63,8 +64,12 @@ GTK on Fedora has no media backend, so the preferences process decodes the clip 
 while the page is hidden and with animations off. Without the clip it shows the tile's still. Preview sets `screen-saver-preview-requested`
 (b, state key); the Shell clears it and starts, never locking for a preview.
 
-Tiles: `data/screen-saver/<scene>.jpg` (480x300), shipped in the extension. Turning the switch on starts the scene download (section Files). The page
-shows its progress, and an error with Try again. With no scenes yet, only Prism & Ember and Overlap run.
+When Screen Blank is set to Never and the switch has no user value, the row `screen-saver-never` under it says
+"The screen saver doesn’t start by itself because Screen Blank is set to Never in GNOME Settings". Start anyway saves an explicit true.
+The row disappears and the power summary returns. Both follow changes to Screen Blank and the switch live.
+
+Tiles: `data/screen-saver/<scene>.jpg` (480x300), shipped in the extension. Only for a scene that needs downloaded pictures, the page
+shows progress or an error with Try again (section Files).
 
 The subtitle of "Lock when it starts" is as in the table. The page also says, as a caption under the group: "With this off, the computer locks when the screen turns off."
 
@@ -74,7 +79,10 @@ The saver is a longer version of stock's fade before blanking: the shield is mod
 `lib/lockBlank.js` already holds. gsd-power blanks the display on `ActiveChanged(true)` alone and ignores inhibitors there, so never call `_setActive(true)`
 or `activate()` while a scene shows.
 
-- **Pending**: enabled, mode `user` or `unlock-dialog`, and the current power source has a running time (plugged in always; battery only when
+- **Screen Blank**: if GNOME’s `org.gnome.desktop.session` `idle-delay` is 0 and `screen-saver-enabled` has no user value,
+  automatic starts wait on both the desktop and the lock screen. An explicit choice takes precedence. Preview still works.
+  Changing this rule leaves a running saver or preview alone.
+- **Pending**: enabled, automatic starts allowed, mode `user` or `unlock-dialog`, and the current power source has a running time (plugged in always; battery only when
   `screen-saver-battery-time` > 0). `power.js`-style UPower state, as Andromeda already reads it.
 - **Desktop timer**: inhibitable `shield.idleMonitor.add_idle_watch(N min)`. While pending and unlocked, `ScreenShield._onStatusChanged(IDLE)` is swallowed, so
   GNOME's own idle-delay (5 min here) doesn't blank first.
@@ -136,9 +144,9 @@ A scene is a class with `static fps`, `async load(cancellable)`, `actor`, `tick(
   `lib/screenSaver/shaders.js`, drawn into one `Cogl.Offscreen` and shown with `Clutter.TextureContent` on a plain actor. Own `uniform sampler2D` names are set with
   `set_uniform_1i(loc, layer)`. JPEG and PNG files decode with `GdkPixbuf.Pixbuf.new_from_stream_async`.
 - **Pacing**: one `GLib.timeout_add` at the scene's fps. It skips a tick while the last frame hasn't been painted. No timelines or eases while a scene runs.
-  Frame rates: 30 for Forest, Hills, Dunes, Clothesline, Drift, Prism & Ember, Jupiter and Overlap; 25 Seashore; 20 Mountains, Sky, Earth and Galaxy; Photos 30 while zooming.
+  Frame rates: 30 for Hills, Dunes, Clothesline, Drift, Prism & Ember, Jupiter and Overlap; 25 Seashore; 20 Mountains, Sky, Earth and Galaxy; Photos 30 while zooming.
   On battery at most 15 (Seashore 25).
-- **Size**: the monitor's physical pixels, at most 2.3 megapixels; Forest at 0.75 of that. If over 20% of ticks are skipped in 3 s, the size goes to 0.75, then 0.5, then the rate halves. Never back up in a run.
+- **Size**: the monitor's physical pixels, at most 2.3 megapixels. If over 20% of ticks are skipped in 3 s, the size goes to 0.75, then 0.5, then the rate halves. Never back up in a run.
 - **Garbage**: `tick()` creates no GObject or boxed wrapper. Reuse arrays for uniforms.
 - **Overlay**: native St labels with `text-shadow`, sizes from the mockup's `.info` and `.song`. It moves by up to 8 px every minute (OLED).
 - With animations off (reduced motion): one still frame just after each wall-clock minute boundary.
@@ -149,6 +157,10 @@ A scene is a class with `static fps`, `async load(cancellable)`, `actor`, `tick(
 seamless loop, writing 3 slots of 1920x1200 I420 into one file in `$XDG_RUNTIME_DIR/andromeda/`. The Shell maps it and asks for the next frame over stdin; the answer on stdout is the slot number.
 The Shell uploads Y, U and V as three R8 textures with `set_data`/`set_region` on textures it keeps, and the shader converts (BT.709, limited range). The scene keeps
 `seashore.jpg` until the first film frame; if the helper exits or a plugin is missing it stays on that still; one restart per run. The helper exits when stdin closes.
+
+The source is a handheld phone pan. Set 1 only followed the rock with a smoothed shift, so tilt (22 px across the picture) and shake (3.6 px) stayed in and the camera seemed to move
+(user, 2026-12-24: "jittery"). Set 2 (2026-12-24) solves the camera's rotation for every source frame from the rock and the horizon, draws each frame into one level view and evens out the phone's exposure steps:
+the rock stays within 0.14 px. The horizon still moves by up to 4 px, which is mostly swell.
 
 ## E. Photos
 
@@ -161,22 +173,29 @@ Drift decodes one spare ahead, not one that another card shows, and replaces a c
 
 ## Files
 
-The scene pictures don't ship in the extension (wallpaper rule: keep the download small). They are one set, version 1:
+The scene pictures don't ship in the extension (wallpaper rule: keep the download small). They are one set, version 2:
 
-- Address: `https://github.com/kentallenduke/andromeda/releases/download/screen-saver-scenes-1/<file>`. Never changed under that tag; a new set gets a new number.
-- On disk: `$XDG_DATA_HOME/andromeda/screen-saver/1/<file>`. Manifest in the extension: `data/screen-saver/scenes.json` (`{version, base, files: [{name, size, sha256}]}`).
-- **When**: turning `screen-saver-enabled` on, Try again, and at sign-in while it is on and files are missing (then at most once a day). Not on a metered connection unless the user pressed the switch or Try again. Never while it is off.
+- Address: `https://github.com/kentallenduke/andromeda/releases/download/screen-saver-scenes-2/<file>`. A published set never changes. A new set gets a new number.
+- On disk: `$XDG_DATA_HOME/andromeda/screen-saver/2/<file>`. Manifest in the extension: `data/screen-saver/scenes.json` (`{version, base, files: [{name, size, sha256}]}`).
+- **When**: only while enabled and the chosen scene needs pictures from the set. Choosing such a tile, turning the switch on with that scene,
+  or pressing Try again requests a check even if an older set said ready. These requests can use a metered connection.
+  Choosing a scene that needs none stops a running download.
+  At sign-in the saver checks automatically and downloads missing files at most once a day on an unmetered connection.
+- Before checking the network, copy missing files from older numbered folders, newest first. Use only regular files of the manifest size
+  and skip symlinks. The usual size and SHA-256 checks decide which files to keep. Failed copies and mismatches need a download.
+  Unchanged scenes from set 1 work offline.
 - One file at a time into `<name>.part`, resumed with a Range request, size and sha256 checked, then renamed. Only `github.com` and its `*.githubusercontent.com` redirect, HTTPS only. A stalled transfer gives up after 30 s and retries when the network changes.
 - A scene is usable once all its files are verified. Until then, or offline, the chosen scene falls back to Prism & Ember; the page keeps the choice and says "Downloading pictures… 45%" or "Couldn’t download the pictures. Try again".
 - Turning the feature off keeps the files. Uninstall removes `$XDG_DATA_HOME/andromeda/screen-saver/`, older set numbers go after a newer set is complete.
 
 `lib/screenSaver/sceneFiles.js`:
 ```js
+export function needsPictures(scene);         // the scene uses files from the set
 export function sceneReady(name);            // sync, from the last verify; name is a scene key value
 export function scenePath(file);             // absolute path of a file of the set
 export class SceneDownload {                 // GObject-free; runs in the Shell
     constructor({settings, changed});        // changed({state: 'idle'|'checking'|'downloading'|'ready'|'error', done, total, error})
-    start({userAsked = false} = {});         // no-op while running
+    start({userAsked = false} = {});         // only for scenes that need pictures
     cancel();
     destroy();
 }
@@ -189,7 +208,6 @@ The preferences page is another process: the Shell mirrors the state in the stri
 |---|---|---|---|---|
 | Dunes | dunes.jpg | dunes-map.png | moon.jpg | dunes-shape.jpg |
 | Hills | hills.jpg | hills-map.png | moon.jpg | hills-shape.jpg |
-| Forest | forest.jpg | forest-map.jpg | moon.jpg | forest-side.jpg |
 | Mountains | mountains.jpg | mountains-map.png | moon.jpg | mountains-shape.jpg |
 | Seashore | film Y (still: seashore.jpg) | film U | moon.jpg | film V |
 | Sky | | | moon.jpg | |
@@ -197,7 +215,7 @@ The preferences page is another process: the Shell mirrors the state in the stri
 | Earth | earth-day.jpg | earth-night.jpg | earth-maps.jpg | |
 | Jupiter | jupiter.jpg | | | |
 
-Also `seashore.webm`, `preview-<scene>.webm` for all 14, and `CREDITS.md`. Earth and Jupiter wrap horizontally (REPEAT); the rest clamp.
+Also `seashore.webm`, `preview-<scene>.webm` for all 13, and `CREDITS.md`. Earth and Jupiter wrap horizontally (REPEAT); the rest clamp.
 
 ## Checks
 
@@ -206,6 +224,7 @@ first key and click reach neither the password nor a window; `GetActive` stays f
 no desktop pixel in any frame around `lock()`; a throwing scene still locks and still blanks; unplugging before and during; the time limit locked and unlocked; a blank during the unlock slide; sleep locked and unlocked; a monitor change; scale 1, 1.667 and 2 with Large Text.
 
 ## Known limits
+- GNOME's lock-delay isn't followed: with the saver on, the computer locks when the saver starts.
 - Turning the feature off by command while the saver runs (Settings can't, since using it ends the saver) shows the lit desktop or lock screen instead of turning the screen off.
 - With the Lock screen feature off, turning the saver off by command right after locking can leave the lock screen lit until the next idle event.
 - A photo scene, Drift or Overlap that throws while painting (not while loading) isn't replaced by the next scene in the chain. Input, locking and the time limit still work.

@@ -2,6 +2,7 @@
 import {BATTERY_CHOICES, DELAY_CHOICES, LOCK_DELAY_CHOICES, PLUGGED_IN_CHOICES, SCENE_GROUPS,
     batterySubtitle, choiceIndex, customTimeLabel, downloadStatus, folderLabel, isPhotoScene, parseWeatherNow, screenOffSummary,
     secondsUntilNextMinute} from '../lib/prefsScreenSaverModel.js';
+import {needsPictures} from '../lib/screenSaver/sceneFiles.js';
 
 const equal = (actual, expected, message) => {
     if (JSON.stringify(actual) !== JSON.stringify(expected))
@@ -36,7 +37,7 @@ equal(batterySubtitle(0), 'The screen turns off as usual', 'Battery subtitle wit
 equal(batterySubtitle(5), 'How long the screen saver runs first', 'Battery subtitle when the saver runs');
 
 equal(SCENE_GROUPS, [
-    ['Nature', [['dunes', 'Dunes'], ['hills', 'Hills'], ['forest', 'Forest'], ['mountains', 'Mountains'],
+    ['Nature', [['dunes', 'Dunes'], ['hills', 'Hills'], ['mountains', 'Mountains'],
         ['seashore', 'Seashore'], ['sky', 'Sky']]],
     ['Space', [['galaxy', 'Andromeda'], ['earth', 'Earth'], ['jupiter', 'Jupiter']]],
     ['Andromeda', [['prism', 'Prism & Ember'], ['overlap', 'Overlap']]],
@@ -44,6 +45,8 @@ equal(SCENE_GROUPS, [
 ], 'Tiles follow the mockup with the schema IDs');
 equal(SCENE_GROUPS.flatMap(([, scenes]) => scenes.map(([id]) => id)).filter(isPhotoScene), ['photos', 'drift', 'clothesline'],
     'Only the photo scenes show the folder');
+equal(SCENE_GROUPS.flatMap(([, scenes]) => scenes.map(([id]) => id)).filter(id => !needsPictures(id)),
+    ['prism', 'overlap', 'photos', 'drift', 'clothesline'], 'Scenes that need no picture download');
 equal(folderLabel('/home/test/Pictures/Vacation 2026', '/home/test'), '~/Pictures/Vacation 2026', 'Readable home-relative path');
 equal(folderLabel('/home/test/Albums/family/2026/Vacation', '/home/test', true), '…/2026/Vacation (folder not found)',
     'A missing deep folder is shortened and identified');

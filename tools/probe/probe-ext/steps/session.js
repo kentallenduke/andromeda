@@ -1048,12 +1048,11 @@ async function sessionExitLocked(ext, check) {
                     {parts: parts.map(state), cover: cover && [cover.name, cover.mapped, cover.opacity, cover.width, cover.height]});
             };
             const started = GLib.get_monotonic_time();
-            const painted = [], stages = [], presented = [];
+            const painted = [], stages = [];
             const collected = gcPacingCounters(ext);
             const at = () => Math.round((GLib.get_monotonic_time() - started) / 100) / 10;
             const paintId = global.stage.connect('after-paint', () => painted.push([at(), shown[0]?.opacity, !!exit._cover]));
             const updateId = global.stage.connect('before-update', () => stages.push(at()));
-            const presentedId = global.stage.connect('presented', () => presented.push(at()));
             const confirmation = endDialog._confirm('ConfirmedShutdown');
             const callMs = Math.round((GLib.get_monotonic_time() - started) / 1000);
             const fading = () => shown.every(actor => actor.opacity > 0 && actor.opacity < before.get(actor)[0]);
@@ -1067,9 +1066,8 @@ async function sessionExitLocked(ext, check) {
                 lockPage._stack.get_parent().opacity === 255 && layers.every(unchanged) && !exit._cover;
             global.stage.disconnect(paintId);
             global.stage.disconnect(updateId);
-            global.stage.disconnect(presentedId);
             check(name('parts fade first and the wallpaper stays'), faded, {parts: shown.map(state), cover: !!exit._cover,
-                before: shown.map(actor => before.get(actor)[0]), callMs, painted: painted.slice(0, 30), stages: stages.slice(0, 5), presented: presented.slice(0, 5), stalls,
+                before: shown.map(actor => before.get(actor)[0]), callMs, painted: painted.slice(0, 30), stages: stages.slice(0, 5), stalls,
                 gc: [collected, gcPacingCounters(ext)]}, true);
             const half = await poll(() => {
                 const opacity = exit._cover?._covers.get(lockGroup)?.opacity ?? 0;
