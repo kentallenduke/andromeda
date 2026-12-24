@@ -17,7 +17,6 @@ import {taskbarFilletRects} from '../lib/taskbarGeometry.js';
 import {filletCorners, WindowFillets} from '../lib/windowFillets.js';
 import {clampToArea, keepInArea} from '../lib/rect.js';
 import {copyRect, keyboardTileStep, matches, minFrameSize, tileRect, WindowResize, WindowTileState} from '../lib/windowResize.js';
-import {isHiddenPlayerWindow, WindowParentWatch} from '../lib/hiddenWindows.js';
 import {topBarActor, topBarRect, topBarSurface} from '../lib/topBars.js';
 import {markUsed} from '../lib/tipsUsage.js';
 
@@ -102,11 +101,6 @@ export class WindowTilingFeature {
     enable() {
         this._enabled = true;
         this._windows = new Map();
-        this._changedParents = new Set();
-        this._windowParents = new WindowParentWatch(window => {
-            this._changedParents.add(window);
-            this._queueDividers();
-        });
         this._drag = this._stockPreview = this._pendingDrop = this._grabWindow = null;
         this._pendingHalfOverview = null;
         this._pointerLater = this._dropLater = this._keyFilter = 0;
@@ -309,8 +303,6 @@ export class WindowTilingFeature {
                         window.maximize();
                     return;
                 }
-                if (isHiddenPlayerWindow(window))
-                    return;
                 if (name === 'unmaximize') {
                     const restored = this.handlesHalfTiles && this.untile(window, {fromKeyboard: true});
                     if (restored) {
@@ -395,8 +387,7 @@ export class WindowTilingFeature {
     _watchWindow(window) {
         if (window.get_window_type() !== Meta.WindowType.NORMAL)
             return;
-        this._windowParents.watch(window);
-        if (this._windows.has(window) || isHiddenPlayerWindow(window))
+        if (this._windows.has(window))
             return;
         const state = new WindowTileState(this._large(window) ? null : window.get_frame_rect());
         state.monitor = window.get_monitor();
@@ -456,7 +447,7 @@ export class WindowTilingFeature {
     _syncWindow(window, waitExpired = false) {
         this._queueDividers();
         const state = this._windows.get(window);
-        if (!state || isHiddenPlayerWindow(window) || this._drag?.window === window && this._drag.cancelled)
+        if (!state || this._drag?.window === window && this._drag.cancelled)
             return;
         const rect = window.get_frame_rect();
         const request = state.request;
@@ -798,7 +789,7 @@ export class WindowTilingFeature {
     }
 
     _showing(window, workspace) {
-        return !isHiddenPlayerWindow(window) && !window.minimized &&
+        return !window.minimized &&
             window.located_on_workspace(workspace) && window.showing_on_its_workspace();
     }
 
@@ -1058,20 +1049,6 @@ export class WindowTilingFeature {
             return;
         this._dividerLater = global.compositor.get_laters().add(Meta.LaterType.BEFORE_REDRAW, () => {
             this._dividerLater = 0;
-            if (this._changedParents.size) {
-                for (const window of this._changedParents) {
-                    if (!this._windowParents.has(window))
-                        continue;
-                    if (isHiddenPlayerWindow(window)) {
-                        const state = this._windows.get(window);
-                        if (state)
-                            this._unwatchWindow(window, state);
-                    } else {
-                        this._watchWindow(window);
-                    }
-                }
-                this._changedParents.clear();
-            }
             this._syncTiles();
             for (const group of this._switchGroups)
                 this._syncDividerCopies(group);
@@ -1483,7 +1460,7 @@ export class WindowTilingFeature {
             this._queueDividers();
             return;
         }
-        if (!this._windows.has(window) || isHiddenPlayerWindow(window))
+        if (!this._windows.has(window))
             return;
         // The divider owns the short configure timeout during the drag.
         this._resize.finish(window);
@@ -1897,7 +1874,7 @@ export class WindowTilingFeature {
     }
 
     _skipTiling(window) {
-        return isHiddenPlayerWindow(window) || this._extension._features.get('picture-in-picture')?.hasWindow(window);
+        return this._extension._features.get('picture-in-picture')?.hasWindow(window);
     }
 
     _canTile(window) {
@@ -1985,7 +1962,7 @@ export class WindowTilingFeature {
 
     getTile(window) {
         const both = Meta.MaximizeFlags.HORIZONTAL | Meta.MaximizeFlags.VERTICAL;
-        if (!this._enabled || isHiddenPlayerWindow(window) || window.is_fullscreen() || (window.get_maximize_flags() & both) === both)
+        if (!this._enabled || window.is_fullscreen() || (window.get_maximize_flags() & both) === both)
             return null;
         const monitor = window.get_monitor();
         if (!this._monitorExists(monitor))
@@ -2244,7 +2221,6 @@ export class WindowTilingFeature {
 
     async _applyTile(window, state, floating, zone, serial, source) {
         const valid = () => this._enabled && this._windows.get(window) === state && state.serial === serial &&
-            !isHiddenPlayerWindow(window) &&
             this._monitorExists(zone.monitor) && !window.is_fullscreen() &&
             (!zone.snap || this.getSnapMonitor(zone.monitor) === zone.monitorIdentity) &&
             (!QUARTERS.includes(zone.side) || this.canTileQuarter(window)) &&
@@ -2478,8 +2454,6 @@ export class WindowTilingFeature {
         }
         this._preview = null;
         this._resize.disable();
-        this._windowParents.destroy();
-        this._changedParents.clear();
         for (const [window, state] of this._windows) {
             this._stopWindowSources(state);
             this._watchFilletActor(state, null);

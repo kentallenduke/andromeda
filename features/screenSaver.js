@@ -12,7 +12,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {State} from 'resource:///org/gnome/shell/ui/messageTray.js';
 
 import {batteryModel} from '../lib/batteryModel.js';
-import {isHelperWindow, isHiddenPlayerWindow} from '../lib/hiddenWindows.js';
+import {isHelperWindow} from '../lib/hiddenWindows.js';
 import {acquireLockBlank} from '../lib/lockBlank.js';
 import {easeActor} from '../lib/motion.js';
 import {SaverHost} from '../lib/screenSaver/host.js';
@@ -474,7 +474,7 @@ export class ScreenSaverFeature {
             const window = actor.meta_window;
             return actor.mapped && window && !window.minimized && !window.is_hidden() &&
                 window.located_on_workspace(workspace) && !BACKGROUND_WINDOWS.includes(window.get_window_type()) &&
-                !isHelperWindow(window) && !isHiddenPlayerWindow(window);
+                !isHelperWindow(window);
         }))
             return false;
         const wallpapers = Main.layoutManager._backgroundGroup.get_children().filter(actor =>

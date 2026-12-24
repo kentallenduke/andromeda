@@ -6,7 +6,6 @@ import GLib from 'gi://GLib';
 import {appIcon} from '../lib/appIconOverrides.js';
 import {ABOUT_ICON_NAME, ABOUT_ICON_PATH, appColorIconPath, setAppColorIconSessionCheck,
     SETTINGS_ICON_NAME, SETTINGS_ICON_PATH} from '../lib/appColorIcons.js';
-import {isHiddenPlayerWindow} from '../lib/hiddenWindows.js';
 
 const assert = (value, message) => { if (!value) throw new Error(message); };
 const root = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent();
@@ -150,14 +149,14 @@ const shell = {WindowTracker: {get_default: () => ({get_window_app: item => item
     AppSystem: {get_default: () => ({lookup_app: id => id === extensionsId ? stock : installed ? own : null})}};
 const actions = read(root.resolve_relative_path('lib/appMenuActions.js')).replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
 const helpers = taskbar.slice(taskbar.indexOf('let settingsWindowTitle'), taskbar.indexOf('\nfunction visibleApp'));
-const api = new Function('Shell', 'isHiddenPlayerWindow', `
+const api = new Function('Shell', `
     ${actions}
     const menuWindowApp = getWindowApp, menuAppWindows = appWindows;
     return (() => {
         ${helpers}
         return {getWindowApp, appWindows, title: value => { settingsWindowTitle = value; }};
     })();
-`)(shell, isHiddenPlayerWindow);
+`)(shell);
 api.title('Andromeda');
 assert(api.getWindowApp(windows[0]) === own && api.getWindowApp(windows[1]) === stock &&
     api.getWindowApp(windows[2]) === other && api.getWindowApp(null) === null, 'maps only our exact title and stock prefs app');

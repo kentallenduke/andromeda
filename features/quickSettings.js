@@ -14,6 +14,9 @@ import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {QuickMenuToggle, QuickSlider, QuickToggle} from 'resource:///org/gnome/shell/ui/quickSettings.js';
 
+import {followUpdateInk} from '../lib/updateIcons.js';
+import {updateIndicator} from '../lib/updateIndicator.js';
+import {updateMenuRows} from '../lib/osUpdates.js';
 import {sessionExit} from '../lib/sessionExit.js';
 import {isUserSession} from '../lib/sessionMode.js';
 import {readBatteryState, paintBattery, batteryIconSize} from './battery.js';
@@ -808,7 +811,9 @@ export class QuickSettingsFeature {
         this._toolbarEnd = new St.Widget({x_expand: true});
         row.add_child(this._toolbarEnd);
         const powerBox = new St.BoxLayout({style_class: 'andromeda-qs-power-icons'});
-        powerBox.add_child(new St.Icon({icon_name: 'system-shutdown-symbolic', icon_size: 18}));
+        const powerIcon = new St.Icon({icon_size: 18});
+        const setPowerIcon = followUpdateInk(powerIcon);
+        powerBox.add_child(powerIcon);
         const chevron = new St.Icon({icon_name: 'pan-down-symbolic', icon_size: 20});
         powerBox.add_child(chevron);
         const power = button('system-shutdown-symbolic', 'Power menu', () => this._powerMenu.toggle());
@@ -829,6 +834,7 @@ export class QuickSettingsFeature {
         this._lockdownSettings = new Gio.Settings({schema_id: 'org.gnome.desktop.lockdown'});
         this._actionBindings = [];
         const powerItems = new Map();
+        const updateItems = new Map();
         let canFirmware = false;
         let toFirmware = false;
         // Googlebook's order (lock, sign out, restart, power off) with Sleep beside Lock: the
@@ -843,11 +849,17 @@ export class QuickSettingsFeature {
             const entry = new PopupMenu.PopupImageMenuItem(label, icon);
             entry.connectObject('activate', () => {
                 // Closing the menu puts the Restart row back.
-                if (method === 'activateRestart' && toFirmware)
+                const firmware = method === 'activateRestart' && toFirmware;
+                if (firmware)
                     sessionExit.armFirmware();
                 else
-                    sessionExit.disarmFirmware();
+                    sessionExit.disarmChoice();
                 this._menu.close();
+                if (updateIndicator.ready && !firmware && ['activateRestart', 'activatePowerOff'].includes(method)) {
+                    const action = method === 'activateRestart' ? 'reboot' : 'poweroff';
+                    updateIndicator.skip(action, () => actions[method]());
+                    return;
+                }
                 // Stock activators reject actions hidden by its lock-screen policy.
                 if (method === 'activatePowerOff' && !actions.canPowerOff)
                     actions._session.ShutdownAsync(0).catch(logError);
@@ -859,6 +871,19 @@ export class QuickSettingsFeature {
                 } else
                     actions[method]();
             }, this);
+            if (method === 'activateRestart') {
+                for (const {action, label, icon} of updateMenuRows({ready: true}, actions)) {
+                    const item = new PopupMenu.PopupImageMenuItem(label, null);
+                    followUpdateInk(item._icon, icon);
+                    item.visible = false;
+                    item.connectObject('activate', () => {
+                        this._menu.close();
+                        updateIndicator.install?.(action);
+                    }, this);
+                    this._powerMenu.addMenuItem(item);
+                    updateItems.set(action, item);
+                }
+            }
             this._powerMenu.addMenuItem(entry);
             powerItems.set(capability, entry);
             if (['can-lock-screen', 'can-suspend'].includes(capability)) {
@@ -871,6 +896,21 @@ export class QuickSettingsFeature {
                 return;
             // AVAILABLE is safe while locked; CHALLENGE needs an authentication prompt.
             const locked = Main.sessionMode.isLocked && !Main.sessionMode.isGreeter;
+            const due = updateIndicator.due && isUserSession(Main.sessionMode);
+            setPowerIcon(due ? 'power' : null, 'system-shutdown-symbolic');
+            power.accessible_name = due ? 'Power menu, update ready to install' : 'Power menu';
+            if (this._powerMenu.isOpen)
+                return;
+            const updates = isUserSession(Main.sessionMode) ? updateMenuRows(updateIndicator, actions) : [];
+            if (!updates.length) {
+                for (const item of updateItems.values())
+                    item.visible = false;
+            }
+            for (const {action, visible, sensitive} of updates) {
+                const item = updateItems.get(action);
+                item.setSensitive(sensitive);
+                item.visible = visible;
+            }
             powerItems.get('can-power-off').visible = actions.canPowerOff ||
                 (locked && actions._canHavePowerOff && !actions._powerOffNeedsAuth);
             powerItems.get('can-restart').visible = actions.canRestart ||
@@ -878,6 +918,7 @@ export class QuickSettingsFeature {
             powerItems.get('can-logout').visible = !Main.sessionMode.isGreeter &&
                 !this._lockdownSettings.get_boolean('disable-log-out');
         };
+        updateIndicator.subscribe(this, syncPower);
         actions.connectObject('notify::can-power-off', syncPower,
             'notify::can-restart', syncPower, this);
         this._lockdownSettings.connectObject('changed::disable-log-out', syncPower, this);
@@ -923,6 +964,7 @@ export class QuickSettingsFeature {
             chevron.icon_name = open ? 'pan-up-symbolic' : 'pan-down-symbolic';
             if (!open) {
                 syncFirmware(false);
+                syncPower();
                 return;
             }
             actions.forceUpdate();
@@ -1978,6 +2020,7 @@ export class QuickSettingsFeature {
             removeSoftShadow(this._menu.box);
         this._actions?.disconnectObject(this);
         this._lockdownSettings?.disconnectObject(this);
+        updateIndicator.unsubscribe(this);
         this._powerMenu?.disconnectObject(this);
         for (const binding of [...(this._toolbarBindings ?? []), ...(this._actionBindings ?? [])])
             binding.unbind();

@@ -3,25 +3,25 @@ import GLib from 'gi://GLib';
 import St from 'gi://St';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
-import * as MessageTray from 'resource:///org/gnome/shell/ui/messageTray.js';
+import * as ModalDialog from 'resource:///org/gnome/shell/ui/modalDialog.js';
+import * as SystemActions from 'resource:///org/gnome/shell/misc/systemActions.js';
 
 import {OsUpdatesFeature} from '../../features/osUpdates.js';
-import {QuickShareChip} from '../../features/quickSharePanelBase.js';
-import {updatePills} from '../../features/updatePill.js';
+import {updateIndicator} from '../../lib/updateIndicator.js';
+import {updateGIcon} from '../../lib/updateIcons.js';
+import {sessionExit} from '../../lib/sessionExit.js';
+import {quickSettingsTooltipText} from '../../lib/topBarTooltips.js';
 import {io} from '../../lib/appColors.js';
 import {DNF_NAME, DNF_PATH} from '../../lib/dnf5.js';
-import {OS_UPDATES_DISMISSED, OS_UPDATES_ENABLED, OS_UPDATES_INTERFACE, OS_UPDATES_LATER,
-    OS_UPDATES_PATH} from '../../lib/osUpdates.js';
-import {checkPillFillsBar} from './quickShare.js';
+import {OS_UPDATES_ENABLED, OS_UPDATES_REMINDER, OS_UPDATES_INTERFACE, OS_UPDATES_PATH,
+    updateDialog} from '../../lib/osUpdates.js';
 
-export async function osUpdates(ext, check, {paintFrame, poll, shot, probeScale}) {
+export async function osUpdates(ext, check, {paintFrame, poll, shot, pixelAt, probeScale}) {
     const address = GLib.getenv('PROBE_DNF_BUS');
     const stateDirectory = GLib.getenv('PROBE_DNF_STATE');
-    const updaterDir = GLib.getenv('ANDROMEDA_UPDATE_STATE_DIR');
     const runtime = GLib.get_user_runtime_dir();
     if (!address?.startsWith(`unix:path=${runtime}/dnf-bus,guid=`) ||
-        stateDirectory !== `${runtime}/dnf-state/offline` || !updaterDir ||
-        GLib.getenv('ANDROMEDA_UPDATE_WORKER') !== '/usr/bin/true')
+        stateDirectory !== `${runtime}/dnf-state/offline`)
         throw new Error('OS updates requires isolated daemon and updater fixtures');
     const extension = ext.stateObj;
     const config = extension._settings;
@@ -42,386 +42,313 @@ export async function osUpdates(ext, check, {paintFrame, poll, shot, probeScale}
         io(connection, 'call', 'call_finish', name, path, iface, method, args, null, Gio.DBusCallFlags.NO_AUTO_START, 5000, null);
     const control = (method, args = null) => call(bus, DNF_NAME, DNF_PATH, 'org.andromeda.FakeDnf5', method, args);
     const scenario = data => control('SetScenario', new GLib.Variant('(s)', [JSON.stringify(data)]));
-    const calls = async () => (await control('GetCalls')).deep_unpack()[0];
+    const trace = async () => (await control('GetTrace')).deep_unpack()[0].join();
     const sessionCall = (method, args = null) =>
         call(Gio.DBus.session, 'org.gnome.Shell', OS_UPDATES_PATH, OS_UPDATES_INTERFACE, method, args);
     const activate = id => sessionCall('Activate', new GLib.Variant('(s)', [id]));
     const about = async () => JSON.parse((await sessionCall('GetState')).get_child_value(0).get_string()[0]);
+    const features = extension._features;
+    const qs = Main.panel.statusArea.quickSettings;
+    const menu = features.get('quick-settings')._powerMenu;
+    const battery = features.get('battery');
+    const dot = battery._updateDot;
+    const power = menu.sourceActor;
+    const icon = power.child.get_first_child();
+    const items = menu._getMenuItems();
+    const rows = () => items.filter(item => item.visible).map(item => item.label.text).join('|');
+    const dialog = Main.endSessionDialog;
+    const actions = SystemActions.getDefault();
+    const savedPower = new Map(['_canHavePowerOff', '_powerOffNeedsAuth',
+        '_canHaveReboot', '_rebootNeedsAuth'].map(key => [key, actions[key]]));
+    const savedForceUpdate = Object.getOwnPropertyDescriptor(actions, 'forceUpdate');
+    const saved = [actions.activateRestart, actions.activatePowerOff, dialog._getUpdateState,
+        dialog._softwareOfflineUpdatesProxy, dialog._dbusImpl.emit_signal, battery._readState];
+    const phase = updateIndicator.andromeda;
+    const signals = [];
+    const openDialog = type => dialog.OpenAsync([type, 0, 60, []], {
+        return_value() {},
+        return_error_literal() { throw new Error('Could not open the exit dialog'); },
+    });
+    let locked = false;
     let metered = false;
-    let detailsOpened = false;
+    let failReboot = false;
+    let restoreScale;
+    let os;
+    const expect = async (name, predicate) => {
+        const passed = await poll(predicate, 10000);
+        const {listeners: _listeners, downloadCancel: _cancel, ...state} = os?._session ?? {};
+        check(`OS updates: ${name}`, passed, passed ? undefined : JSON.stringify(state));
+        if (!passed)
+            throw new Error(name);
+    };
+    const walk = actor => [actor, ...actor.get_children().flatMap(walk)];
+    const hasDot = (actor, kind) => actor.gicon instanceof Gio.FileIcon &&
+        [true, false].some(ring => actor.gicon.equal(updateGIcon(kind, ring)));
+    const checkDot = async (label, actor, kind) => {
+        check(`OS updates: ${label} file`, hasDot(actor, kind) && actor.gicon.get_file().query_exists(null));
+        // St can still be painting the previous texture while the new file loads.
+        const deadline = GLib.get_monotonic_time() + 5 * GLib.USEC_PER_SEC;
+        let pixel, yellow, width, height;
+        do {
+            await expect(`${label} allocated`, () => actor.mapped && actor.has_allocation());
+            const [x, y] = actor.get_transformed_position();
+            [width, height] = actor.get_transformed_size();
+            // The corner dots are centered at (13, 3) in a 16 px viewBox.
+            // The 20 px row glyph is centered inside a 24 px wide actor.
+            const offset = kind === 'update' ? 0 : 5 / 16 * Math.min(width, height);
+            pixel = await pixelAt(Math.round(x + width / 2 + offset), Math.round(y + height / 2 - offset));
+            yellow = pixel.every((value, i) => Math.abs(value - [255, 201, 23][i]) <= 32);
+        } while (!yellow && GLib.get_monotonic_time() < deadline);
+        if (!yellow)
+            await shot('os-updates-missing-dot', actor, 60);
+        const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+        if (kind === 'update')
+            check(`OS updates: ${label} size`, width === 8 * scale && height === 8 * scale, {width, height});
+        check(`OS updates: ${label} yellow dot`, yellow, pixel);
+    };
     class ProbeUpdates extends OsUpdatesFeature {
         _systemBus() { return Promise.resolve(bus); }
         _stateDirectory() { return stateDirectory; }
+        _updateLink() { return `${GLib.path_get_dirname(stateDirectory)}/system-update`; }
         _packagesDirectory() { return `${GLib.path_get_dirname(stateDirectory)}/packages`; }
         _networkState() { return {available: true, metered}; }
-        _reboot() { return call(bus, 'org.gnome.SessionManager', '/org/gnome/SessionManager', 'org.gnome.SessionManager', 'Reboot'); }
-        _openSoftware() {
-            detailsOpened = true;
-            return Promise.resolve();
+        _locked() { return locked; }
+        async _reboot() {
+            if (!failReboot) {
+                await openDialog(2);
+                await expect('dialog canceled', () => signals.includes('Canceled'));
+            }
+            await call(bus, 'org.gnome.SessionManager', '/org/gnome/SessionManager', 'org.gnome.SessionManager', 'Reboot');
         }
     }
-    const timing = {status: 0.1, firstCheck: 120, interval: 21600, settle: 0.15, foreignIdle: 1.5, foreignGrace: 0.5, packages: 0.65};
-    const file = Gio.File.new_for_path(`${updaterDir}/state.json`);
-    const savedState = file.query_exists(null) ? file.load_contents(null)[1] : null;
-    const savedLater = config.get_string('update-later');
-    const savedChannel = config.get_string('update-channel');
-    const barSize = config.get_string('bar-size');
-    let os;
-    let shareChip;
-    let source;
-    let child;
-    let restoreScale;
-    let savedRunningCommit;
-    const andromeda = extension._features.get('updater');
-    const overflow = extension._features.get('panel-overflow');
-    const andromedaChip = phase => GLib.file_set_contents(file.get_path(), JSON.stringify({
-        schema: 1, phase, percent: 34, channel: 'branch', branch: 'master', target: 'b'.repeat(40), changes: [],
-    }));
-    const start = () => {
-        os = new ProbeUpdates(extension, settings, timing);
-        os.enable();
-    };
-    const expect = async (label, predicate, timeout = 4000) => {
-        const result = await poll(predicate, timeout);
-        check(`OS updates: ${label}`, Boolean(result));
-        if (!result)
-            throw new Error(`OS updates: ${label}`);
-    };
-    const chip = label => os._chipLabel?.text === label && os._chip?.mapped && os._chip.reactive;
-    const still = pill => pill?.mapped && pill.opacity === 255 && pill.get_paint_opacity() === 255 &&
-        !pill.get_transition('opacity') && !pill.container.get_transition('width') && !pill.container.clip_to_allocation;
-    const labelFits = label => {
-        if (!label.mapped || !label.has_allocation())
-            return false;
-        const [width, height] = label.allocation.get_size();
-        return width + 1 >= label.get_preferred_width(-1)[1] &&
-            height + 1 >= label.get_preferred_height(width)[1] && !label.clutter_text.get_layout().is_ellipsized();
-    };
-    const milliseconds = () => GLib.get_monotonic_time() / 1000;
-    const wait = async ms => {
-        const deadline = milliseconds() + ms;
-        await poll(() => milliseconds() >= deadline, ms + 100);
-    };
-    const actions = () => os._card.actions.get_children().map(button => button.label).join('|');
-    const open = async (label, title, buttons) => {
-        await expect(`${label} pill is visible`, () => chip(label));
-        os._openCard();
-        await expect(`${title} card and actions`, () => os._cardOpen && os._card.actor.mapped &&
-            os._card.actor.opacity === 255 && os._card.actor.has_allocation() && os._card.title.text === title && actions() === buttons);
+
+    const openPower = async () => {
+        qs.menu.open({animate: false});
         await paintFrame();
+        menu.open({animate: false});
+        await expect('power menu laid out', () => menu.box.mapped && menu.box.has_allocation());
     };
-    const ordered = () => {
-        const children = Main.panel._rightBox.get_children();
-        const index = children.indexOf(andromeda._chip?.container);
-        return index >= 0 && children[index + 1] === os._chip?.container &&
-            children[index + 2] === shareChip.container && children[index + 3] === Main.panel.statusArea.quickSettings.container;
+    const closeDialog = async () => {
+        dialog.cancel();
+        await expect('dialog closed', () => !dialog.visible && !os._session.restarting);
+    };
+    const inspectChoice = async (label, choice, expectedTrace) => {
+        signals.length = 0;
+        const pending = choice.startsWith('skip');
+        await scenario({status: 'ready', pending});
+        await expect('cached offline status', () => os._session.status.pending === pending && !os._statusCancel);
+        await openPower();
+        items.find(item => item.label.text === label).activate(null);
+        await expect(label, () => dialog.visible && dialog.opacity === 255 && dialog.dialogLayout.opacity === 255 &&
+            dialog.state === ModalDialog.State.OPENED);
+        dialog._stopTimer();
+        const expected = updateDialog(choice, '60 seconds', false, false);
+        const content = dialog._messageDialogContent;
+        const button = dialog.buttonLayout.get_children()[1];
+        check(`${label} dialog`, dialog._type === (choice === 'skip-poweroff' ? 1 : 2) &&
+            !dialog._checkBox.visible && !dialog._checkBox.checked && content.title === expected.title &&
+            content.description === expected.description && button.label === expected.button);
+        const dialogIcon = content.get_first_child();
+        if (expected.icon) {
+            check(`${label} battery warning`, dialog._batteryWarning.visible === dialog._isBatteryLow());
+            await checkDot(label, dialogIcon, expected.icon);
+        } else {
+            check(`${label} themed icon`, dialogIcon.icon_name ===
+                (choice === 'skip-poweroff' ? 'system-shutdown-symbolic' : 'system-reboot-symbolic'));
+        }
+        await shot(`os-updates-dialog-${choice}`, dialog.dialogLayout._dialog);
+        // Exercise stock confirmation with the signal sink replaced, bypassing window closing.
+        await Object.getPrototypeOf(dialog)._confirm.call(dialog, choice === 'skip-poweroff' ? 'ConfirmedShutdown' : 'ConfirmedReboot');
+        check(`${label} skips Software actions`, !signals.includes('software'));
+        await closeDialog();
+        check(`${label} daemon order`, await trace() === expectedTrace);
     };
 
     try {
         const requested = Number(GLib.getenv('PROBE_SCALE') || 1);
-        if (requested !== 1) {
-            const layoutMode = Number.isInteger(requested) && requested > 1 ? 2 : null;
-            restoreScale = await probeScale(check, requested, false, layoutMode);
-            check('OS updates: requested scale is active', Math.abs(restoreScale?.scale - requested) < 0.01);
-        }
+        if (requested !== 1)
+            restoreScale = await probeScale(check, requested, false, requested === 2 ? 2 : null);
         const textScale = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'}).get_double('text-scaling-factor');
-        check('OS updates: requested text scale is active', textScale === Number(GLib.getenv('PROBE_TEXT_SCALE') || 1));
-        await expect('Andromeda worker is isolated and initialized', () => andromeda?._state);
-        savedRunningCommit = andromeda._session.runningCommit;
-        config.reset('update-later');
-        // The staged Andromeda update below is a branch build; other channels ignore it.
-        config.set_string('update-channel', 'branch');
-        andromedaChip('idle');
-
-        start();
-        await expect('private daemon is connected and the missing offline folder is watched via its parent',
-            () => os._client && os._watched?.get_path() === GLib.path_get_dirname(stateDirectory));
-        check('OS updates: a missing package database has no monitor', !os._packagesMonitor);
-        await control('RewritePackages');
-        const {short, full} = os._names;
+        check('OS updates: requested text scale', textScale === Number(GLib.getenv('PROBE_TEXT_SCALE') || 1));
+        const status = qs._system._indicator.get_parent();
+        const batteryFits = await poll(() => status.get_preferred_width(-1)[1] >= battery._icon.get_preferred_width(-1)[1], 3000);
+        check('OS updates: status pill follows the battery size', batteryFits,
+            [status.get_preferred_width(-1)[1], battery._icon.get_preferred_width(-1)[1]]);
+        actions.activateRestart = () => openDialog(2);
+        actions.activatePowerOff = () => openDialog(1);
+        // Keep the headless logind reply from hiding the rows again on open.
+        actions.forceUpdate = () => {};
+        actions._canHavePowerOff = actions._canHaveReboot = true;
+        actions._powerOffNeedsAuth = actions._rebootNeedsAuth = false;
+        actions._updatePowerOff();
+        actions._updateReboot();
+        dialog._dbusImpl.emit_signal = signal => signals.push(signal);
+        dialog._getUpdateState = async () => 'scheduled';
+        dialog._softwareOfflineUpdatesProxy = {};
+        dialog._setPostUpdateAction = dialog._triggerOfflineUpdateCancel = async () => signals.push('software');
+        const timing = {status: 0.1, firstCheck: 120, interval: 21600, settle: 0.15, foreignIdle: 1.5, foreignGrace: 0.5, packages: 0.65};
+        const now = Math.floor(GLib.get_real_time() / GLib.USEC_PER_SEC);
+        const lastUpdate = now - 2 * 86400;
+        await scenario({history: [{end: now, status: 'Error', upgraded: 20}, {end: now - 60, installed: 12},
+            {end: lastUpdate, upgraded: 10}], holdDownload: true});
+        settings.set_string(OS_UPDATES_REMINDER, 'day');
+        os = new ProbeUpdates(extension, settings, timing);
+        os.enable();
+        await expect('private daemon connected', () => os._client && os._session.startupStatusDone && !os._statusCancel);
         await activate('check');
-        await open(`Update ${short}`, 'Update available', 'Details|Later|Update');
-        check('OS updates: Settings reads the same offer', (await about()).title === `${full} update available`);
-        await activate('details');
-        check('OS updates: Details uses the shared action handler', detailsOpened);
-        await shot('os-updates-available', os._card.actor);
-        const {statusArea, _rightBox} = Main.panel;
-        shareChip = new QuickShareChip(0, '', true);
-        shareChip.add_child(new St.Label({text: 'Swoop Share'}));
-        Main.panel.addToStatusArea('andromeda-probe-swoop-share', shareChip,
-            _rightBox.get_children().indexOf(statusArea.quickSettings.container), 'right');
-        andromedaChip('available');
-        await expect('Andromeda arriving second stays beside Fedora with Swoop Share in the bar', ordered);
-        andromeda._openCard();
-        check('OS updates: opening Andromeda closes Fedora', andromeda._cardOpen && !os._cardOpen && !os._card.actor.visible);
-        os._openCard();
-        check('OS updates: opening Fedora closes Andromeda', os._cardOpen && !andromeda._cardOpen && !andromeda._card.actor.visible);
-        os._activate('later');
-        await expect('Later removes only Fedora', () => !os._chip && andromeda._chip);
-        check('OS updates: Later leaves Settings available', (await about()).title === `${full} update available`);
-        settings.reset(OS_UPDATES_LATER);
-        await expect('Fedora arriving second stays beside Andromeda with Swoop Share in the bar', ordered);
-        shareChip.destroy();
-        shareChip = null;
-
-        config.set_string('bar-size', 'compact');
-        await expect('both compact pills finish their arrival at full opacity', () => still(andromeda._chip) && still(os._chip));
-        await paintFrame();
-        checkPillFillsBar(check, 'OS updates: Fedora fits the compact bar', os._chip, config);
-        checkPillFillsBar(check, 'OS updates: Andromeda fits the compact bar', andromeda._chip, config);
-        for (const feature of [andromeda, os]) {
-            const label = feature._chipLabel;
-            check('OS updates: compact bar label fits', labelFits(label));
-        }
-        await shot('os-updates-both-compact', Main.panel, 12);
-        config.set_string('bar-size', barSize);
-
-        metered = true;
-        os._refresh();
-        await open(`Update ${short}`, 'Update available', 'Details|Later|Update Anyway');
-        check('OS updates: metered card gives the download size',
-            os._card.body.text.endsWith(`This connection is metered, and the download is ${GLib.format_size(1_700_000_000)}.`));
-        await scenario({holdDownload: true});
-        os._activate('start');
-        await open(`${short} 34%`, 'Downloading updates', '');
-        check('OS updates: no action row or spacing while downloading', !os._card.actions.visible &&
-            os._chipWidthLabel.text === `${short} 100%`);
-        await shot('os-updates-downloading', os._card.actor);
-        const session = os._session;
-        const transactionCalls = (await calls()).do_transaction;
-        os.disable();
-        check('OS updates: disable removes the monitor, export, card and chip during a download',
-            !os._monitor && !os._export && !os._card && !os._chip && !session.listeners.size);
-        await control('AdvanceDownload');
-        await expect('the running download tracks progress with the feature disabled', () => session.percent === 56);
-        start();
-        await expect('reenable keeps the download and its timing and exact percent',
-            () => os._session === session && chip(`${short} 56%`));
-        check('OS updates: reenable watches an existing package database', Boolean(os._packagesMonitor));
-        check('OS updates: reenable does not start another download', (await calls()).do_transaction === transactionCalls);
+        await expect('background download with progress', () => os._session.percent === 34);
+        check('OS updates: last successful full update', os._session.lastUpdate === lastUpdate);
+        check('OS updates: About shows progress', (await about()).subtitle === '34%');
         await control('FinishDownload');
-        await open('Restart to update', 'Ready to install', 'Later|Restart');
-        check('OS updates: ready count comes from the transaction file',
-            os._card.body.text === 'Your computer restarts to install 281 updates. Save your work first.');
-        await shot('os-updates-ready', os._card.actor);
-
-        andromedaChip('building');
-        await expect('restart is withheld during Andromeda builds', () => actions() === 'Later' &&
-            os._card.body.text === "Andromeda is updating. You can restart when it's done.");
-        andromeda.disable();
-        try {
-            check('OS updates: removing the updater during lock preserves the busy restart guard',
-                updatePills.andromeda === 'busy' && actions() === 'Later' && !(await about()).sensitive);
-        } finally {
-            andromeda.enable();
-        }
-        await expect('Andromeda reads its state again', () => andromeda._state, 6000);
-        andromeda._session.runningCommit = 'a'.repeat(40);
-        andromedaChip('installed');
-        await expect('combined restart shows both names and replaces the logout pill', () =>
-            os._card.meta.text === `${full} and Andromeda` && !andromeda._chip && actions() === 'Later|Restart');
-        await paintFrame();
-        await shot('os-updates-combined', os._card.actor);
-        os._activate('later');
-        await expect('combined Later restores the Andromeda logout pill', () =>
-            !os._chip && andromeda._chipLabel?.text === 'Log out to finish');
-        settings.reset(OS_UPDATES_LATER);
-        await open('Restart to update', 'Ready to install', 'Later|Restart');
-        os._activate('restart');
-        await expect('reboot cancel refreshes the prepared update', () => !os._session.restarting &&
-            os._session.status.status === 'download-complete');
-        let counts = await calls();
-        check('OS updates: reboot cancel unschedules our update', counts.Reboot === 1 && counts.cancel_with_options === 1);
-
-        await scenario({status: 'download-complete', scheduleError: true, invalidateOnSchedule: true});
-        await activate('restart');
-        await expect('failed scheduling reads the now-available state', () => chip(`Update ${short}`));
-        counts = await calls();
-        check('OS updates: failed scheduling never reboots', counts.schedule_for_next_boot === 2 && counts.Reboot === 1);
-
-        await scenario({status: 'transaction-incomplete'});
-        await open(`${short} update failed`, 'Update failed', 'Details|Try Again');
-        await shot('os-updates-install-failed', os._card.actor);
-        if (textScale === 1.25) {
-            config.set_string('bar-size', 'compact');
+        await expect('ready dot', () => dot.mapped && dot.icon_size === 8 && hasDot(icon, 'power'));
+        check('OS updates: last indicator and tooltip', qs._indicators.get_last_child() === dot &&
+            quickSettingsTooltipText(extension).includes('Update ready to install') &&
+            power.accessible_name === 'Power menu, update ready to install');
+        await checkDot('bar', dot, 'update');
+        await shot('os-updates-bar', Main.panel, 12);
+        for (const [color, dark] of [['#202020', true], ['#eeeeee', false]]) {
+            dot.set_style(`color: ${color};`);
             await paintFrame();
-            await expect('at Large Text both longest pill labels fit after the bar settles', () => {
-                const hidden = overflow?._hidden ?? [];
-                const children = _rightBox.get_children();
-                return andromeda._chipLabel?.text === 'Log out to finish' && os._chipLabel?.text === `${short} update failed` &&
-                    [andromeda, os].every(feature => still(feature._chip) && labelFits(feature._chipLabel)) &&
-                    hidden.every(item => children.indexOf(item) < children.indexOf(andromeda._chip.container));
-            });
-            await shot('os-updates-large-text', Main.panel, 12);
-            config.set_string('bar-size', barSize);
+            await expect(`ring on ${color}`, () => dot.gicon.equal(updateGIcon('update', dark)));
+            await checkDot(`bar on ${color}`, dot, 'update');
+            await shot(`os-updates-ink-${dark}`, Main.panel, 12);
         }
-        os._activate('dismiss');
-        await expect('dismissing an install failure records its file time and snoozes', () =>
-            !os._chip && settings.get_string(OS_UPDATES_DISMISSED).startsWith('install:') && settings.get_int64(OS_UPDATES_LATER) > 0);
-        check('OS updates: dismissed failure remains visible in Settings', (await about()).title === `${full} update failed`);
-        settings.reset(OS_UPDATES_LATER);
-        settings.reset(OS_UPDATES_DISMISSED);
-        await scenario({keepStatus: true, downloadError: 'Download did not finish'});
-        await open(`${short} update failed`, 'Update failed', 'Details|Try Again');
-        const installFailure = os._view.key;
-        os._activate('start');
-        check('OS updates: Try Again alone never dismisses the install failure for good',
-            settings.get_string(OS_UPDATES_DISMISSED) === '');
-        await open(`${short} update failed`, 'Update failed', 'Details|Try Again');
-        await expect('a later download failure replaces the retried install failure', () =>
-            os._card.body.text === "The download didn't finish. You can try again now.");
-        check('OS updates: Settings also shows the later download failure', (await about()).subtitle === os._card.body.text);
-        await shot('os-updates-download-failed', os._card.actor);
-        os._activate('dismiss');
-        await expect('dismissing a download failure snoozes the available offer', () =>
-            !os._chip && settings.get_string(OS_UPDATES_DISMISSED) === installFailure);
-        settings.reset(OS_UPDATES_LATER);
-        await expect('the dismissed install failure stays away', () => chip(`Update ${short}`));
-
-        await scenario({foreignDownload: true});
-        let before = (await calls()).do_transaction;
-        await activate('start');
-        await open('Downloading', 'Downloading updates', '');
-        check('OS updates: waiting has no reserve, percent or progress in either view',
-            !os._chipWidthLabel.visible && os._view.card.progress === null &&
-            os._chip.accessible_name === `Downloading ${short} updates` && (await about()).subtitle === '');
-        // The lock screen disables the feature too, and the wait goes on behind it.
-        os._locked = () => true;
-        os.disable();
-        await control('FinishForeignDownload');
-        await expect('an offline-folder event resolves the foreign download while disabled', () => !session.downloading);
-        start();
-        await expect('a foreign download is ready on reenable', () => chip('Restart to update'));
-        check('OS updates: waiting for another downloader never started a transaction', (await calls()).do_transaction === before);
-
-        await scenario({foreignDownload: true});
-        await expect('another foreign download starts over', () => chip(`Update ${short}`));
-        await control('WriteForeignPackage');
-        await activate('start');
-        await expect('the pill waits again', () => chip('Downloading'));
-        os.disable();
-        await expect('turning Andromeda off ends the wait', () => !session.downloading);
-        await wait(1700);
-        check('OS updates: nothing starts after Andromeda is off', (await calls()).do_transaction === before);
-        start();
-
-        await scenario({foreignDownload: true});
-        await expect('an incomplete offline transaction is available again', () => chip(`Update ${short}`));
-        await control('WriteForeignPackage');
-        await activate('start');
-        await expect('a fresh foreign package puts the pill into waiting', () => chip('Downloading'));
-        await wait(750);
-        await control('WriteForeignPackage');
-        await wait(950);
-        check('OS updates: a package write extends waiting past the original deadline',
-            os._session.percent === null && (await calls()).do_transaction === before);
-        await expect('the idle timer starts our own download', () => os._session.percent > 0);
-        await expect('the fallback download becomes ready', () => chip('Restart to update'));
-        check('OS updates: the idle fallback starts one transaction', (await calls()).do_transaction === before + 1);
-
-        await scenario({downloadError: 'Signature verification failed', downloadFailureStatus: 'download-complete'});
-        await expect('the next update offer is available', () => chip(`Update ${short}`));
-        await activate('start');
-        await expect('a failed download checks for an already-complete update first', () =>
-            chip('Restart to update') && !session.downloadFailure);
-        await scenario({downloadError: 'Signature verification failed', downloadFailureStatus: 'download-incomplete'});
-        await expect('the offer returns after an external clear', () => chip(`Update ${short}`));
-        before = (await calls()).do_transaction;
-        await activate('start');
-        await expect('a failed download waits if another downloader became active', () =>
-            chip('Downloading') && session.status.status === 'download-incomplete');
-        await control('FinishForeignDownload');
-        await expect('the concurrent download completes without a failure pill', () =>
-            chip('Restart to update') && !session.downloadFailure);
-        check('OS updates: recovery did not start a second transaction', (await calls()).do_transaction === before + 1);
-        await scenario({});
-
-        await open(`Update ${short}`, 'Update available', 'Details|Later|Update Anyway');
-        source = new MessageTray.Source({title: 'Software', icon: new Gio.ThemedIcon({name: 'org.gnome.Software'})});
-        source._appId = 'org.gnome.Software';
-        Main.messageTray.add(source);
-        const notify = id => {
-            const notification = new MessageTray.Notification({source, title: id});
-            notification.id = id;
-            source.addNotification(notification);
-            return notification;
+        dot.set_style(null);
+        await openPower();
+        await checkDot('power button', icon, 'power');
+        const inside = () => {
+            const [x] = dot.get_transformed_position();
+            const [left] = qs.get_transformed_position();
+            return {start: x - left, end: left + qs.get_transformed_size()[0] - x - dot.get_transformed_size()[0]};
         };
-        const suppressed = notify('updates-available');
-        const other = notify('an-unrelated-notice');
-        check('OS updates: only the Software update banner is suppressed and its notice stays in the list',
-            suppressed.acknowledged && suppressed._andromedaOsUpdateSilenced && source.notifications.includes(suppressed) &&
-            Main.messageTray._notification !== suppressed && !Main.messageTray._notificationQueue.includes(suppressed) &&
-            (Main.messageTray._notification === other || Main.messageTray._notificationQueue.includes(other) || !other.acknowledged));
-        os._activate('later');
-        await expect('snoozed pill is absent', () => !os._chip);
-        const stock = notify('updates-available');
-        check('OS updates: when the pill is hidden, Software gets its usual banner',
-            Main.messageTray._notification === stock || Main.messageTray._notificationQueue.includes(stock) || !stock.acknowledged);
-        source.destroy();
-        source = null;
-        settings.reset(OS_UPDATES_LATER);
+        const settled = await poll(() => inside().end >= 4 && inside().start >= 4, 3000);
+        check('OS updates: dot inside the status pill', settled, inside());
+        await shot('os-updates-quick-settings', qs.menu.actor, 72, menu.actor);
+        menu.close({animate: false});
+        qs.menu.close({animate: false});
+        await expect('bar restored', () => dot.mapped && dot.has_allocation());
+        battery._readState = () => null;
+        battery._sync();
+        await expect('power icon and dot without battery', () => qs._system._indicator.visible && dot.mapped);
+        battery._readState = saved[5];
+        battery._sync();
+        const bars = features.get('secondary-top-bar')._bars;
+        if (Main.layoutManager.monitors.length > 1)
+            await expect('secondary bar available', () => bars.size > 0);
+        for (const bar of bars.values()) {
+            const mirror = () => walk(bar.statusPill).find(actor => hasDot(actor, 'update') && actor.mapped);
+            await expect('secondary bar dot', mirror);
+            await checkDot('secondary bar', mirror(), 'update');
+        }
 
-        child = Gio.Subprocess.new(['gjs', '-m', `${ext.path}/tools/probe/taskbar-window.js`,
-            'org.gnome.AndromedaOsUpdatesProbe'], Gio.SubprocessFlags.NONE);
-        const pid = Number(child.get_identifier());
-        let window;
-        if (!await poll(() => {
-            window = global.get_window_actors().find(actor => actor.mapped &&
-                actor.meta_window.get_pid() === pid)?.meta_window;
-            return window;
-        }, 5000))
-            throw new Error('OS updates fullscreen fixture window did not map');
-        await open(`Update ${short}`, 'Update available', 'Details|Later|Update Anyway');
-        window.move_to_monitor(Main.layoutManager.primaryIndex);
-        Main.activateWindow(window);
-        window.make_fullscreen();
-        await expect('fullscreen hides the pill and closes the card with unredirect released', () =>
-            Main.layoutManager.primaryMonitor.inFullscreen && !os._chip && !os._card.actor.visible && !os._unredirectHeld);
-        window.unmake_fullscreen();
-        await expect('exit fullscreen restores only the pill', () => chip(`Update ${short}`) && !os._cardOpen);
-
-        await scenario({emptyResolve: true});
-        before = (await calls()).do_transaction;
-        await activate('start');
-        await expect('an empty resolve clears the offer', () => !os._chip && session.count === 0);
-        check('OS updates: an empty resolve starts no download', (await calls()).do_transaction === before);
-        await scenario({});
-        await activate('check');
-        await expect('a new offer appears for the installed-package monitor test', () => chip(`Update ${short}`));
-
-        await scenario({count: 0});
-        const lists = (await calls())['Rpm.list'];
-        await control('RewritePackages');
-        await expect('rewriting packages.toml schedules a check', () => session.packagesDue > 0);
-        const firstDue = session.packagesDue;
-        await wait(100);
-        await control('RewritePackages');
-        await expect('rewriting packages.toml again re-arms the debounce', () => session.packagesDue > firstDue);
-        await wait(timing.packages * 1000 + 75);
-        check('OS updates: the package database check defers on metered networks',
-            (await calls())['Rpm.list'] === lists && chip(`Update ${short}`));
-        metered = false;
-        os._scheduleCheck();
-        await expect('the deferred check clears updates installed outside Andromeda', () => !os._chip && session.count === 0);
-        check('OS updates: repeated database writes coalesce into one check', (await calls())['Rpm.list'] === lists + 1);
-
+        settings.set_string(OS_UPDATES_REMINDER, 'week');
+        await expect('weekly reminder hides both dots', () => !dot.visible && icon.icon_name === 'system-shutdown-symbolic');
+        await openPower();
+        // A headless session can't sleep, which hides that row.
+        check(`OS updates: all rows even when not due: ${rows()}`,
+            rows().endsWith('Sign out|Update and restart|Update and power off|Restart|Power off'));
+        check('OS updates: labels fit', items.filter(item => item.visible).every(item =>
+            item.label.has_allocation() && item.label.allocation.get_width() + 1 >= item.label.get_preferred_width(-1)[1]));
+        await checkDot('update and restart row', items[3]._icon, 'restart');
+        await checkDot('update and power off row', items[4]._icon, 'power');
+        await shot('os-updates-menu', menu.box);
+        updateIndicator.setAndromeda('busy');
+        check('OS updates: open rows hold sensitivity', items[3].sensitive);
+        menu.close({animate: false});
+        check('OS updates: busy blocks update only', !items[3].sensitive && !items[4].sensitive && items[5].sensitive);
+        updateIndicator.setAndromeda('other');
+        await openPower();
         settings.set_boolean(OS_UPDATES_ENABLED, false);
-        await expect('turning off removes the pill, checks, monitor and Settings export', () =>
-            !os._chip && !os._checkSource && !os._monitor && !os._packagesMonitor && !os._export);
+        check('OS updates: open menu retains its rows', rows().includes('Update and restart'));
+        menu.close({animate: false});
+        check('OS updates: switch off clears rows', !rows().includes('Update and restart') && !updateIndicator.ready);
+        settings.set_boolean(OS_UPDATES_ENABLED, true);
+        await expect('ready after re-enabling', () => updateIndicator.ready);
+        metered = true;
+        const checks = os._session.attempted;
+        os._session.lastUpdate = GLib.get_real_time() / GLib.USEC_PER_SEC - 86400 + 2;
+        settings.set_string(OS_UPDATES_REMINDER, 'day');
+        check('OS updates: metered reminder waits for its interval', !dot.visible && !!os._reminderSource);
+        await expect('metered reminder shows the dot without a check', () => dot.mapped && os._session.attempted === checks);
+        metered = false;
+        os._session.lastUpdate = lastUpdate;
+        await inspectChoice('Update and restart', 'reboot', 'reboot,schedule_for_next_boot,Reboot,cancel_with_options,reboot');
+        await inspectChoice('Update and power off', 'poweroff', 'poweroff,schedule_for_next_boot,Reboot,cancel_with_options,reboot');
+        await inspectChoice('Restart', 'skip-reboot', 'cancel_with_options');
+        await inspectChoice('Power off', 'skip-poweroff', 'cancel_with_options');
+        // Change only the link and the daemon's pending bit, leaving the cached status stale.
+        await expect('idle before external scheduling', () => !os._statusCancel && !os._settleSource && !os._session.status.pending);
+        await openPower();
+        await scenario({keepStatus: true, pending: true});
+        check('OS updates: link present before the status refresh', os._scheduled() && !os._session.status.pending);
+        items[5].activate(null);
+        await expect('Restart after external scheduling', () => dialog.visible);
+        check('OS updates: Restart canceled before opening', await trace() === 'cancel_with_options' &&
+            !os._scheduled() && sessionExit.updateChoice === 'skip-reboot');
+        await closeDialog();
+
+        await openPower();
+        await scenario({keepStatus: true, pending: true, cancelDelayMs: 500});
+        items[5].activate(null);
+        await expect('cancel in progress', () => os._session.restarting);
+        locked = true;
+        os._sessionChanged();
+        await expect('cancel finished while locked', () => !os._session.restarting);
+        check('OS updates: lock during cancel opens no dialog', await trace() === 'cancel_with_options' &&
+            !dialog.visible && !sessionExit.updateChoice);
+        locked = false;
+        os._sessionChanged();
+
+        await scenario({keepStatus: true, rebootError: true});
+        failReboot = true;
+        await openPower();
+        items[4].activate(null);
+        await expect('failed Reboot rolled back', () => !os._session.restarting);
+        check('OS updates: failed Reboot clears its choice', !sessionExit.updateChoice &&
+            await trace() === 'poweroff,schedule_for_next_boot,Reboot,cancel_with_options,reboot');
+        failReboot = false;
+        dialog._getUpdateState = async () => 'prepared';
+        await openDialog(1);
+        check('OS updates: Power off after failed Reboot keeps its checkbox', dialog._checkBox.visible);
+        await closeDialog();
+        await openDialog(2);
+        check('OS updates: stock dialog keeps checkbox', dialog._checkBox.visible);
+        await closeDialog();
+        locked = true;
+        os._sessionChanged();
+        check('OS updates: lock hides dot and rows', !dot.visible && !updateIndicator.ready && !rows().includes('Update and restart'));
+        locked = false;
+        os._sessionChanged();
+        await expect('unlocked dot', () => dot.mapped);
+        settings.set_boolean(OS_UPDATES_ENABLED, false);
+        check('OS updates: switch off clears everything', !dot.visible && !os._client && !os._export && !updateIndicator.install);
+        settings.set_boolean(OS_UPDATES_ENABLED, true);
+        await expect('enabled again', () => dot.mapped);
+        os.disable();
+        os = null;
+        check('OS updates: disable clears everything', !dot.visible && !updateIndicator.skip && !rows().includes('Update and restart'));
     } finally {
+        menu.close({animate: false});
+        qs.menu.close({animate: false});
+        if (dialog.visible)
+            dialog.cancel();
+        sessionExit.disarmChoice();
         os?.disable();
-        shareChip?.destroy();
-        source?.destroy();
-        child?.force_exit();
-        config.set_string('bar-size', barSize);
-        config.set_string('update-later', savedLater);
-        config.set_string('update-channel', savedChannel);
-        if (savedRunningCommit !== undefined)
-            andromeda._session.runningCommit = savedRunningCommit;
-        if (savedState !== null)
-            GLib.file_set_contents(file.get_path(), savedState);
-        else if (file.query_exists(null))
-            file.delete(null);
+        updateIndicator.setAndromeda(phase);
+        [actions.activateRestart, actions.activatePowerOff, dialog._getUpdateState,
+            dialog._softwareOfflineUpdatesProxy, dialog._dbusImpl.emit_signal, battery._readState] = saved;
+        for (const [key, value] of savedPower)
+            actions[key] = value;
+        actions._updatePowerOff();
+        actions._updateReboot();
+        if (savedForceUpdate)
+            Object.defineProperty(actions, 'forceUpdate', savedForceUpdate);
+        else
+            delete actions.forceUpdate;
+        delete dialog._setPostUpdateAction;
+        delete dialog._triggerOfflineUpdateCancel;
+        battery._sync();
+        dot.set_style(null);
         await restoreScale?.();
         bus.close_sync(null);
     }

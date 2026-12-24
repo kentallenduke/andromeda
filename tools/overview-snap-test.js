@@ -118,12 +118,12 @@ assert(!halfSessionRegion('left', [{target: 'right', rect: {...right, x: right.x
     geometry, 10), 'coverage allows the divider gap');
 
 const anchor = {}, minimized = {minimized: true}, oversized = {snappable: false};
-const otherMonitor = {elsewhere: true}, hidden = {hidden: true};
-const candidates = snapAssistCandidates([anchor, minimized, otherMonitor, oversized, hidden], anchor, [],
-    window => !window.elsewhere, window => window.hidden);
+const otherMonitor = {elsewhere: true}, pip = {pip: true};
+const candidates = snapAssistCandidates([anchor, minimized, otherMonitor, oversized, pip], anchor, [],
+    window => !window.elsewhere, window => window.pip);
 assert(candidates.length === 2 && candidates[0] === minimized && candidates[1] === oversized,
     'candidate order is stable, minimized and unsnappable windows qualify');
-assert(!snapAssistCandidates([anchor, hidden], anchor, [], () => true, window => window.hidden).length, 'a lone anchor has no suggestions');
+assert(!snapAssistCandidates([anchor, pip], anchor, [], () => true, window => window.pip).length, 'a lone anchor has no suggestions');
 
 // Load the same feature and geometry methods used by the Shell with display-free
 // doubles for the frame conversion and work area.

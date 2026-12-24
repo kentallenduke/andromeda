@@ -6,7 +6,7 @@ import {removeTree} from '../lib/ownedFiles.js';
 
 const ENABLED = 'screen-saver-enabled';
 const DOWNLOAD = 'screen-saver-download';
-const BASE = 'https://github.com/kentallenduke/andromeda/releases/download/screen-saver-scenes-2/';
+const BASE = 'https://github.com/kentallenduke/andromeda/releases/download/screen-saver-scenes-3/';
 const encoder = new TextEncoder();
 const bytes = text => encoder.encode(text);
 const checksum = data => GLib.compute_checksum_for_data(GLib.ChecksumType.SHA256, data);
@@ -61,7 +61,7 @@ function entry(name, data = body) {
 }
 
 function manifest(files, base = BASE) {
-    put(manifestFile, bytes(JSON.stringify({version: 2, base, files})));
+    put(manifestFile, bytes(JSON.stringify({version: 3, base, files})));
 }
 
 function response(data = body, status = 200, fields = {}) {
@@ -218,9 +218,9 @@ try {
     equal(insecure.calls, [], 'HTTP manifest address is refused');
     manifest([moon]);
 
-    equal(set.get_basename(), '2', 'set 2 cache');
+    equal(set.get_basename(), '3', 'set 3 cache');
     const old = pictures.resolve_relative_path('0/old.jpg');
-    const future = pictures.resolve_relative_path('3/future.jpg');
+    const future = pictures.resolve_relative_path('4/future.jpg');
     const other = pictures.resolve_relative_path('0.bak/keep.jpg');
     const outside = root.get_child('outside.jpg');
     for (const file of [old, future, other, outside])
@@ -448,7 +448,7 @@ try {
 
     const filesByScene = {
         dunes: ['dunes.jpg', 'dunes-map.png', 'moon.jpg', 'dunes-shape.jpg'],
-        hills: ['hills.jpg', 'hills-map.png', 'moon.jpg', 'hills-shape.jpg'],
+        tea: ['tea.jpg', 'tea-map.jpg'],
         mountains: ['mountains.jpg', 'mountains-map.png', 'moon.jpg', 'mountains-shape.jpg'],
         seashore: ['seashore.jpg', 'seashore.webm', 'moon.jpg'],
         sky: ['moon.jpg'],

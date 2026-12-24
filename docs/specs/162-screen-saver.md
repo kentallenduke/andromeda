@@ -14,7 +14,7 @@ for every look, motion and text below; when this file and they disagree on looks
 | Key value | Name | Drawn by | Pictures | Outside data |
 |---|---|---|---|---|
 | `dunes` | Dunes | shader | 4 | wind |
-| `hills` | Hills | shader | 4 | wind |
+| `tea` | Tea Hills | shader | 2 | |
 | `mountains` | Mountains | shader | 4 | |
 | `seashore` | Seashore | shader over film | film + moon | |
 | `sky` | Sky | shader | moon | weather |
@@ -28,6 +28,11 @@ for every look, motion and text below; when this file and they disagree on looks
 | `clothesline` | Clothesline | shader wall + actors | user's folder | wind |
 
 Forest was removed on 2026-12-24 (user). Its files stay in the published set 1, which older versions still download. Set 2 has no Forest files.
+
+Tea Hills replaced Hills on 2026-12-24 (user). The user saw a moss waterfall and a wheat field (films), a crater lake and tea hills (photos) running and kept only the tea hills:
+"don't move the grass at all, just the fog, and slowly. Follow the source image as much as you can. The day/night cycle is good". So midday is the photo itself, nothing but fog moves,
+and the wind has no effect. "The fog should be rolling": two banks lie in the valleys, each behind the next ridge with a thin part spilling over it, billows turn over in slow whirls,
+and the photo's own cloud churns above. A bank crosses the screen in about four minutes. Set 2 keeps the Hills files for older versions. Don't rebuild the other three.
 
 - Every scene follows the clock (`uH`, 0 to 24). Shadows and light move smoothly with it; Earth uses the real sun position for its place and date.
 - Wind (mph, from the weather Andromeda already has): below 6 Calm, below 18 Breezy, else Windy, with the mockup's `WIND` values and `blow()`.
@@ -147,7 +152,7 @@ A scene is a class with `static fps`, `async load(cancellable)`, `actor`, `tick(
   `lib/screenSaver/shaders.js`, drawn into one `Cogl.Offscreen` and shown with `Clutter.TextureContent` on a plain actor. Own `uniform sampler2D` names are set with
   `set_uniform_1i(loc, layer)`. JPEG and PNG files decode with `GdkPixbuf.Pixbuf.new_from_stream_async`.
 - **Pacing**: one `GLib.timeout_add` at the scene's fps. It skips a tick while the last frame hasn't been painted. No timelines or eases while a scene runs.
-  Frame rates: 30 for Hills, Dunes, Clothesline, Drift, Prism & Ember, Jupiter and Overlap; 25 Seashore; 20 Mountains, Sky, Earth and Galaxy; Photos 30 while zooming.
+  Frame rates: 30 for Dunes, Clothesline, Drift, Prism & Ember, Jupiter and Overlap; 25 Seashore; 20 Tea Hills, Mountains, Sky, Earth and Galaxy; Photos 30 while zooming.
   On battery at most 15 (Seashore 25).
 - **Size**: the monitor's physical pixels, at most 2.3 megapixels. If over 20% of ticks are skipped in 3 s, the size goes to 0.75, then 0.5, then the rate halves. Never back up in a run.
 - **Garbage**: `tick()` creates no GObject or boxed wrapper. Reuse arrays for uniforms.
@@ -176,17 +181,17 @@ Drift decodes one spare ahead, not one that another card shows, and replaces a c
 
 ## Files
 
-The scene pictures don't ship in the extension (wallpaper rule: keep the download small). They are one set, version 2:
+The scene pictures don't ship in the extension (wallpaper rule: keep the download small). They are one set, version 3:
 
-- Address: `https://github.com/kentallenduke/andromeda/releases/download/screen-saver-scenes-2/<file>`. A published set never changes. A new set gets a new number.
-- On disk: `$XDG_DATA_HOME/andromeda/screen-saver/2/<file>`. Manifest in the extension: `data/screen-saver/scenes.json` (`{version, base, files: [{name, size, sha256}]}`).
+- Address: `https://github.com/kentallenduke/andromeda/releases/download/screen-saver-scenes-3/<file>`. A published set never changes. A new set gets a new number.
+- On disk: `$XDG_DATA_HOME/andromeda/screen-saver/3/<file>`. Manifest in the extension: `data/screen-saver/scenes.json` (`{version, base, files: [{name, size, sha256}]}`).
 - **When**: only while enabled and the chosen scene needs pictures from the set. Choosing such a tile, turning the switch on with that scene,
   or pressing Try again requests a check even if an older set said ready. These requests can use a metered connection.
   Choosing a scene that needs none stops a running download.
   At sign-in the saver checks automatically and downloads missing files at most once a day on an unmetered connection.
 - Before checking the network, copy missing files from older numbered folders, newest first. Use only regular files of the manifest size
   and skip symlinks. The usual size and SHA-256 checks decide which files to keep. Failed copies and mismatches need a download.
-  Unchanged scenes from set 1 work offline.
+  Unchanged scenes from older sets work offline.
 - One file at a time into `<name>.part`, resumed with a Range request, size and sha256 checked, then renamed. Only `github.com` and its `*.githubusercontent.com` redirect, HTTPS only. A stalled transfer gives up after 30 s and retries when the network changes.
 - A scene is usable once all its files are verified. Until then, or offline, the chosen scene falls back to Prism & Ember; the page keeps the choice and says "Downloading pictures… 45%" or "Couldn’t download the pictures. Try again".
 - Turning the feature off keeps the files. Uninstall removes `$XDG_DATA_HOME/andromeda/screen-saver/`, older set numbers go after a newer set is complete.
@@ -210,7 +215,7 @@ The preferences page is another process: the Shell mirrors the state in the stri
 | Scene | uD | uN | uC | uS |
 |---|---|---|---|---|
 | Dunes | dunes.jpg | dunes-map.png | moon.jpg | dunes-shape.jpg |
-| Hills | hills.jpg | hills-map.png | moon.jpg | hills-shape.jpg |
+| Tea Hills | tea.jpg | tea-map.jpg (tea hill and beyond, the photo's cloud, beyond the forest hills) | | |
 | Mountains | mountains.jpg | mountains-map.png | moon.jpg | mountains-shape.jpg |
 | Seashore | film Y (still: seashore.jpg) | film U | moon.jpg | film V |
 | Sky | | | moon.jpg | |
@@ -236,3 +241,12 @@ no desktop pixel in any frame around `lock()`; a throwing scene still locks and 
 - A Preview click in the moment after switching the saver on, before the Shell has loaded the feature, does nothing. The next click works.
 - Volume and brightness pop-ups stay hidden during the short gap of an extension rebase. The keys still work.
 - Turning the saver on from outside Settings while its page is open on a metered network downloads the pictures as if the switch had been pressed.
+
+## Possible later: your own video
+
+Not planned. The user asked for it on 2026-12-24 and canceled it the same day, but wanted the idea kept.
+
+- A **Video** choice next to Photo Folder, with a file row. Any length: the film helper reads from disk one frame at a time, so a long video costs no more memory than a short one.
+- The helper would need `uridecodebin` in place of its fixed VP9 chain, scaling to 1920x1200 with the edges cropped, no sound, and a loop with a short cross-fade.
+- The scene is the film as it is, with no day and night grading. A file that is missing or can't be played falls back like any other scene.
+- To settle first: codecs Fedora doesn't ship, HDR video, and battery use (a hardware decoder where there is one).

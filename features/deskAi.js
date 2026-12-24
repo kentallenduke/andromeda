@@ -14,7 +14,6 @@ import * as ModalDialog from 'resource:///org/gnome/shell/ui/modalDialog.js';
 
 import {deskModelMessages, parseDeskNames, parseTidyGroups} from '../lib/deskModel.js';
 import {isDefaultDeskName} from '../lib/desksSettings.js';
-import {isHiddenPlayerWindow} from '../lib/hiddenWindows.js';
 import {ask, findServer, listModels, pickModel} from '../lib/localModel.js';
 import {isUserSession} from '../lib/sessionMode.js';
 import {addDialogShadow} from '../lib/softShadow.js';
@@ -63,13 +62,13 @@ function titleInfo(window) {
 
 function deskWindows(workspace) {
     return workspace.list_windows().filter(window => !window.is_on_all_workspaces() &&
-        !window.skip_taskbar && !isHiddenPlayerWindow(window) &&
+        !window.skip_taskbar &&
         [Meta.WindowType.NORMAL, Meta.WindowType.DIALOG, Meta.WindowType.MODAL_DIALOG].includes(window.get_window_type()));
 }
 
 function isNormalDeskWindow(window) {
     return window.get_window_type() === Meta.WindowType.NORMAL &&
-        !window.skip_taskbar && !window.is_on_all_workspaces() && !isHiddenPlayerWindow(window);
+        !window.skip_taskbar && !window.is_on_all_workspaces();
 }
 
 async function request(settings, windows, tidy, cancellable) {

@@ -31,9 +31,8 @@ Precedent (public sources):
 - A window **needs attention** from the moment `global.display` emits `window-demands-attention` or
   `window-marked-urgent` for it until any of: it becomes the focus window (`global.display.focus_window`,
   or its root ancestor is), both `demands_attention` and `urgent` are false, or it is unmanaged.
-- Ignore windows that are `skip_taskbar`, not `NORMAL`/`DIALOG`/`MODAL_DIALOG`, hidden players
-  (`isHiddenPlayerWindow`), or the focus window at the time of the request. A transient dialog counts for its
-  root ancestor's app (`find_root_ancestor()`); clear it when that ancestor or the dialog is focused.
+- Ignore windows that are `skip_taskbar`, not `NORMAL`/`DIALOG`/`MODAL_DIALOG`, or the focus window at the time of
+  the request. A transient dialog counts for its root ancestor's app (`find_root_ancestor()`); clear it when that ancestor or the dialog is focused.
 - Windows that already need attention when the feature starts get the held state with no hops at once; on a
   shown bar their repeat (Hops) starts 4 s later.
 - An app button needs attention while any of its app's windows does (`appWindows(app)`, all desks); a window

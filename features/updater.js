@@ -10,7 +10,8 @@ import {readBuildCommit, runUpdateWorker, selectedUpdateSource, UpdateState, upd
     updateReleasesFile, updateWorkerAvailable} from '../lib/updateState.js';
 import {andromedaUpdatePhase, updateChipView} from '../lib/updateView.js';
 import {RUNNING_BUILD_PATH, RUNNING_BUILD_XML} from '../lib/updateSession.js';
-import {UPDATE_ROLE, UpdatePill, updatePills} from './updatePill.js';
+import {UpdatePill} from './updatePill.js';
+import {updateIndicator} from '../lib/updateIndicator.js';
 
 const CHECK_INTERVAL = 60 * 60;
 const unixTime = () => Math.floor(GLib.get_real_time() / 1e6);
@@ -20,7 +21,7 @@ const sessions = new Map();
 
 export class UpdaterFeature extends UpdatePill {
     constructor(extension, settings) {
-        super(UPDATE_ROLE);
+        super();
         this._extension = extension;
         this._settings = settings;
         this._whatsNew = launchTips.whatsNew(extension, settings, {GLib, io, logError});
@@ -75,10 +76,6 @@ export class UpdaterFeature extends UpdatePill {
             'changed::update-auto-check', () => this._scheduleCheck(),
             'changed::update-last-check', () => this._scheduleCheck(), this);
         this._enablePill();
-        updatePills.subscribe(this, key => {
-            if (key === 'fedoraReady')
-                this._refresh();
-        });
         this._refresh();
         await this._session.checking;
         if (!cancellable.is_cancelled())
@@ -131,8 +128,8 @@ export class UpdaterFeature extends UpdatePill {
         const buildCommit = readBuildCommit(this._extension.path);
         const options = {...selectedUpdateSource(this._settings),
             laterTarget: this._settings.get_string('update-later'), dismissedFailure};
-        updatePills.publish('andromeda', andromedaUpdatePhase(snapshot, runningCommit, buildCommit, options));
-        this._view = updateChipView(snapshot, runningCommit, buildCommit, {...options, fedoraReady: updatePills.fedoraReady});
+        updateIndicator.setAndromeda(andromedaUpdatePhase(snapshot, runningCommit, buildCommit, options));
+        this._view = updateChipView(snapshot, runningCommit, buildCommit, options);
         this._syncPill();
     }
 
@@ -201,7 +198,7 @@ export class UpdaterFeature extends UpdatePill {
         this._state?.destroy();
         this._state = null;
         this._snapshot = null;
-        updatePills.unsubscribe(this);
+        updateIndicator.setAndromeda('other');
         this._disablePill();
         // The user's systemd unit keeps running across extension teardown and screen lock.
     }

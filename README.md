@@ -23,6 +23,8 @@ your wallpaper. Almost everything can be turned off in its settings.
 - **App drawer search:** more than apps. Get the weather, the time in any city, math, definitions, translations
   and short answers from Wikipedia, or find open windows and run commands
 - **Look:** wallpaper colors, frosted glass, and a redesigned Quick Settings, calendar, notifications and lock screen
+- **Screen saver:** [13 moving pictures](docs/screen-saver.md) for when you step away, from sand dunes to the
+  Andromeda galaxy, or your own photos
 - **Glint:** point at anything on screen and ask Gemini, ChatGPT or Claude about it
 - **Clipboard history, Stash and Drop-in:** recent copies, recent files, and quick emoji and symbols
 - **Phone Link:** your Android phone's battery, notifications and files, through KDE Connect

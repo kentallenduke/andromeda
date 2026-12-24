@@ -46,8 +46,12 @@ async function deskSwipeFollow(ext, check) {
     // duration 0 is what stock's adjustAnimationTime gives with animations off: the ease completes synchronously.
     const swipe = async (update, duration = 250) => {
         try {
-            tracker.emit('begin', Main.layoutManager.primaryIndex);
+            const {primaryIndex} = Main.layoutManager;
+            tracker.emit('begin', primaryIndex);
             await update();
+            // The wall is off here, and stock's instant ease destroys every group when the primary isn't last.
+            animation._switchData.monitors.sort((a, b) =>
+                Number(a.index === primaryIndex) - Number(b.index === primaryIndex));
             tracker.emit('end', duration, 1);
         } finally {
             tracker._reset();

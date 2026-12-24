@@ -252,6 +252,14 @@ export class PreferencesPages {
             this._switch(settings, 'system-tray-enabled', 'System tray',
                 'Show icons from apps that use the legacy tray'),
         ]));
+        page.add(this._group('Weather warnings', [
+            this._switch(settings, 'glance-weather-alerts', 'Weather warnings', 'From the US National Weather Service'),
+        ], [
+            'Shows warnings for the place you chose in GNOME Weather.',
+            'That place, rounded to about 1 km, is sent to weather.gov every few minutes, and the service sees your IP address.',
+            'Nothing is sent while this is off, while the screen is locked, or for places outside the United States.',
+            "Don't rely on it in an emergency: keep phone alerts on.",
+        ].join(' ')));
         page.add(this._createTravelGroup(settings));
         page.add(this._createMenuGroup(settings));
         page.add(this._createDictationGroup(settings));

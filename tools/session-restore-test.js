@@ -1,7 +1,6 @@
 // No display, session bus, settings backend or app launches: gjs -m tools/session-restore-test.js
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
-import {hasOnlyHiddenPlayerWindows, isHiddenPlayerWindow} from '../lib/hiddenWindows.js';
 import {isUserSession} from '../lib/sessionMode.js';
 
 let checks = 0;
@@ -93,8 +92,7 @@ const manager = Object.assign(new Signals(['workspaces-reordered', 'notify::n-wo
         }
         return workspaces.get(index);
     }});
-const shell = {window_manager: new Signals(['map']),
-    display: new Signals(['window-created', 'grab-op-begin', 'window-entered-monitor']), workspace_manager: manager,
+const shell = {display: new Signals(['window-created', 'grab-op-begin', 'window-entered-monitor']), workspace_manager: manager,
     compositor: {get_laters: () => ({add(_type, callback) { laters.set(++nextId, callback); return nextId; },
         remove(id) { assert(laters.delete(id), 'remove a live later'); }})}, get_current_time: () => 123};
 let windows = [];
@@ -106,8 +104,8 @@ const Shell = {AppState: {STOPPED: 0, STARTING: 1, RUNNING: 2}, AppLaunchGpu: {A
     AppSystem: {get_default: () => appSystem},
     WindowTracker: {get_default: () => ({get_window_app: window => window.app})}};
 const exitSource = plain(read('lib/sessionExit.js')).split('function logoutSoundWait')[0];
-const {isBrowser, sessionExitWindowAllowed} = new Function('Gio', 'Main', 'Shell', 'isHiddenPlayerWindow', exitSource +
-    '\nreturn {isBrowser, sessionExitWindowAllowed};')(Gio, main, Shell, isHiddenPlayerWindow);
+const {isBrowser, sessionExitWindowAllowed} = new Function('Gio', 'Main', 'Shell', exitSource +
+    '\nreturn {isBrowser, sessionExitWindowAllowed};')(Gio, main, Shell);
 const calls = [], raises = [];
 class App {
     constructor(id, running = false, multiple = true) {
@@ -132,7 +130,7 @@ class Window extends Signals {
             fullscreen: false, minimized: false, mapped: false, moves: [], activations: 0, pendingConfigure: null,
             minimumWidth: 0, maximumWidth: Infinity, minimumHeight: 0, maximumHeight: Infinity});
         this.maximizeRestore = {...this.frame, x: 0, y: 0};
-        this.actor = Object.assign(new Signals(['first-frame', 'parent-set', 'notify::visible', 'notify::opacity', 'destroy']),
+        this.actor = Object.assign(new Signals(['first-frame']),
             {mapped: false, get_texture: () => ({get_texture: () => this.actor.mapped ? {} : null})});
         windows.push(this);
         this.get_workspace().mru.unshift(this);
@@ -247,11 +245,11 @@ const errors = [], launchWarnings = [];
 const Mtk = {Rectangle: class { constructor(rect) { Object.assign(this, rect); } }};
 const minFrameSize = new Function('Mtk', plain(read('lib/windowResize.js')) + '\nreturn minFrameSize;')(Mtk);
 const engine = new Function('isUserSession', 'GLib', 'Meta', 'Shell', 'Extension', 'Main', 'isBrowser', 'sessionExitWindowAllowed',
-    'global', 'logError', 'isHiddenPlayerWindow', 'hasOnlyHiddenPlayerWindows', 'minFrameSize', 'console',
+    'global', 'logError', 'minFrameSize', 'console',
     plain(read('lib/deskLauncher.js')) +
     '\nreturn {recordWindowAllowed, windowState, captureRecords, validRecord, matchRecord, placement, mapDesks, launchRecords};')(
     isUserSession, glib, Meta, Shell, {lookupByUUID: () => extension}, main, isBrowser, sessionExitWindowAllowed,
-    shell, error => errors.push(error), isHiddenPlayerWindow, hasOnlyHiddenPlayerWindows, minFrameSize,
+    shell, error => errors.push(error), minFrameSize,
     {warn: message => launchWarnings.push(message)});
 const {recordWindowAllowed, windowState, captureRecords, validRecord, matchRecord, placement, mapDesks, launchRecords} = engine;
 function record(changes = {}) {
@@ -878,7 +876,7 @@ const store = new Map([['session-restore-mode', 'ask'], ['session-restore-handle
 const settings = Object.assign(new Signals(['changed::session-restore-mode']), {
     get_string: key => store.get(key), set_string: (key, value) => store.set(key, value),
     get_int64: key => store.get(key), set_int64: (key, value) => store.set(key, value)});
-const featureSource = plain(read('lib/hiddenWindows.js')) + plain(read('features/sessionRestore.js'));
+const featureSource = plain(read('features/sessionRestore.js'));
 const loadFeature = () => new Function('isUserSession', 'Gio', 'GLib', 'Shell', 'wrapNotificationAddAction', 'Main',
     'MessageTray', 'io', 'captureRecords', 'launchRecords', 'validRecord', 'sessionExit', 'global', 'logError',
     featureSource + '\nreturn {SessionRestoreFeature, pendingSnapshot};')(
@@ -1036,7 +1034,7 @@ for (const cancelBeforeRead of [false, true]) {
     const method = read('extension.js').match(/^    _disableRuntime\([\s\S]*?^    }/m)[0];
     const {_disableRuntime: disableRuntime} = new Function('St', 'runtime', 'soundThemeWrapper', 'logError',
         `return {${method}};`)({TextureCache: {get_default: () => ({disconnectObject() {}})}},
-        {untrackHiddenPlayerWindows() {}}, {disable() {}}, error => { throw error; });
+        {}, {disable() {}}, error => { throw error; });
     window.frame.x += 40;
     window.emit('position-changed');
     assert(feature._debounce, 'a tiled window change is waiting to be recorded');

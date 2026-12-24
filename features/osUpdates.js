@@ -9,10 +9,11 @@ import {identitySync, io} from '../lib/appColors.js';
 import {appLaunchPlatformData} from '../lib/desktopActions.js';
 import {Dnf5, NO_TIMEOUT, dnf5Activatable, dnf5IsAtomic, dnf5NotAuthorized, dnf5SystemBus,
     waitForOfflineDownload} from '../lib/dnf5.js';
-import {CHECK_TIMING, OS_UPDATES_DISMISSED, OS_UPDATES_ENABLED, OS_UPDATES_LATER, OS_UPDATES_PATH, OS_UPDATES_XML,
-    offlineUpdateKind, osNames, osUpdateAboutView, osUpdateCanCheck, osUpdateDue, osUpdatePillView, osUpdateSnooze,
-    osUpdateSnoozed, osUpdateState, transactionUpdateCount} from '../lib/osUpdates.js';
-import {OS_UPDATE_ROLE, UpdatePill, updatePills} from './updatePill.js';
+import {CHECK_TIMING, OS_UPDATES_ENABLED, OS_UPDATES_REMINDER, OS_UPDATES_PATH, OS_UPDATES_XML,
+    applyOfflineStatus, authorizationRefused, backgroundDownload, offlineUpdateKind, osNames, osUpdateAboutView, osUpdateCanCheck, osUpdateDue,
+    osUpdateState, reminderDelay, skipUpdate} from '../lib/osUpdates.js';
+import {updateIndicator} from '../lib/updateIndicator.js';
+import {sessionExit} from '../lib/sessionExit.js';
 
 const SOFTWARE = 'org.gnome.Software';
 const STATE_FILE = 'offline-transaction-state.toml';
@@ -23,25 +24,20 @@ const unixTime = () => Math.floor(wallTime());
 // The daemons can keep working while Shell switches session modes.
 const sessions = new Map();
 
-async function updateStatus(session, directory, status, cancellable = null) {
-    const kind = offlineUpdateKind(status);
-    let mtime = '';
-    let readyCount = 0;
-    try {
-        if (kind === 'ready') {
-            const [, bytes] = await io(directory.get_child('transaction.json'),
-                'load_contents_async', 'load_contents_finish', cancellable);
-            readyCount = transactionUpdateCount(JSON.parse(new TextDecoder().decode(bytes)));
-        } else if (kind === 'failed') {
+async function updateStatus(session, client, directory, status, cancellable = null) {
+    let mtime = 0;
+    if (offlineUpdateKind(status) === 'failed') {
+        try {
             const info = await io(directory.get_child(STATE_FILE), 'query_info_async', 'query_info_finish',
                 MODIFIED, Gio.FileQueryInfoFlags.NONE, GLib.PRIORITY_DEFAULT, cancellable);
-            mtime = `${info.get_attribute_uint64('time::modified')}.${info.get_attribute_uint32('time::modified-usec')}`;
+            mtime = info.get_attribute_uint64('time::modified') +
+                info.get_attribute_uint32('time::modified-usec') / GLib.USEC_PER_SEC;
+        } catch {
+            // A missing timestamp can't establish the age of a failed install.
+            mtime = wallTime();
         }
-    } catch {
-        // Counts and failure timestamps are supplemental to the daemon's status.
     }
-    cancellable?.set_error_if_cancelled();
-    Object.assign(session, {status, mtime, readyCount});
+    await applyOfflineStatus(session, status, mtime, client, cancellable);
 }
 
 const changed = session => {
@@ -59,7 +55,7 @@ function after(seconds, callback) {
 async function readPrepareStatus(session, client, directory, cancellable) {
     try {
         const status = await client.status(cancellable);
-        await updateStatus(session, directory, status, cancellable);
+        await updateStatus(session, client, directory, status, cancellable);
         return status;
     } catch {
         // Keep the last known status if the daemon can't confirm it.
@@ -67,7 +63,7 @@ async function readPrepareStatus(session, client, directory, cancellable) {
     }
 }
 
-async function prepare(session, client, directory, packages, timing, cancellable) {
+async function prepare(session, client, directory, packages, timing, cancellable, interactive) {
     const read = () => readPrepareStatus(session, client, directory, cancellable);
     const prepared = status => ['ready', 'other'].includes(offlineUpdateKind(status));
     const wait = (status, grace = 0) => status.status === 'download-incomplete'
@@ -88,7 +84,7 @@ async function prepare(session, client, directory, packages, timing, cancellable
         const downloaded = await client.prepare(percent => {
             session.percent = percent;
             changed(session);
-        });
+        }, {interactive});
         if (downloaded)
             await read();
         else
@@ -96,11 +92,15 @@ async function prepare(session, client, directory, packages, timing, cancellable
             session.count = 0;
     } catch (error) {
         const status = await read();
-        if (cancellable.is_cancelled() || dnf5NotAuthorized(error) || offlineUpdateKind(status) === 'ready')
+        if (dnf5NotAuthorized(error)) {
+            authorizationRefused(session, interactive);
+            return;
+        }
+        if (cancellable.is_cancelled() || offlineUpdateKind(status) === 'ready')
             return;
         // Our own files are recent too: only new writes mean that someone else is still downloading.
         if (await wait(status, timing.foreignGrace) !== 'finished' && !cancellable.is_cancelled())
-            session.downloadFailure = `download:${GLib.get_real_time()}`;
+            session.downloadFailure = true;
     } finally {
         session.downloadCancel = null;
         session.downloading = false;
@@ -108,25 +108,8 @@ async function prepare(session, client, directory, packages, timing, cancellable
     }
 }
 
-async function restart(session, client, directory, reboot) {
-    try {
-        const status = await client.restart(reboot, () => updatePills.andromeda !== 'busy');
-        await updateStatus(session, directory, status);
-    } catch {
-        try {
-            await updateStatus(session, directory, await client.status(null));
-        } catch {
-            // Keep the last status until a later refresh can reach the daemon.
-        }
-    } finally {
-        session.restarting = false;
-        changed(session);
-    }
-}
-
-export class OsUpdatesFeature extends UpdatePill {
+export class OsUpdatesFeature {
     constructor(extension, settings, timing = CHECK_TIMING) {
-        super(OS_UPDATE_ROLE);
         this._extension = extension;
         this._settings = settings;
         this._timing = timing;
@@ -169,6 +152,15 @@ export class OsUpdatesFeature extends UpdatePill {
         return '/usr/lib/sysimage/libdnf5/offline';
     }
 
+    _updateLink() {
+        return '/system-update';
+    }
+
+    _scheduled() {
+        return Gio.File.new_for_path(this._updateLink()).query_file_type(
+            Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, null) !== Gio.FileType.UNKNOWN;
+    }
+
     _packagesDirectory() {
         return '/var/lib/dnf/offline/packages';
     }
@@ -194,23 +186,14 @@ export class OsUpdatesFeature extends UpdatePill {
         cancellable.set_error_if_cancelled();
         const session = this._session;
         const resumed = session.startupStatusDone;
-        if (!session.clearedLater) {
-            this._settings.reset(OS_UPDATES_LATER);
-            session.clearedLater = true;
-        }
         this._client = new Dnf5(bus);
         this._names = osNames(GLib.get_os_info('NAME'));
         this._network = Gio.NetworkMonitor.get_default();
         this._power = this._extension.powerSaver;
         this._sources = new Set();
-        this._enablePill();
-        this._settings.connectObject(`changed::${OS_UPDATES_LATER}`, () => this._refresh(),
-            `changed::${OS_UPDATES_DISMISSED}`, () => this._refresh(), this);
+        this._settings.connectObject(`changed::${OS_UPDATES_REMINDER}`, () => this._refresh(), this);
         this._network.connectObject('notify::network-available', () => this._scheduleCheck(),
-            'notify::network-metered', () => {
-                this._refresh();
-                this._scheduleCheck();
-            }, this);
+            'notify::network-metered', () => this._scheduleCheck(), this);
         const updateSoftware = () => this._software = GioUnix.DesktopAppInfo.new(`${SOFTWARE}.desktop`);
         updateSoftware();
         Shell.AppSystem.get_default().connectObject('installed-changed', () => {
@@ -241,8 +224,8 @@ export class OsUpdatesFeature extends UpdatePill {
                     this._listen();
                 }
             });
-        updatePills.subscribe(this, key => {
-            if (key === 'andromeda')
+        updateIndicator.subscribe(this, andromeda => {
+            if (andromeda)
                 this._refresh();
         });
         const exported = this._export = Gio.DBusExportedObject.wrapJSObject(OS_UPDATES_XML, {
@@ -262,7 +245,7 @@ export class OsUpdatesFeature extends UpdatePill {
     }
 
     _locked() {
-        return Main.sessionMode.isLocked || Main.screenShield?.locked;
+        return Main.sessionMode.isLocked || Main.sessionMode.isGreeter || Main.screenShield?.locked;
     }
 
     _sessionChanged() {
@@ -367,8 +350,12 @@ export class OsUpdatesFeature extends UpdatePill {
             this._startupStatusSource = 0;
             session.startupStatusDone = true;
             if (this._stateExists())
-                this._readStatus();
+                this._readStatus(true);
         });
+    }
+
+    _conditions() {
+        return {...this._networkState(), powerSaver: this._power.active, locked: this._locked()};
     }
 
     _scheduleCheck() {
@@ -378,9 +365,7 @@ export class OsUpdatesFeature extends UpdatePill {
             return;
         const due = osUpdateDue(session, this._timing);
         const delay = due - wallTime();
-        const allowed = () => osUpdateCanCheck({
-            ...this._networkState(), powerSaver: this._power.active, locked: this._locked(),
-        });
+        const allowed = () => osUpdateCanCheck(this._conditions());
         if (delay <= 0 && !allowed())
             return;
         this._checkSource = after(delay, () => {
@@ -400,12 +385,18 @@ export class OsUpdatesFeature extends UpdatePill {
         session.checking = true;
         changed(session);
         try {
-            const result = await this._client.check(async status => {
-                await updateStatus(session, this._directory, status, cancellable);
+            const client = this._client;
+            const lastUpdate = await client.lastUpdate(cancellable);
+            cancellable.set_error_if_cancelled();
+            session.lastUpdate = lastUpdate;
+            const result = await client.check(async status => {
+                await updateStatus(session, client, this._directory, status, cancellable);
                 changed(session);
             }, cancellable);
             cancellable.set_error_if_cancelled();
-            Object.assign(session, result, {checkFailed: false, checkedAt: unixTime()});
+            Object.assign(session, result, {downloadFailure: false, checkFailed: false, checkedAt: unixTime()});
+            if (backgroundDownload(session, this._conditions(), this._settings.get_string(OS_UPDATES_REMINDER), wallTime()))
+                this._download(false);
         } catch {
             if (!cancellable.is_cancelled())
                 session.checkFailed = true;
@@ -422,15 +413,23 @@ export class OsUpdatesFeature extends UpdatePill {
         }
     }
 
-    async _readStatus() {
+    async _readStatus(startup = false) {
         this._statusAgain = true;
+        this._historyAgain ||= startup;
         const session = this._session;
         if (session.checking || session.downloading || session.restarting || this._statusCancel || this._locked())
             return;
         const cancellable = this._statusCancel = new Gio.Cancellable();
         this._statusAgain = false;
         try {
-            await updateStatus(session, this._directory, await this._client.status(cancellable), cancellable);
+            if (this._historyAgain) {
+                const lastUpdate = await this._client.lastUpdate(cancellable);
+                cancellable.set_error_if_cancelled();
+                session.lastUpdate = lastUpdate;
+                this._historyAgain = false;
+            }
+            const client = this._client;
+            await updateStatus(session, client, this._directory, await client.status(cancellable), cancellable);
         } catch {
             // A file change can precede daemon availability. Keep the last result.
         } finally {
@@ -446,8 +445,7 @@ export class OsUpdatesFeature extends UpdatePill {
             return;
         this._sources.add(source);
         source.connectObject('notification-added', (_source, notification) => {
-            if (notification.id === 'updates-available' && this._suppressBanner &&
-                this._chip.mapped && this._chip.get_paint_opacity() > 0) {
+            if (notification.id === 'updates-available' && this._suppressBanner) {
                 notification._andromedaOsUpdateSilenced = true;
                 notification.acknowledged = true;
             }
@@ -461,28 +459,30 @@ export class OsUpdatesFeature extends UpdatePill {
 
     _aboutView() {
         return osUpdateAboutView(this._session, {names: this._names, now: unixTime(),
-            software: this._software, andromeda: updatePills.andromeda});
+            software: this._software, andromeda: updateIndicator.andromeda});
     }
 
     _refresh() {
-        const now = unixTime();
-        const until = this._settings.get_int64(OS_UPDATES_LATER);
-        const snoozed = osUpdateSnoozed(now, until);
-        this._clearSource('_laterSource');
-        if (snoozed) {
-            this._laterSource = after(until - now, () => {
-                this._laterSource = 0;
+        const session = this._session;
+        const {phase} = osUpdateState(session);
+        const unlocked = !this._locked();
+        const ready = unlocked && phase === 'ready';
+        this._suppressBanner = unlocked && (ready || phase === 'downloading' || (phase === 'available' && !session.unauthorized));
+        this._clearSource('_reminderSource');
+        const delay = ready ? reminderDelay(session, this._settings.get_string(OS_UPDATES_REMINDER), wallTime()) : 0;
+        if (delay > 0) {
+            this._reminderSource = after(delay, () => {
+                this._reminderSource = 0;
                 this._refresh();
             });
         }
-        this._view = osUpdatePillView(this._session, {
-            names: this._names, andromeda: updatePills.andromeda, metered: this._networkState().metered,
-            software: this._software, snoozed: snoozed || this._locked(),
-            dismissed: this._settings.get_string(OS_UPDATES_DISMISSED), formatSize: GLib.format_size,
+        updateIndicator.publish({
+            ready, due: ready && delay === 0, busy: ready && (session.restarting || updateIndicator.andromeda === 'busy'),
+            install: ready ? action => this._exit(action) : null,
+            skip: ready ? (action, activate) => skipUpdate(action, this._scheduled(),
+                this._client && !session.restarting ? () => this._unschedule() : null,
+                choice => sessionExit.armUpdate(choice), activate) : null,
         });
-        const visible = this._syncPill();
-        this._suppressBanner = visible && ['available', 'downloading', 'ready'].includes(this._view.phase);
-        updatePills.publish('fedoraReady', visible && this._view.phase === 'ready');
         const signature = JSON.stringify(this._aboutView());
         if (signature !== this._aboutSignature) {
             this._aboutSignature = signature;
@@ -490,30 +490,69 @@ export class OsUpdatesFeature extends UpdatePill {
         }
     }
 
-    _openCard() {
-        super._openCard();
-        if (this._cardOpen)
-            this._readStatus();
+    _download(interactive) {
+        const session = this._session;
+        session.downloading = true;
+        session.percent = null;
+        session.downloadFailure = false;
+        if (offlineUpdateKind(session.status) === 'failed')
+            session.retriedInstall = session.mtime;
+        const cancellable = session.downloadCancel = new Gio.Cancellable();
+        prepare(session, this._client, this._directory, Gio.File.new_for_path(this._packagesDirectory()),
+            this._timing, cancellable, interactive);
+        changed(session);
     }
 
-    _activate(id) {
-        if (!this._cardOpen)
-            return;
-        if (id === 'later' || id === 'dismiss') {
-            this._settings.set_int64(OS_UPDATES_LATER, osUpdateSnooze(unixTime()));
-            if (id === 'dismiss') {
-                const key = this._view.key;
-                if (key.startsWith('download:'))
-                    this._session.dismissedDownload = key;
-                const install = key.startsWith('install:') ? key : this._session.retriedInstall;
-                if (install)
-                    this._settings.set_string(OS_UPDATES_DISMISSED, install);
-            }
-            return;
+    async _unschedule() {
+        const session = this._session;
+        const client = this._client;
+        this._statusCancel?.cancel();
+        this._checkCancel?.cancel();
+        session.restarting = true;
+        changed(session);
+        let result = 'refused';
+        try {
+            const status = await client.unschedule();
+            await updateStatus(session, client, this._directory, status);
+            if (!status.pending)
+                result = 'done';
+        } catch {
+            if (this._client === client)
+                this._statusAgain = true;
+        } finally {
+            session.restarting = false;
+            changed(session);
         }
-        if (id === 'details' || id === 'restart')
-            this._closeCard();
-        this._runAction(id);
+        return this._client === client && !this._locked() ? result : 'expired';
+    }
+
+    async _exit(action) {
+        const session = this._session;
+        const client = this._client;
+        if (!client || session.restarting || !updateIndicator.ready || updateIndicator.busy)
+            return;
+        this._statusCancel?.cancel();
+        this._checkCancel?.cancel();
+        session.restarting = true;
+        changed(session);
+        const canRestart = () => this._client === client && !this._locked() && updateIndicator.andromeda !== 'busy';
+        try {
+            const status = await client.restart(async () => {
+                const request = sessionExit.armUpdate(action);
+                try {
+                    await this._reboot();
+                } catch (error) {
+                    sessionExit.disarmRequest(request);
+                    throw error;
+                }
+            }, canRestart, action);
+            await updateStatus(session, client, this._directory, status);
+        } catch {
+            this._statusAgain = true;
+        } finally {
+            session.restarting = false;
+            changed(session);
+        }
     }
 
     _runAction(id) {
@@ -527,7 +566,7 @@ export class OsUpdatesFeature extends UpdatePill {
         const session = this._session;
         if (session.downloading || session.restarting)
             return;
-        const {phase, failure, key} = osUpdateState(session);
+        const {phase} = osUpdateState(session);
         if (id === 'check') {
             if (!session.checking) {
                 this._statusCancel?.cancel();
@@ -536,22 +575,9 @@ export class OsUpdatesFeature extends UpdatePill {
         } else if (id === 'start' && (phase === 'available' || phase === 'failed')) {
             this._statusCancel?.cancel();
             this._checkCancel?.cancel();
-            session.downloading = true;
-            session.percent = null;
-            session.downloadFailure = '';
-            if (failure === 'install')
-                session.retriedInstall = key;
-            const cancellable = session.downloadCancel = new Gio.Cancellable();
-            prepare(session, this._client, this._directory, Gio.File.new_for_path(this._packagesDirectory()),
-                this._timing, cancellable);
-            changed(session);
-        } else if (id === 'restart' && offlineUpdateKind(session.status) === 'ready' && updatePills.andromeda !== 'busy') {
-            this._statusCancel?.cancel();
-            this._checkCancel?.cancel();
-            session.restarting = true;
-            restart(session, this._client, this._directory, () =>
-                updatePills.andromeda === 'busy' ? Promise.reject(new Error('Andromeda is updating')) : this._reboot());
-            changed(session);
+            this._download(true);
+        } else if (id === 'restart') {
+            this._exit('reboot');
         }
     }
 
@@ -580,7 +606,7 @@ export class OsUpdatesFeature extends UpdatePill {
             this._unwatchSource(source);
         this._clearSource('_startupStatusSource');
         this._clearSource('_checkSource');
-        this._clearSource('_laterSource');
+        this._clearSource('_reminderSource');
         this._clearSource('_settleSource');
         this._clearMonitor();
         this._packagesMonitor?.disconnectObject(this);
@@ -588,12 +614,11 @@ export class OsUpdatesFeature extends UpdatePill {
         this._packagesMonitor = null;
         this._statusCancel?.cancel();
         this._statusCancel = null;
-        this._statusAgain = this._suppressBanner = false;
+        this._historyAgain = this._statusAgain = this._suppressBanner = false;
         this._export?.unexport();
         this._export = this._aboutSignature = null;
-        updatePills.unsubscribe(this);
-        updatePills.publish('fedoraReady', false);
-        this._disablePill();
+        updateIndicator.unsubscribe(this);
+        updateIndicator.publish({ready: false, due: false, busy: false, install: null, skip: null});
     }
 
     disable() {

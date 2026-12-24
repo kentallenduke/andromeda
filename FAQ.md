@@ -98,6 +98,17 @@ No analytics, no telemetry, and no Andromeda server collecting anything. Some fe
 like update checks, weather and Glint. The [privacy page](docs/privacy.md) lists every
 one, and what each sends.
 
+## Why does a moving picture show up when I step away?
+
+That's the screen saver. It starts after 15 minutes without use while your computer is plugged in, and waits while a
+video plays. Pick another picture, change the time or turn it off in Andromeda Settings > **Screen Saver**. The
+[screen saver guide](docs/screen-saver.md) shows all 13.
+
+## Does the screen saver lock my computer?
+
+Yes, 5 seconds after the picture is fully showing. Come back sooner and you don't need your password. You can turn off
+**Lock after 5 seconds** in Andromeda Settings > **Screen Saver**.
+
 ## Where does the News widget get its headlines?
 
 Google News receives the selected topic, your system language and region, and the place you enter for

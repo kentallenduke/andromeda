@@ -1,5 +1,9 @@
 # 146: Two update pills
 
+> **Rev 3 (user, 2026-12-24) replaces the Fedora pill with a dot.** Read "Rev 3" at the end first. Everything here about the Fedora pill, its
+> card, Later, x, Details from the card and the combined restart is history. The Update Andromeda pill, "Talking to dnf5daemon", "Someone else is
+> downloading" and "When it checks" still hold, with the changes in Rev 3.
+
 User request (2026-12-17): "split updates into two top bar pills: update andromeda, and update the OS". The user picked
 full labels ("Update Andromeda", "Update Fedora"). Extends spec 95, which stays the reference for the Andromeda side.
 Mockups: https://claude.ai/artifact/NLwnTpFwAHCgj5xe7pkQoi (short labels, board 7, are declined).
@@ -176,3 +180,114 @@ don't affect this row.
 - If the user cancels the restart dialog and dnf5daemon then refuses to un-schedule, the next restart still installs the update.
 - If GNOME Software prepares again after a failed install, the failure pill gives way to "Restart to update".
 - The stock Power menu's Restart also installs a prepared update (its "Install pending updates" box), as before.
+
+## Rev 3: a dot instead of the Fedora pill (user, 2026-12-24)
+
+User: "When Fedora is updated pending a restart, there should be a yellow dot next to the battery", "That yellow dot should carry through the power
+menu as well, next to the icon and also a label change to restart and power off", "get rid of the chip and corresponding card altogether, and
+instead ask andromeda to check for Fedora updates in the background periodically", "yes, build it with the weekly rule". The feature freeze is
+lifted for this only. Mockups: https://claude.ai/artifact/VbZyEAUzsynYPe3oKbavYa (marker 1, top bar A, menu A). Ships as a quiet update.
+
+### Removed
+The Fedora pill and card in every state, `OS_UPDATE_ROLE`, `osUpdatePillView`, Later, x, the snooze helpers, `fedoraReady` (so "Log out to finish"
+always shows when Andromeda needs it), the one-card-at-a-time and pill order code that only served two pills, and the keys `os-updates-later` and
+`os-updates-dismissed`. The Update Andromeda pill looks and works as before.
+
+### Background download
+After a successful check with `phase` available, start the existing prepare by itself when the dot would be **due** (below) and the check's own
+conditions hold (network, not metered, no Power Saver, unlocked). It passes `interactive: false`, so it never asks for a password: "Not authorized"
+is silent and stops automatic downloads until the next sign-in. Update and Try Again in Settings keep `interactive: true`.
+A failed download is tried again at the next check. A failed install (`transaction-incomplete`) is not prepared again by itself until a day after
+its state file changed, so Settings shows the failure for a day.
+
+### When the dot is due
+`ready` and one of:
+- an available update has a security advisory with severity `important` or `critical` (compare in lower case; `advisory_attrs` gains `severity`);
+- the last full update is at least the reminder interval ago. Intervals: day 1, week 7 (default), month 30 days.
+
+Last full update: `History.list` with `since` = now - 31 days, `transaction_attrs: ['end', 'status']`, `package_attrs: ['name']`. The newest transaction with status `Ok` and at
+least 10 `upgraded` packages counts, so installing one app that pulls in a dependency doesn't. None, or a failed call: due. Not `recent_changes`: it compares with the package set
+31 days ago, so on a younger Fedora install every update counts as "installed". It needs no network and no password. Read it with the startup status as well as with each check, so the
+dot also comes back after sign-in on a metered connection.
+
+While ready and waiting for the interval, a one-shot timer refreshes the dot when the reminder is due, even on a metered connection.
+The background download uses the same rule without `ready`.
+
+### The dot
+- Yellow `#ffc917`, 6 px across in the bar (radius 2.4 at (13, 3) of 16 on the power icons, so the power stem stays whole). On a light surface (the ink there is dark: a tinted pill in dark style, light menus) it has a 1 px ring `#7a5a00`; on a
+  dark surface no ring. It must follow the pill when hover, open state or the wallpaper changes its ink.
+- **Top bar:** last item inside the Quick Settings indicators, right of the battery, or of the power icon on a PC without a battery, with the normal
+  status icon gap. Also on the bars of other monitors. Not on the lock or login screen. RTL mirrors it. The charging chip animation and
+  battery percentage must keep working beside it.
+- **Quick Settings power button:** on the icon's top right corner, with the icon cut away around it, as in `icons/bell-dot-symbolic.svg`.
+- Both only while due. The top bar tooltip gains the line "Update ready to install"; the power button's accessible name becomes "Power menu, update
+  ready to install" and its tooltip (if it has one) says the same.
+
+### Power menu
+While an update is `ready` (due or not), in an unlocked user session: Lock, Sleep, Sign out, **Update and restart**, **Update and power off**, Restart,
+Power off. The two new rows always have the dot on the icon (8 px on the 20 px icon). They need the same capability as Restart and Power off.
+While Andromeda itself is downloading, building or installing they are insensitive. The menu grows to its longest label; nothing is clipped with Large Text.
+Rows change only while the menu is closed. Alt still turns Restart into "Restart to firmware settings".
+
+| Row | Does | Dialog title | Text | Button |
+|---|---|---|---|---|
+| Update and restart | finish action `reboot`, schedule, `SessionManager.Reboot` | Update and restart? | This device will restart and install updates in N seconds. | Update and restart |
+| Update and power off | finish action `poweroff`, schedule, `SessionManager.Reboot` (the update runs in the next boot, then powers off) | Update and power off? | This device will install updates and power off in N seconds. | Update and power off |
+| Restart | un-schedules if scheduled, then restarts | Restart? | This device will restart automatically in N seconds. The update will wait until later. | Restart |
+| Power off | un-schedules if scheduled, then powers off | Power off? | This device will power off automatically in N seconds. The update will wait until later. | Power off |
+
+- Restart and Power off check for `/system-update` at the click, counting even a dangling link. Without it they arm the choice and activate immediately.
+  With it, dnf5 reads live status and cancels only if pending. Once the update is no longer pending, arm and activate. A daemon error, a still pending update
+  or a busy or unavailable daemon opens the stock dialog. If the session locks or the client changes during cancellation, drop the action.
+- Finish action: `Offline.set_finish_action_with_options(action, {interactive: true})`, set on every update restart, before scheduling. If it or the
+  scheduling fails, nothing restarts and the status is read again. If the dialog is canceled or the exit is refused, un-schedule (when it wasn't scheduled
+  before) and set the action back to `reboot`.
+- Dialogs with a matching choice have **no check box**, and GNOME's own GNOME Software calls (`SetAction`, `Cancel`) must not run for them: they would
+  overwrite `poweroff` with `reboot`. Stock makes them only when the check box is visible or the type is `UPDATE_RESTART`, so with a choice the dialog
+  is type `RESTART` or `SHUTDOWN` with the check box hidden.
+- The dialog icon has the dot for the two update rows. On low battery those two show the stock battery warning, also without GNOME Software.
+- The choice lives beside `armFirmware` in `lib/sessionExit.js`. It expires after 10 s if no dialog opens, survives "Restart anyway" and clears on Cancel or Close.
+  A failed `Reboot` clears only its own choice before rollback, unless the dialog has already shown it. See spec 14 Rev 18 for the matching types.
+- With other people signed in: "Updating and restarting signs everyone out. Unsaved work may be lost.", "Updating and powering off signs everyone out.
+  Unsaved work may be lost."; Restart and Power off keep their text. Blocked by apps: "Apps are blocking restart" / "power off" and
+  "Update and restart anyway" / "Update and power off anyway".
+- A dialog opened another way (power button, another app, lock screen) stays as it is, with the check box.
+- Restart in Settings > About does what Update and restart does.
+
+### GNOME Software's banner
+Silenced as before while Andromeda takes care of the update: downloading, ready, or available unless automatic downloads stopped for lack of rights.
+
+### Settings > About > Updates
+The status row stays, with its actions. Changed text: failed download "The download didn't finish. Andromeda will try again later.".
+- Switch `os-updates-enabled`: **"Update Fedora in the background"**, subtitle "Downloads updates and shows a yellow dot by the battery when they're ready". Off: no
+  checks, no downloads, no dot, no extra menu rows, stock dialogs.
+- New choice row under it, key `os-updates-reminder` (`day`, `week`, `month`; default `week`): **"Remind me about Fedora updates"**, subtitle "Important security fixes
+  show the dot right away", choices "Every day", "Every week", "Every month". Insensitive while the switch is off. In the settings index too.
+
+### Tests
+- Unit (real `lib/` imports): due (each interval, urgent, no history, small transactions), background download rule (metered, failure age, unauthorized), menu
+  rows per state, dialog texts for every choice, About strings.
+- `tools/fake-dnf5.py`: `History.list`, `severity`, `set_finish_action_with_options`, not-authorized for non-interactive prepare.
+- Probe `osUpdates`: the pill steps go; new: check to background download to dot, not due shows rows but no dot, dot in the bar and on the power button, light and
+  dark ink, no battery, second monitor bar, rows and order, each row's daemon calls in order, cancel un-schedules and resets the action, dialog
+  text and hidden check box, no GNOME Software calls, a dialog without a choice keeps the check box, lock hides the dot, switch off removes everything,
+  disable leaves nothing. Check Restart with a stale pending bit, lock during a slow cancel, failed Reboot followed by stock Power off and a reminder
+  becoming due on a metered connection without a check. Large Text at 1.6666667.
+- On a Fedora 45 VM (dnf5daemon 5.4.10, 2026-12-24, the daemon calls only, without the Shell): **checked.** Prepare leaves nothing scheduled, and a plain restart keeps the
+  downloaded packages and `download-complete`. `poweroff`, schedule, restart: installs, then powers off by itself. `poweroff_after` stays true after a cancel, so the reset is needed.
+
+### Known limits
+- When an update is ready, packages released later wait for the next one, also an urgent fix that made the dot show, unless GNOME Software prepares again.
+- A full update of fewer than 10 packages doesn't restart the interval.
+- Accounts without administrator rights get no automatic download; they see the dot when GNOME Software or an administrator prepared the update.
+- Restart or Power off while the update is already scheduled and the daemon can't un-schedule it (it fails, or a non-administrator dismisses the
+  authorization): the click still opens the stock dialog, and the update installs on the next boot.
+- Another extension being switched on or off while an update dialog is open makes GNOME reload Andromeda. The dialog then loses its update texts, but
+  the update is still scheduled.
+
+- systemd also starts an update from `/etc/system-update`. dnf5 never uses it, so an update that another tool scheduled there still installs after a plain Restart.
+- An update that GNOME Software schedules while the Restart or Power off dialog is already open isn't un-scheduled.
+
+### Found while testing
+- `_sizeIcon` in `features/battery.js` sets a fixed size. Clutter drops that relayout while the icon still waits for an earlier one, so after a change to
+  scale 2 the indicator kept the old width (43 px for a 74 px battery) and the last item sat outside the pill. The parent now gets its own relayout.

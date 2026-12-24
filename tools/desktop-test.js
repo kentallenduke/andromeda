@@ -36,7 +36,6 @@ import {DESKTOP_PITCH, MAX_WIDGET_COPIES, canAddWidget, widgetCount, arrange, de
     from '../lib/desktopStore.js';
 import {appLauncherName, planAppFiles} from '../lib/desktopAppFiles.js';
 import {desktopComputerIcon} from '../lib/desktopComputerIcon.js';
-import {isHiddenPlayerWindow} from '../lib/hiddenWindows.js';
 import {shelfOutsideMonitor} from '../lib/screenCapture.js';
 import {hasPngBounds, MAX_PNG_BYTES, thumbnailSize} from '../lib/toteDragImage.js';
 import {muteBoxPointer} from '../lib/boxPointerInput.js';
@@ -10361,10 +10360,10 @@ for (const kind of ['system-monitor', 'disk-space']) {
         baseText.replace(/^import[^;]+;\n/gmu, '').replaceAll('export ', '') + '\nreturn ToteDragSurface;')(
         isUserSession, surfaceClutter, surfaceGio, surfaceGLib, {LaterType: {BEFORE_REDRAW: 1}}, surfaceSt, surfaceMain, surfaceShell, acquireWindowEffects);
     const dragText = new TextDecoder().decode(root.resolve_relative_path('lib/desktopDragSurface.js').load_contents(null)[1]);
-    const Surface = new Function('isUserSession', 'Clutter', 'GLib', 'St', 'Main', 'global', 'ToteDragSurface', 'surfaceToStage', 'Shell', 'isHiddenPlayerWindow',
+    const Surface = new Function('isUserSession', 'Clutter', 'GLib', 'St', 'Main', 'global', 'ToteDragSurface', 'surfaceToStage', 'Shell',
         dragText.replace(/^import[^;]+;\n/gmu, '').replaceAll('export ', '') + '\nreturn DesktopDragSurface;')(
         isUserSession, surfaceClutter, surfaceGLib, surfaceSt, surfaceMain, surfaceShell, Base, surfaceToStage,
-        {util_set_hidden_from_pick: (view, hidden) => { view.hiddenFromPick = hidden; }}, isHiddenPlayerWindow);
+        {util_set_hidden_from_pick: (view, hidden) => { view.hiddenFromPick = hidden; }});
     const {feature, actor, item} = fixture();
     Object.assign(item, {type: 'file', name: 'first.txt'});
     feature.directory = Gio.File.new_for_path('/tmp/andromeda-drag-unit-desktop');

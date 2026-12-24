@@ -16,7 +16,6 @@ features/qsDetails.js Stage.get_actor_at_pos gi://Clutter
 features/qsDetails.js Stage.set_key_focus gi://Clutter
 features/qsEdit.js Actor.hide gi://Clutter
 features/qsEdit.js Actor.show gi://Clutter
-features/screenCapture.js Global.get_window_actors gi://Shell
 features/screenCapture.js LayoutManager.emit gi://GObject
 features/screenCapture.js MemoryOutputStream.steal_as_bytes gi://Gio
 features/screenCapture.js Screenshot.composite_to_stream gi://Shell

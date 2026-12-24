@@ -2,11 +2,12 @@ import Atk from 'gi://Atk';
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
+import GWeather from 'gi://GWeather';
 import Pango from 'gi://Pango';
 import St from 'gi://St';
 import System from 'system';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
-import {allocatedBounds, driver, featureReady, paintFrame, waitForCheck} from '../common.js';
+import {allocatedBounds, driver, featureReady, paintFrame, shot, wait, waitForCheck} from '../common.js';
 
 function spec121Events(source, events) {
     const fixture = {
@@ -42,6 +43,10 @@ function spec121Badge(box) {
 
 function spec121BadgeText(badge) {
     return badge.get_children().slice(1).filter(label => label.visible).map(label => label.text).join(' ');
+}
+
+function hasDangerClass(actor) {
+    return actor.has_style_class_name('chromeos-glance-danger');
 }
 
 function spec121TextFits(label, surface, allowEllipsis = false) {
@@ -542,6 +547,7 @@ async function spec121Glance(ext, check) {
         is_valid: () => true, get_value_temp: () => [true, 18], get_sky: () => 'Clear',
         get_conditions: () => '', get_location: () => null, get_forecast_list: () => [],
         get_value_temp_min: () => [false, 0], get_value_temp_max: () => [false, 0],
+        get_value_conditions: () => [false, 0, 0],
         get_icon_name: () => 'weather-clear', get_symbolic_icon_name: () => 'weather-clear-symbolic',
     }};
     const weather = box => box.get_children().find(actor => !actor.has_style_class_name('chromeos-glance-badge') &&
@@ -766,17 +772,18 @@ async function spec121Revisions(ext, check) {
         pointer.notify_button(GLib.get_monotonic_time(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.RELEASED);
         await paintFrame();
     };
-    const forecast = (icon, time) => ({is_valid: () => true, get_icon_name: () => icon,
+    // As in GWeather, an icon is the weather of the hour that ends at its time.
+    const forecast = (icon, time) => ({is_valid: () => true, is_daytime: () => true, get_icon_name: () => icon,
         get_symbolic_icon_name: () => `${icon}-symbolic`, get_value_update: () => [true, +time / 1000],
-        get_value_temp: () => [true, 8]});
+        get_value_temp: () => [true, 8], get_value_conditions: () => [false, 0, 0]});
     const weather = {available: true, hasLocation: true, connectObject() {}, disconnectObject() {}, update() {}, info: {
         ...forecast('weather-clear', sample), get_sky: () => 'Clear', get_conditions: () => '',
         get_location: () => null, get_forecast_list: () => [],
         get_value_temp_min: () => [false, 0], get_value_temp_max: () => [false, 0],
     }};
     const wet = () => {
-        weather.info.get_forecast_list = () => [forecast('weather-clear', sample),
-            forecast('weather-showers', at(60)), forecast('weather-clear', at(120))];
+        weather.info.get_forecast_list = () => [forecast('weather-clear', sample), forecast('weather-clear', at(60)),
+            forecast('weather-showers', at(120)), forecast('weather-clear', at(180))];
     };
     const dry = () => { weather.info.get_forecast_list = () => []; };
     const badge = spec121Badge(clock);
@@ -961,13 +968,13 @@ async function spec121Revisions(ext, check) {
             tall._headline.text === `Flight to Denver at ${spec121Time(flight.date)}`);
         const passFile = Gio.File.new_for_path('/tmp/spec121-probe.pkpass');
         passes.at(-1).changed(new Map([[flight.id, {file: passFile, boarding: {time: at(335), gate: 'B12', seat: '14C', group: '3'}}]]));
-        weather.info.get_forecast_list = () => [forecast('weather-clear', at(300)),
-            forecast('weather-showers', at(360)), forecast('weather-clear', at(420))];
+        weather.info.get_forecast_list = () => [forecast('weather-clear', at(300)), forecast('weather-clear', at(360)),
+            forecast('weather-showers', at(420)), forecast('weather-clear', at(480))];
         await set(320, [flight]);
         await until('boarding uses the tertiary look and Pass on all three actionable surfaces', () =>
             text(badge) === 'Gate B12 · boards in 15 min' &&
-            [badge, card, compact._glancePillRow, tall._glanceLeads[1].slot].every(actor =>
-                actor.has_style_class_name('chromeos-glance-urgent')) &&
+            [badge, card, compact._glancePillRow, tall._glanceLeads[1].slot, tall._headlineRow].every(actor =>
+                actor.has_style_class_name('chromeos-glance-urgent') && !hasDangerClass(actor)) &&
             [map, compact._pillControls.actionButton, tall._headlineControls.actionButton].every(button => button.label === 'Pass'));
         await until('the boarding card fits the countdown and detail and keeps the full accessible name', () =>
             calendar._glanceTitle.text === 'Boards in 15 min' && calendar._glanceStatus.text === 'Gate B12 · Seat 14C' &&
@@ -1006,8 +1013,8 @@ async function spec121Revisions(ext, check) {
         await until('late tomorrow shows in the Day card and widgets and leaves clock weather visible', () =>
             !badge.visible && calendar._glanceTitle.text === `Standup tomorrow at ${spec121Time(late.date)}` &&
             compact._pillStatus.text === spec121Time(late.date) && tall._headline.text.startsWith('Standup tomorrow at '));
-        weather.info.get_forecast_list = () => [forecast('weather-clear', at(480)),
-            forecast('weather-showers', at(540)), forecast('weather-clear', at(600))];
+        weather.info.get_forecast_list = () => [forecast('weather-clear', at(480)), forecast('weather-clear', at(540)),
+            forecast('weather-showers', at(600)), forecast('weather-clear', at(660))];
         await set(510, [late]);
         await until('tomorrow’s second row gives its full width to the title before truncating it', () =>
             calendar._glanceSecondTitle.text === `Standup tomorrow at ${spec121Time(late.date)}` &&
@@ -1080,7 +1087,8 @@ async function spec121Revisions(ext, check) {
         lockAt(323, [flight]);
         check('spec121: boarding reaches the lock screen with the gate and tertiary look',
             text(lock._glance.actor) === 'Gate A4 · boards in 12 min' &&
-            lock._glance.actor.has_style_class_name('chromeos-glance-urgent') && !source.current.action);
+            lock._glance.actor.has_style_class_name('chromeos-glance-urgent') && !hasDangerClass(lock._glance.actor) &&
+            !source.current.action);
         settings.set_boolean('glance-hide-details', true);
         check('spec121: private boarding publishes only the departure time and calendar icon',
             text(lock._glance.actor) === `Event at ${spec121Time(flight.date)}` &&
@@ -1135,6 +1143,7 @@ async function spec121MoreSources(ext, check) {
         is_valid: () => true, get_value_temp: () => [true, 18], get_sky: () => 'Clear',
         get_conditions: () => '', get_location: () => null, get_forecast_list: () => [],
         get_value_temp_min: () => [false, 0], get_value_temp_max: () => [false, 0],
+        get_value_conditions: () => [false, 0, 0],
         get_icon_name: () => 'weather-clear', get_symbolic_icon_name: () => 'weather-clear-symbolic',
     }};
     let now = at(0), events = [], restoreEvents, restorePhone, compact, tall;
@@ -1698,4 +1707,309 @@ async function spec121Leave(ext, check) {
     }
 }
 
-export {spec121Glance, spec121Greeter, spec121Leave, spec121MoreSources, spec121Revisions};
+async function spec163Sky(ext, check) {
+    const {ShaderScene} = await import(`file://${ext.path}/lib/screenSaver/shaderScene.js`);
+    const {skyForIcon} = await import(`file://${ext.path}/lib/screenSaver/sceneData.js`);
+    const {width, height, x, y} = Main.layoutManager.primaryMonitor;
+    const scale = global.display.get_monitor_scale(Main.layoutManager.primaryIndex);
+    const data = {};
+    // At noon the moon is below the horizon. Use a local texture even on a fresh profile.
+    const sky = new ShaderScene({id: 'sky', width, height, data, extension: ext,
+        pixelWidth: Math.round(width * scale), pixelHeight: Math.round(height * scale),
+        scenePath: () => `${ext.path}/tools/probe/fixtures/app-override.png`});
+    try {
+        await sky.load(new Gio.Cancellable());
+        sky.actor.set_position(x, y);
+        Main.uiGroup.add_child(sky.actor);
+        for (const [name, icon] of [['drizzle', 'weather-drizzle'], ['rain', 'weather-showers'],
+            ['heavy', 'weather-showers-heavy']]) {
+            data.sky = skyForIcon(icon);
+            sky.resize(1, 40, 12, true);
+            sky.tick(40, 12);
+            await paintFrame();
+            await shot(`spec163-sky-${name}`, sky.actor, 0);
+        }
+        check('spec163: Sky runs at 20 fps', ShaderScene.fps.sky === 20);
+    } finally {
+        sky.destroy();
+    }
+}
+
+async function spec163Alerts(ext, check) {
+    const {retainGlanceSource} = await import(`file://${ext.path}/lib/glanceShell.js`);
+    const settings = ext.stateObj._settings;
+    const clock = ext.stateObj._features.get('clock-left')?._clockBox;
+    if (Main.sessionMode.isGreeter) {
+        const curtain = ext.stateObj._features.get('login-screen')?._curtain;
+        check('spec163: no warnings or shared source on gdm', retainGlanceSource(settings) === null &&
+            !spec121Badge(clock) && !spec121Badge(curtain?.dateRow) && !curtain?.secondLine);
+        return;
+    }
+    const {WeatherAlertService} = await import(`file://${ext.path}/lib/weatherAlertService.js`);
+    const {WeatherBadge} = await import(`file://${ext.path}/lib/weather.js`);
+    const {GlanceWidget} = await import(`file://${ext.path}/lib/widgets/dashboard.js`);
+    const calendar = await featureReady(ext, 'calendar');
+    const lockFeature = await featureReady(ext, 'lock-screen');
+    const {source} = calendar._glance;
+    const {menu, _eventSource: eventSource} = Main.panel.statusArea.dateMenu;
+    const shield = Main.screenShield;
+    const iface = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
+    const saved = [[settings, 'glance-weather-alerts'], [settings, 'glance-hide-details'], [settings, 'clock-left-weather'],
+        [settings, 'glance-dismissed'], [settings, 'focus-phase-duration'], [iface, 'text-scaling-factor']]
+        .map(([object, key]) => [object, key, object.get_user_value(key)]);
+    const previous = {_now: source._now, _weather: source._weather, _alerts: source._alerts, _rain: source._rain,
+        _lookup: source._lookup, _watchPasses: source._watchPasses};
+    const syncWeather = WeatherBadge.prototype._sync;
+    const launch = Gio.AppInfo.launch_default_for_uri_async;
+    const opened = [];
+    const until = (label, predicate) => waitForCheck(`spec163: ${label}`, predicate, check);
+    const theme = St.ThemeContext.get_for_stage(global.stage);
+    const scale = theme.scale_factor;
+    const dpi = theme.get_resolution() / iface.get_double('text-scaling-factor');
+    const board = new St.Widget({layout_manager: new Clutter.FixedLayout(), width: 768 * scale, height: 288 * scale});
+    board.add_accessible_state(Atk.StateType.HORIZONTAL);
+    const now = Math.floor(Date.now() / 1000) * 1000;
+    let time = now, event = '', requests = 0, restoreEvents;
+    const events = [];
+    const what = '<b>Flooding</b> & high water. '.repeat(8).trim();
+    const todo = 'Move to higher ground. '.repeat(10).trim();
+    const shortWhat = "One to two feet of water above ground level in low areas near shorelines and tidal waterways. Roads flood along the water and some can't be used.";
+    const shortTodo = "Be ready for rising water and protect your property. Don't drive through flood water: it may be deeper than it looks.";
+    const alerts = new WeatherAlertService({
+        session: () => Main.sessionMode, network: () => ({online: true, metered: false}),
+        now: () => time, powerSaver: () => false, random: () => 0,
+        fetch: {async get() {
+            requests++;
+            return {status: 200, json: {'@graph': event ? [{event, status: 'Actual', messageType: 'Alert',
+                onset: new Date(time).toISOString(), ends: new Date(time + 7200000).toISOString(),
+                description: event === 'Coastal Flood Warning' ? shortWhat : what,
+                instruction: event === 'Coastal Flood Warning' ? shortTodo : todo}] : []}};
+        }, abort() {}},
+    });
+    const client = {available: true, hasLocation: true, connectObject() {}, disconnectObject() {}, update() {}, info: {
+        is_valid: () => true, get_value_temp: () => [true, 18], get_sky: () => 'Clear', get_conditions: () => '',
+        get_icon_name: () => 'weather-clear', get_value_conditions: () => [false, 0, 0], get_forecast_list: () => [],
+        get_value_temp_min: () => [false, 0], get_value_temp_max: () => [false, 0],
+        get_location: () => ({has_coords: () => true, get_coords: () => [39.123, -74.567], get_country: () => 'US',
+            get_city_name: () => 'Testville'}),
+    }};
+    const badge = spec121Badge(clock);
+    const weather = () => clock.get_children().find(actor => actor.has_style_class_name('chromeos-clock-weather') && actor !== badge);
+    const urgent = actor => actor.has_style_class_name('chromeos-glance-urgent');
+    const show = async name => {
+        event = name;
+        time += 360000;
+        source.tick(new Date(time));
+        await until(name, () => source.current.alert?.event === name && calendar._glanceTitle.text === name);
+    };
+    const details = calendar._glanceControls.actionButton;
+    const click = actor => actor.emit('clicked', Clutter.BUTTON_PRIMARY);
+    try {
+        alerts.changed = () => source._sync(new Date(time));
+        Object.assign(source, {_now: () => new Date(time), _weather: client, _alerts: alerts, _rain: null});
+        restoreEvents = spec121Events(eventSource, () => events);
+        WeatherBadge.prototype._sync = function () {
+            const original = this._client;
+            this._client = client;
+            try {
+                syncWeather.call(this);
+            } finally {
+                this._client = original;
+            }
+        };
+        Gio.AppInfo.launch_default_for_uri_async = uri => opened.push(uri);
+        settings.set_int('focus-phase-duration', 0);
+        settings.set_strv('glance-dismissed', []);
+        settings.set_boolean('glance-hide-details', true);
+        settings.set_boolean('clock-left-weather', false);
+        settings.set_boolean('clock-left-weather', true);
+        settings.set_boolean('glance-weather-alerts', false);
+        settings.set_boolean('glance-weather-alerts', true);
+        if (GLib.getenv('GSETTINGS_BACKEND') === 'keyfile') {
+            iface.set_double('text-scaling-factor', 1);
+            await until('normal text size', () => Math.abs(theme.get_resolution() - dpi) < 0.1);
+        }
+        Main.uiGroup.add_child(board);
+        board.set_position(global.stage.width - board.width, global.stage.height - board.height - 80 * scale);
+        const [small, large] = [[4, 1, 0], [8, 2, 96]].map(([w, h, y]) => {
+            const widget = new GlanceWidget({settings, client, noteItem: {w, h}, saveConfig() {}});
+            widget.set_position(0, y * scale);
+            widget.set_size((w * 96 - 16) * scale, (h * 96 - 16) * scale);
+            board.add_child(widget);
+            return widget;
+        });
+        const largeDetails = large._headlineControls.actionButton;
+        const scroll = calendar._alertScroll;
+        const panel = calendar._panel;
+        const card = calendar._glanceCard;
+        const surfaces = [card, small._glancePillRow, large._glanceLeads[1].slot, large._headlineRow, badge];
+        menu.open({animate: false});
+        for (const [name, kind] of [['Dense Fog Advisory', 'alert-notice'], ['Coastal Flood Warning', 'alert-new'],
+            ['Tornado Warning', 'alert-danger']]) {
+            await show(name);
+            const danger = kind === 'alert-danger';
+            const {widgetStatus, widgetDetail, clockLine} = source.current;
+            const icon = danger ? 'weather-tornado-symbolic' : 'weather-severe-alert';
+            await until(`${name} on the calendar and both widgets`, () => [details, largeDetails].every(button => button.mapped &&
+                button.label === 'Details' && button.accessible_name === `Details for ${name}`) &&
+                small._glancePill.mapped && small._glancePill.reactive && !small._pillControls.actionButton.visible &&
+                small._pillTitle.text === name.replace(/ Warning$/u, '') && small._pillStatus.text === widgetStatus &&
+                large._headline.text === name && large._headlineDetail.text === widgetDetail);
+            check(`spec163: ${kind} icons and urgency`, source.current.kind === kind &&
+                [calendar._glanceFlight, small._glanceLeads[0].flight, large._glanceLeads[1].flight]
+                    .every(actor => spec121Icon(actor, icon)) &&
+                surfaces.every(actor => urgent(actor) === danger && hasDangerClass(actor) === danger));
+            check(`spec163: ${kind} in the top bar`, weather().visible === (kind === 'alert-notice') &&
+                (kind === 'alert-notice' ? !badge.visible : spec121BadgeText(badge) === clockLine.text &&
+                    spec121Icon(badge.get_first_child(), icon) && urgent(badge) === danger));
+            menu.close(false);
+            await shot(`spec163-bar-${kind}`, clock);
+            await shot(`spec163-widgets-${kind}`, board);
+            menu.open({animate: false});
+            await shot(`spec163-card-${kind}`, panel);
+            if (kind === 'alert-new') {
+                if (Math.abs(theme.get_resolution() - dpi) < 0.1) {
+                    await until('the small pill shows the full name', () => spec121TextFits(small._pillTitle, small._glancePillRow));
+                    click(details);
+                    await until('the short alert is laid out', () => scroll.mapped && card.has_allocation() &&
+                        calendar._fullAlert.has_allocation() && calendar._alertTodo.has_allocation());
+                    const body = scroll.child;
+                    const content = card.get_first_child().get_preferred_height(card.width)[1] +
+                        body.get_preferred_height(body.width)[1];
+                    check('spec163: the short card fits its text without scrolling', calendar._alertWhat.text === shortWhat &&
+                        calendar._alertTodo.text === `What to do. ${shortTodo}` && Math.abs(card.height - content) <= 1 &&
+                        scroll.vadjustment.upper <= scroll.vadjustment.page_size, {height: card.height, content});
+                    await shot('spec163-open', panel);
+                    click(calendar._glanceOpen);
+                }
+                time += 31 * 60000;
+                source.tick(new Date(time));
+                await until('older warning beside the weather', () => weather().visible && badge.visible &&
+                    spec121BadgeText(badge) === `until ${source.current.alert.when}`);
+                menu.close(false);
+                await shot('spec163-bar-alert', clock);
+                menu.open({animate: false});
+            }
+        }
+        for (const button of [details, calendar._glanceOpen, small._glancePill, largeDetails]) {
+            if (button !== details && button !== calendar._glanceOpen)
+                menu.close(false);
+            click(button);
+            await until('the card opens in place', () => menu.isOpen && scroll.mapped &&
+                calendar._fullAlert.has_key_focus() && !calendar._eventsScroll.visible);
+            check('spec163: literal text and time without the hint', calendar._alertWhat.text === what &&
+                !calendar._alertWhat.clutter_text.use_markup && calendar._alertTodo.text === `What to do. ${todo}` &&
+                calendar._glanceStatus.text === source.current.widgetStatus && !opened.length);
+            click(calendar._glanceOpen);
+            check('spec163: focus returns to Details', details.has_key_focus() && !scroll.visible);
+        }
+        if (GLib.getenv('GSETTINGS_BACKEND') === 'keyfile') {
+            iface.set_double('text-scaling-factor', 1.5);
+            await until('Large Text', () => Math.abs(theme.get_resolution() - dpi * 1.5) < 0.1);
+        }
+        click(details);
+        await until('long alert scrolls', () => scroll.vadjustment.upper > scroll.vadjustment.page_size &&
+            calendar._alertTodo.has_allocation() && calendar._fullAlert.has_allocation());
+        for (const light of [false, true]) {
+            if (light)
+                panel.add_style_class_name('chromeos-calendar-light');
+            else
+                panel.remove_style_class_name('chromeos-calendar-light');
+            await paintFrame();
+            check('spec163: the full text fits the scroll content', [calendar._alertWhat, calendar._alertTodo]
+                .every(label => spec121TextFits(label, label)));
+            await shot(`spec163-details-${light ? 'light' : 'dark'}`, panel);
+        }
+        calendar._syncStyle();
+        scroll.vadjustment.value = scroll.vadjustment.upper - scroll.vadjustment.page_size;
+        await paintFrame();
+        const footer = calendar._fullAlert.get_parent();
+        const service = footer.get_first_child();
+        const rtl = footer.text_direction === Clutter.TextDirection.RTL;
+        await until('the source and the full button share the last row', () => spec121TextFits(calendar._fullAlert.child, scroll) &&
+            spec121TextFits(service, scroll, true) && service.text === 'National Weather Service' &&
+            (rtl ? calendar._fullAlert.allocation.x2 <= service.allocation.x1
+                : service.allocation.x2 <= calendar._fullAlert.allocation.x1));
+        click(calendar._fullAlert);
+        check('spec163: only Full alert opens the rounded place', opened.length === 1 &&
+            opened[0] === 'https://forecast.weather.gov/MapClick.php?lat=39.12&lon=-74.57');
+        menu.open({animate: false});
+        click(details);
+        await show('Coastal Flood Warning');
+        check('spec163: another alert closes Details', !scroll.visible);
+        settings.set_boolean('glance-hide-details', false);
+        source._watchPasses = () => () => {};
+        source._lookup = async () => ({boarding: {time: new Date(time + 600000), gate: 'B12'}});
+        events.push({id: 'spec163-flight', summary: 'Flight to Denver (UA 1234)',
+            date: new Date(time + 3600000), end: new Date(time + 7200000)});
+        eventSource.emit('changed');
+        await until('boarding keeps the urgent look without danger', () => source.current.kind === 'boarding' &&
+            surfaces.every(actor => urgent(actor) && !hasDangerClass(actor)));
+        events.length = 0;
+        eventSource.emit('changed');
+        settings.set_boolean('glance-hide-details', true);
+        await until('the warning returns', () => source.current.alert?.event === 'Coastal Flood Warning');
+        menu.close(false);
+        board.hide();
+        shield.lock(false);
+        const locked = () => lockFeature._locks.get(shield._dialog);
+        await until('warning below the lock weather', () => locked()?._glanceBelow.actor.visible &&
+            locked()._weather.actor.visible && spec121BadgeText(locked()._glanceBelow.actor) === source.current.lockBelow.text);
+        check('spec163: the lock warning uses the ordinary badge', !hasDangerClass(locked()._glanceBelow.actor));
+        await wait(1500);
+        await shot('spec163-lock-warning', global.stage, 0);
+        const count = requests;
+        const warning = source.current.state.alert;
+        time += 31 * 60000;
+        alerts.changed();
+        check('spec163: the older warning stays below weather', source.current.kind === 'alert' &&
+            locked()._glanceBelow.actor.visible && locked()._weather.actor.visible);
+        alerts._alerts = [{...warning, level: 'notice', event: 'Dense Fog Advisory'}];
+        alerts.changed();
+        check('spec163: a notice stays off the lock screen', !locked()._glanceBelow.actor.visible &&
+            !locked()._glance.actor.visible && locked()._weather.actor.visible);
+        const danger = {...warning, level: 'danger', event: 'Tornado Warning'};
+        alerts._alerts = [danger];
+        alerts.changed();
+        await until('danger replaces the lock weather', () => urgent(locked()._glance.actor) && hasDangerClass(locked()._glance.actor) &&
+            !locked()._weather.actor.visible && spec121BadgeText(locked()._glance.actor) === source.current.lockLine.text);
+        await wait(1500);
+        await shot('spec163-lock-danger', global.stage, 0);
+        check('spec163: no requests or actions on the lock screen', requests === count && !source.current.action);
+        shield.deactivate(false);
+        await until('unlocked', () => !shield.locked && Main.sessionMode.currentMode === 'user');
+        settings.set_boolean('glance-weather-alerts', false);
+        time = now + 30 * 60000;
+        const rain = GWeather.ConditionPhenomenon.RAIN;
+        const forecast = (offset, phenomenon) => ({...client.info, is_daytime: () => true,
+            get_icon_name: () => 'weather-showers', get_value_update: () => [true, now / 1000 + offset * 3600],
+            get_value_conditions: () => [true, phenomenon, GWeather.ConditionQualifier.NONE]});
+        client.info.get_forecast_list = () => [forecast(0, rain), forecast(1, GWeather.ConditionPhenomenon.DRIZZLE),
+            forecast(2, rain), forecast(3, rain)];
+        source._rain = {update: () => new Map([[now + 7200000, 5]]), destroy() {}};
+        source._sync(new Date(time));
+        check('spec163: the first stronger hour is reflected at a glance', source.current.widgetTitle === 'Rain' &&
+            source.current.widgetDetail.startsWith('Heavy from about '));
+        await spec163Sky(ext, check);
+    } finally {
+        if (shield.locked)
+            shield.deactivate(false);
+        menu.close(false);
+        board.destroy();
+        calendar._panel?.remove_style_class_name('chromeos-calendar-light');
+        Gio.AppInfo.launch_default_for_uri_async = launch;
+        WeatherBadge.prototype._sync = syncWeather;
+        alerts.destroy();
+        Object.assign(source, previous);
+        restoreEvents?.();
+        for (const [object, key, value] of saved) {
+            if (value)
+                object.set_value(key, value);
+            else
+                object.reset(key);
+        }
+        Main.panel.statusArea.dateMenu._weatherItem._weatherClient.emit('changed');
+    }
+}
+
+export {spec121Glance, spec121Greeter, spec121Leave, spec121MoreSources, spec121Revisions, spec163Alerts};

@@ -8,13 +8,28 @@ anything about you. It goes online or talks to other devices only for the things
   include anything about you, though GitHub sees your IP address, as with any website you visit.
   You can turn it off with **Check for updates automatically** in
   Andromeda Settings > About.
+- **Fedora updates** are checked about every 6 hours while you're signed in, and downloaded in the background, through
+  Fedora's own update service and the software sources set up on your computer. This waits while you're on a metered
+  connection or in Power Saver. Updates are only installed when you restart or power off, and you can choose to skip
+  them. The servers see your IP address, as when you update any other way. You can turn it off with **Update Fedora in
+  the background** in Andromeda Settings > About.
 - **Screen saver pictures** are downloaded from GitHub once you pick a screen saver that needs them,
   and again if an update brings new ones. The screen saver is on by default, with one that needs no download.
   The download doesn't include anything about you, though GitHub sees your IP address.
   Uninstall removes the downloaded pictures.
 - **Weather** comes from GNOME's own weather service, the same one GNOME's clock uses. GNOME asks
   MET Norway (the Norwegian Meteorological Institute), OpenWeatherMap and aviation weather reports
-  (METAR) for the weather at your weather location, or in a city you search for in the app drawer. Andromeda adds no weather sources of its own.
+  (METAR) for the weather at your weather location, or in a city you search for in the app drawer.
+- **Weather warnings** ask the US National Weather Service, at `api.weather.gov`, for warnings at your weather location,
+  rounded to about 1 km (half a mile). This happens about every 5 minutes, every 15 in Power Saver and every 30 on a metered
+  connection, and not while your screen is locked. Nothing is sent if your weather location is outside the US and its
+  territories, or if you haven't set one. The Weather Service sees your IP address and your Andromeda version. **Full alert** opens
+  `forecast.weather.gov` for the same rounded location in your browser. It's on by default. You can turn it off with
+  **Weather warnings** in Andromeda Settings > Top Bar.
+- **Rain strength** asks MET Norway, at `api.met.no`, how much rain is coming when the forecast for the next hours has
+  some, at most about every 30 minutes and not while your screen is locked. It sends your weather location, rounded the same
+  way, your Andromeda version and a link to Andromeda's GitHub page so they can reach the project. MET Norway sees your IP
+  address. The **Weather warnings** switch doesn't turn this off.
 - **At a Glance** reads your calendar, and on the day of a flight any boarding passes in Downloads, on this
   computer only. Pressing **Map** on an event opens its address in GNOME Maps or, if that isn't installed,
   on openstreetmap.org in your browser. **Time to leave** is a separate, optional part of At a Glance.

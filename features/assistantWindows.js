@@ -11,7 +11,6 @@ import {findChromiumBrowser} from '../lib/chromiumBrowser.js';
 import {scopedCommand} from '../lib/helperScope.js';
 import {WebWindowPlacement} from '../lib/webWindowPlacement.js';
 import {handoffFailureReason} from '../lib/handoffScript.js';
-import {isHiddenPlayerWindow} from '../lib/hiddenWindows.js';
 import {LOCAL_APPLICATION_ID, LOCAL_IMAGE_LIMIT, removeSelections, selectionFile} from '../lib/localModelHandoff.js';
 import {AssistantDesktopEntries, desktopEntryBrowser, ensureDesktopEntry} from '../lib/magicPointerDesktopEntry.js';
 import {isUserSession} from '../lib/sessionMode.js';
@@ -586,14 +585,14 @@ export class AssistantWindows {
         const monitor = placement ? {index: placement.monitor} : Main.layoutManager.currentMonitor;
         placement ??= this._webWindowRect(monitor, helper.engine === 'local');
         const chromium = helper.engine === 'chromium';
-        const identify = window => !isHiddenPlayerWindow(window) && window.get_window_type() === Meta.WindowType.NORMAL &&
+        const identify = window => window.get_window_type() === Meta.WindowType.NORMAL &&
             !window.get_transient_for() && !this._webReservations.has(window) &&
             ![...this._chromiumWindows.values()].some(entry => entry.window === window) && (chromium
             ? helper.pid && window.get_pid() === helper.pid
             : matchesGtkWindow(window, provider, helper));
         const existing = chromium ? this._chromiumWindows.get(provider.id)?.window
             : global.display.list_all_windows().find(identify);
-        if (existing && !isHiddenPlayerWindow(existing)) {
+        if (existing) {
             existing.unminimize();
             Main.activateWindow(existing);
             onMapped?.();
@@ -655,8 +654,7 @@ export class AssistantWindows {
                 // A remapped window can be unmanaged before this later runs; restacking it
                 // then fails mutter's stack_position assertion.
                 if (this._webPlacements.get(key) !== watch || this._disposed ||
-                    watch.selected !== window || !this._webReservations.has(window) || !candidates.has(window) ||
-                    isHiddenPlayerWindow(window))
+                    watch.selected !== window || !this._webReservations.has(window) || !candidates.has(window))
                     return GLib.SOURCE_REMOVE;
                 if (chromium) {
                     const signal = window.connect('unmanaged', () => {
@@ -685,8 +683,6 @@ export class AssistantWindows {
         };
         watch.check = checkCandidates;
         watch.created = global.display.connect('window-created', (_display, window) => {
-            if (isHiddenPlayerWindow(window))
-                return;
             const candidate = {created: ++watch.creationSerial, mapped: false, placed: false, signals: []};
             candidates.set(window, candidate);
             candidate.early = helper.placementWindows.get(window);

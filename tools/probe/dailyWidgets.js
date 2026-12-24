@@ -566,6 +566,10 @@ export async function dailyWidgets(ext, check, {mode, paintFrame, poll, probeDes
         const screen = widgetDefinition('screen-time'), breaks = widgetDefinition('breaks');
         const [preview, previewFrame] = place(screen, {w: 2, h: 2}, 0, true);
         await settle();
+        const wellbeingIcon = 'org.gnome.Settings-wellbeing-symbolic';
+        check('daily widgets: picker uses the Wellbeing icon',
+            KINDS.every(kind => widgetDefinition(kind).fallbackIcon === wellbeingIcon) &&
+            new St.IconTheme().has_icon(wellbeingIcon));
         check('daily widgets: picker shows its sample without a source', preview.accessible_name.includes('4 hr 12 min') &&
             !fixture.connected() && !source._timer);
         previewFrame.destroy();

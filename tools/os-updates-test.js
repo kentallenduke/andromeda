@@ -3,10 +3,12 @@ import GLib from 'gi://GLib';
 
 import {io} from '../lib/appColors.js';
 import {Dnf5, DNF_NAME, DNF_PATH, dnf5Activatable, dnf5NotAuthorized, waitForOfflineDownload} from '../lib/dnf5.js';
-import {CHECK_TIMING, DownloadProgress, offlineUpdateKind, osNames, osUpdateAboutView, osUpdateCanCheck, osUpdateDue,
-    osUpdatePillView, osUpdateSnooze, osUpdateSnoozed, osUpdateState, transactionUpdateCount,
-    updatePillPosition} from '../lib/osUpdates.js';
+import {CHECK_TIMING, DownloadProgress, offlineUpdateKind, osNames, osUpdateAboutView, osUpdateDue,
+    applyOfflineStatus, authorizationRefused, backgroundDownload, lastFullUpdate, reminderDue, skipUpdate, skipUpdatePlan,
+    updateMenuRows, updateDialog, osUpdateState, matchesExitType, reminderDelay,
+    osUpdatesSwitchTitle, reminderTitle, REMINDER_CHOICES, OS_UPDATES_SWITCH_SUBTITLE, REMINDER_SUBTITLE} from '../lib/osUpdates.js';
 import {andromedaUpdatePhase, updateChipView} from '../lib/updateView.js';
+import {updateGIcon} from '../lib/updateIcons.js';
 import {removeTempTree} from './temp-dir-test-utils.js';
 
 function assert(condition, message) {
@@ -17,10 +19,8 @@ function assert(condition, message) {
 const ready = {status: 'download-complete', cmd_line: 'dnf5daemon-server', target_releasever: '45', system_releasever: '45'};
 const failed = {status: 'transaction-incomplete'};
 const downloadFailure = 'download:123';
-const state = {status: {}, count: 295, security: 26, readyCount: 281, size: 1_700_000_000, mtime: '20.1', checkedAt: 100};
+const state = {status: {}, count: 295, security: 26, size: 1_700_000_000, mtime: '20.1', checkedAt: 100};
 const names = osNames('Fedora Linux');
-const view = (overrides = {}, options = {}) =>
-    osUpdatePillView({...state, ...overrides}, {names, software: true, formatSize: GLib.format_size, ...options});
 const about = (overrides = {}, options = {}) =>
     osUpdateAboutView({...state, ...overrides}, {names, software: true, now: 400, ...options});
 const labels = actions => actions.map(({label}) => label).join('|');
@@ -33,86 +33,138 @@ assert(CHECK_TIMING.foreignIdle === 60 && CHECK_TIMING.packages === 10 &&
     osUpdateDue({started: 6, attempted: null, packagesDue: 30}) === 30 &&
     osUpdateDue({started: 6, attempted: null, packagesDue: 200}) === 186,
 'The earlier of database debounce and regular check is due');
-assert(updatePillPosition(['fedora', 'share', 'settings'], 'settings', 'fedora', false) === 0 &&
-    updatePillPosition(['andromeda', 'share', 'settings'], 'settings', 'andromeda', true) === 1 &&
-    updatePillPosition(['share', 'settings'], 'settings', undefined, true) === 1,
-'Pills enter beside their peer even with Swoop Share, and fall back to Quick Settings');
-const canCheck = {available: true, metered: false, powerSaver: false, locked: false};
-assert(osUpdateCanCheck(canCheck), 'The due check runs on an unmetered network');
-for (const key in canCheck)
-    assert(!osUpdateCanCheck({...canCheck, [key]: !canCheck[key]}), `Defer a due check for ${key}`);
-assert(osUpdateSnooze(6) === 86406 && osUpdateSnoozed(86405, 86406) && !osUpdateSnoozed(86406, 86406),
-    'Snooze lasts 24 hours and expires at the stored end time');
-
-assert(offlineUpdateKind(ready) === 'ready' && offlineUpdateKind({...ready, status: 'ready'}) === 'ready',
-    'Both daemon-ready states are offers');
-for (const status of [{...ready, target_releasever: '46'}, {...ready, cmd_line: 'dnf5 upgrade --offline'}])
-    assert(osUpdateState({...state, status}).phase === 'idle', 'Other offline jobs block the available pill');
-assert(osUpdateState({...state, status: {status: 'download-incomplete'}}).phase === 'available', 'External incomplete downloads are ignored');
-assert(osUpdateState({...state, status: ready}).phase === 'ready', 'New offers never displace prepared updates');
-assert(osUpdateState({...state, status: failed, downloading: true}).phase === 'downloading', 'Our download wins');
-assert(osUpdateState({...state, status: ready, downloadFailure}).failure === 'download', 'An undismissed download failure wins');
-assert(osUpdateState({...state, status: failed}).key === 'install:20.1' &&
-    osUpdateState({...state, status: failed}, 'install:20.1').phase === 'available' &&
-    osUpdateState({...state, status: failed, mtime: '20.2'}, 'install:20.1').phase === 'failed',
-'An install failure is dismissed by its state file modification time');
-assert(osUpdateState({...state, downloadFailure}, downloadFailure).phase === 'available',
-    'Only the matching download failure is dismissed');
-const retried = {status: failed, retriedInstall: 'install:20.1', downloadFailure};
-assert(osUpdateState({...state, ...retried}).failure === 'download' &&
-    osUpdateState({...state, ...retried, mtime: '20.2'}).failure === 'install' &&
-    view({...retried, dismissedDownload: downloadFailure}, {dismissed: 'install:20.1'}).phase === 'available',
-'Retry and later download dismissal leave the old install failure dismissed');
-assert(transactionUpdateCount({rpms: [{action: 'Upgrade'}, {action: 'Install'}, {action: 'Downgrade'},
-    {action: 'Remove'}, {action: 'Reinstall'}, null]}) === 3 && transactionUpdateCount(null) === 0,
-'Count only packages installed, upgraded or downgraded by the prepared transaction');
-
-for (const [overrides, options, icon, label, accessibleName, meta, title, body, buttons] of [
-    [{}, {}, 'folder-download-symbolic', 'Update Fedora', 'Fedora updates available',
-        'Fedora Linux', 'Update available', '295 updates, including 26 security fixes.', 'Details|Later|Update'],
-    [{}, {metered: true}, 'folder-download-symbolic', 'Update Fedora', 'Fedora updates available',
-        'Fedora Linux', 'Update available', `295 updates, including 26 security fixes. This connection is metered, and the download is ${GLib.format_size(state.size)}.`,
-        'Details|Later|Update Anyway'],
-    [{downloading: true, percent: 34}, {}, 'spinner', 'Fedora 34%', 'Downloading Fedora updates, 34 percent',
-        'Fedora Linux', 'Downloading updates', 'You can keep using your computer.', ''],
-    [{downloading: true, percent: null}, {}, 'spinner', 'Downloading', 'Downloading Fedora updates',
-        'Fedora Linux', 'Downloading updates', 'You can keep using your computer.', ''],
-    [{status: ready}, {}, 'system-reboot-symbolic', 'Restart to update', 'Fedora updates ready, restart to update',
-        'Fedora Linux', 'Ready to install', 'Your computer restarts to install 281 updates. Save your work first.', 'Later|Restart'],
-    [{status: ready}, {andromeda: 'installed'}, 'system-reboot-symbolic', 'Restart to update',
-        'Fedora and Andromeda updates ready, restart to update', 'Fedora Linux and Andromeda', 'Ready to install',
-        'One restart finishes both updates. Save your work first.', 'Later|Restart'],
-    [{status: ready}, {andromeda: 'busy'}, 'system-reboot-symbolic', 'Restart to update', 'Fedora updates ready, restart to update',
-        'Fedora Linux', 'Ready to install', "Andromeda is updating. You can restart when it's done.", 'Later'],
-    [{downloadFailure}, {}, 'dialog-error-symbolic', 'Fedora update failed', 'Fedora update failed',
-        'Fedora Linux', 'Update failed', "The download didn't finish. You can try again now.", 'Dismiss|Details|Try Again'],
-    [{status: failed}, {}, 'dialog-error-symbolic', 'Fedora update failed', 'Fedora update failed',
-        'Fedora Linux', 'Update failed', "The update didn't finish. You can try again now.", 'Dismiss|Details|Try Again'],
-]) {
-    const {chip, card} = view(overrides, options);
-    assert(chip.visible && chip.icon === icon && chip.label === label && chip.accessibleName === accessibleName &&
-        card.meta === meta && card.title === title && card.body === body && labels(card.actions) === buttons,
-    `Card and chip match the spec for ${title} / ${body}`);
+const now = 40 * 86400;
+for (const [interval, days] of [['day', 1], ['week', 7], ['month', 30]]) {
+    const lastUpdate = now - days * 86400;
+    assert(reminderDelay({lastUpdate}, interval, now - 1) === 1 && reminderDelay({lastUpdate}, interval, now) === 0 &&
+        reminderDelay({lastUpdate}, interval, now + 1) === 0 &&
+        reminderDue({lastUpdate}, interval, now) && !reminderDue({lastUpdate}, interval, now - 1),
+        `Reminder boundary for ${interval}`);
 }
-assert(view({count: 1, security: 1}).card.body === '1 update, including 1 security fix.' &&
-    view({count: 2, security: 0}).card.body === '2 updates.' &&
-    view({count: 1, security: 0}, {metered: true}).card.body === `1 update. This connection is metered, and the download is ${GLib.format_size(state.size)}.`,
-'Counts and metered warning use singular, plural and zero security forms');
-assert(view({status: ready, readyCount: 1}).card.body === 'Your computer restarts to install 1 update. Save your work first.' &&
-    view({status: ready, readyCount: 0}).card.body === 'Your computer restarts to install updates. Save your work first.',
-'Ready count can be a single update or unknown');
-assert(!view({status: ready}, {snoozed: true}).chip.visible && !view({count: 0}).card &&
-    labels(view({}, {software: false}).card.actions) === 'Later|Update', 'Respect snooze, idle and missing Software');
-const progress = view({downloading: true, percent: 34});
-assert(progress.chip.widthReserve === 'Fedora 100%' && progress.card.progress === 0.34 &&
-    progress.card.progressName === 'Fedora update progress', 'Progress and chip reserve the specified sizes');
-const waiting = view({downloading: true, percent: null});
-assert(waiting.chip.widthReserve === '' && waiting.card.progress === null, 'A foreign download has no progress or width reserve');
-const andromeda = {phase: 'installed'};
-assert(andromedaUpdatePhase(andromeda, 'old', 'new') === 'installed' &&
-    !updateChipView(andromeda, 'old', 'new', {fedoraReady: true}).chip.visible &&
-    updateChipView(andromeda, 'old', 'new', {fedoraReady: false}).chip.label === 'Log out to finish',
-'Fedora readiness hides only the pending Andromeda logout and snoozing restores it');
+assert(reminderDelay({}, 'week', now) === 0 && reminderDelay({lastUpdate: now, urgent: true}, 'month', now) === 0,
+    'Missing history and urgent security updates are due immediately');
+const transaction = (end, count, status = 'Ok') => ({
+    end: new GLib.Variant('x', end), status: new GLib.Variant('s', status),
+    upgraded: new GLib.Variant('aa{sv}', Array.from({length: count}, () => ({name: new GLib.Variant('s', 'pkg')}))),
+});
+const history = rows => new GLib.Variant('aa{sv}', rows);
+assert(lastFullUpdate(history([transaction(40, 20, 'Error'), transaction(30, 9),
+    transaction(20, 10), transaction(10, 11)])) === 20, 'Only the newest successful upgrade of at least ten counts');
+assert(lastFullUpdate(history([transaction(30, 9), transaction(30, 1)])) === 0 &&
+    lastFullUpdate(history([])) === 0, 'Small transactions stay separate even when they end in the same second');
+const conditions = {available: true, metered: false, locked: false, powerSaver: false};
+const auto = (data, network = {}) => backgroundDownload({...state, ...data}, {...conditions, ...network}, 'week', now);
+assert(auto({}) && !auto({lastUpdate: now}) && !auto({unauthorized: true}) && !auto({status: ready}) &&
+    !auto({}, {metered: true}) && !auto({}, {locked: true}) && !auto({}, {powerSaver: true}) && !auto({}, {available: false}),
+'Background downloads require due updates, rights and suitable conditions');
+assert(!auto({status: failed, mtime: now - 86399}) && auto({status: failed, mtime: now - 86400}),
+    'A failed installation waits one day');
+const retry = {...state, status: failed, mtime: now - 86399, retriedInstall: now - 86399};
+authorizationRefused(retry, true);
+assert(osUpdateState(retry).failure === 'install' && !auto(retry) && auto({...retry, mtime: now - 86400}),
+    'Dismissing Try Again restores the failed install and its one-day background delay');
+for (const lastUpdate of [now, 0]) {
+    const session = {...state};
+    const cancellable = new Gio.Cancellable();
+    let reads = 0;
+    const client = {async lastUpdate() {
+        reads++;
+        return lastUpdate;
+    }};
+    await applyOfflineStatus(session, {}, 0, client, cancellable);
+    assert(!reads, 'An idle status needs no history lookup');
+    const pending = applyOfflineStatus(session, ready, 0, client, cancellable);
+    assert(osUpdateState(session).phase !== 'ready', 'A prepared update waits for history before publication');
+    await pending;
+    assert(osUpdateState(session).phase === 'ready' && reminderDue(session, 'week', now) === !lastUpdate,
+        'The first ready status uses recent history and treats a zero result as due');
+    await applyOfflineStatus(session, ready, 0, client, cancellable);
+    assert(reads === 1, 'A completed history lookup, including zero, is reused');
+}
+assert(osUpdateState({...state, status: ready, downloadFailure}).phase === 'ready' &&
+    osUpdateState({...state, status: ready, downloading: true}).phase === 'downloading' &&
+    osUpdateState({...state, status: {...ready, target_releasever: '46'}}).phase === 'idle',
+'Downloads take precedence and only eligible offline updates are ready');
+const capabilities = {canRestart: true, canPowerOff: false};
+for (const action of ['reboot', 'poweroff']) {
+    const plain = skipUpdatePlan(action, false, true);
+    const pendingPlan = skipUpdatePlan(action, true, true);
+    const unavailable = skipUpdatePlan(action, true, false);
+    assert(!plain.unschedule && plain.choice === `skip-${action}` && pendingPlan.unschedule &&
+        pendingPlan.choice === plain.choice && !unavailable.unschedule && unavailable.choice === null,
+    `Only a pending, cancellable update needs a daemon call for ${action}`);
+    const calls = [];
+    const skip = (pending, unschedule) => skipUpdate(action, pending, unschedule,
+        choice => calls.push(choice), () => calls.push('activate'));
+    const expected = `skip-${action},activate`;
+    const done = skip(false, () => calls.push('daemon'));
+    assert(calls.join() === expected, `Plain ${action} activates synchronously without the daemon`);
+    await done;
+    calls.length = 0;
+    const pending = skip(true, async () => {
+        calls.push('unschedule');
+        return 'done';
+    });
+    assert(calls.join() === 'unschedule', `Pending ${action} waits for cancellation`);
+    await pending;
+    assert(calls.join() === `unschedule,${expected}`, `Pending ${action} arms after cancellation`);
+    calls.length = 0;
+    await skip(true, null);
+    assert(calls.join() === 'activate', `Unavailable cancellation opens the stock ${action} dialog`);
+    calls.length = 0;
+    await skip(true, () => 'refused');
+    assert(calls.join() === 'activate', `A still pending update opens the stock ${action} dialog`);
+    calls.length = 0;
+    await skip(true, () => { throw new Error('Daemon unavailable'); });
+    assert(calls.join() === 'activate', `Failed cancellation still opens the stock ${action} dialog`);
+    calls.length = 0;
+    await skip(true, () => 'expired');
+    assert(!calls.length, `Expired cancellation drops ${action}`);
+}
+for (const choice of ['reboot', 'poweroff', 'skip-reboot', 'skip-poweroff', 'firmware']) {
+    const types = choice === 'skip-poweroff' ? [1] : [2, 3];
+    for (const type of [0, 1, 2, 3])
+        assert(matchesExitType(choice, type) === types.includes(type), `Dialog type ${type} for ${choice}`);
+}
+assert(!updateMenuRows({ready: false}, capabilities).length, 'No extra actions before ready');
+const files = new Set();
+for (const kind of ['update', 'power', 'restart']) {
+    for (const ring of [true, false]) {
+        const icon = updateGIcon(kind, ring);
+        assert(icon instanceof Gio.FileIcon && icon.get_file().query_exists(null) && icon === updateGIcon(kind, ring),
+            `Cached file icon for ${kind} with ring ${ring}`);
+        files.add(icon.get_file().get_path());
+    }
+}
+assert(files.size === 6, 'Each kind and ring combination has its own file');
+for (const busy of [true, false]) {
+    const rows = updateMenuRows({ready: true, due: false, busy}, capabilities);
+    assert(labels(rows) === 'Update and restart|Update and power off' && rows[0].visible && !rows[1].visible &&
+        rows.every(row => row.sensitive === !busy) && rows[0].icon === 'restart' && rows[1].icon === 'power',
+    'Capabilities and Andromeda activity gate each menu row');
+}
+for (const [choice, button, description] of [
+    ['reboot', 'Update and restart', 'This device will restart and install updates in 10 seconds.'],
+    ['poweroff', 'Update and power off', 'This device will install updates and power off in 10 seconds.'],
+    ['skip-reboot', 'Restart', 'This device will restart automatically in 10 seconds. The update will wait until later.'],
+    ['skip-poweroff', 'Power off', 'This device will power off automatically in 10 seconds. The update will wait until later.'],
+]) {
+    const dialog = updateDialog(choice, '10 seconds', false, false);
+    const blocked = updateDialog(choice, '10 seconds', false, true);
+    assert(dialog.icon === (choice.startsWith('skip') ? null : choice === 'reboot' ? 'restart' : 'power'),
+        `Icon kind for ${choice}`);
+    assert(dialog.title === `${button}?` && dialog.description === description && dialog.button === button &&
+        blocked.button === `${button} anyway` && blocked.title === (choice.endsWith('reboot') ?
+            'Apps are blocking restart' : 'Apps are blocking power off'), `Dialog for ${choice}`);
+    assert(updateDialog(choice, '', true, false).description.includes('signs everyone out'), 'Other people are warned');
+}
+assert(osUpdatesSwitchTitle(names.short) === 'Update Fedora in the background' &&
+    reminderTitle(names.short) === 'Remind me about Fedora updates' && Object.values(REMINDER_CHOICES).join() ===
+    'Every day,Every week,Every month' && REMINDER_SUBTITLE === 'Important security fixes show the dot right away' &&
+    OS_UPDATES_SWITCH_SUBTITLE === "Downloads updates and shows a yellow dot by the battery when they're ready",
+'About settings use the background update wording');
+assert(updateChipView({phase: 'installed'}, 'old', 'new').chip.label === 'Log out to finish',
+    'Andromeda always offers logout when installed');
 for (const phase of ['downloading', 'building', 'installing'])
     assert(andromedaUpdatePhase({phase}, 'same', 'same') === 'busy', `Andromeda is busy while ${phase}`);
 
@@ -124,13 +176,13 @@ for (const [overrides, title, subtitle, buttons, busy = false] of [
     [{downloading: true, percent: 34}, 'Downloading Fedora Linux updates', '34%', ''],
     [{downloading: true, percent: null}, 'Downloading Fedora Linux updates', '', ''],
     [{status: ready}, 'Fedora Linux is ready to update', 'Your computer restarts to install the updates.', 'Restart'],
-    [{downloadFailure}, 'Fedora Linux update failed', "The download didn't finish. You can try again now.", 'Details|Try Again'],
+    [{downloadFailure}, 'Fedora Linux update failed', "The download didn't finish. Andromeda will try again later.", 'Details|Try Again'],
     [{status: failed}, 'Fedora Linux update failed', "The update didn't finish. You can try again now.", 'Details|Try Again'],
     [{checkFailed: true}, 'Fedora Linux updates', 'Could not check for updates.', 'Check Now'],
 ]) {
-    const row = about(overrides, {snoozed: true, dismissed: downloadFailure});
+    const row = about(overrides);
     assert(row.title === title && row.subtitle === subtitle && labels(row.actions) === buttons && row.busy === busy,
-        `About matches the spec for ${title} / ${subtitle} independently of chip dismissal`);
+        `About matches the spec for ${title} / ${subtitle}`);
 }
 assert(labels(about({}, {software: false}).actions) === 'Update' &&
     !about({status: ready}, {andromeda: 'busy'}).sensitive, 'Settings shares the Details and Restart safety gates');
@@ -145,7 +197,7 @@ assert(bytes('a', 50) === 34 && add('c', 100) === 34 && done('a', 2) === 34,
     'Late items, retries and failed items do not send progress backwards or fill the item');
 assert(done('a', 0) === 50 && done('b', 1) === 66 && done('c', 0) === 99 && bytes('c', 0) === 99,
     'Completed and cached items contribute full bytes, and download caps at 99');
-print('PASS: OS update views, precedence, scheduling, failure identity and download progress');
+print('PASS: OS update views, precedence, scheduling, reminders and download progress');
 
 // Keep the wire assertions runnable where private Unix sockets are blocked.
 async function variantClientTest() {
@@ -156,6 +208,7 @@ async function variantClientTest() {
     let progressCallback, closeReply, subscribed, unsubscribed;
     let pending = false;
     let schedule = true;
+    let finish = true;
     let emptyResolve = false;
     const emit = (name, params) => progressCallback(null, DNF_NAME, path, `${DNF_NAME}.Base`, name, params);
     const responses = {
@@ -171,10 +224,19 @@ async function variantClientTest() {
                 options.lookup_value('scope', null).get_string()[0] === 'upgrades', 'Package list wire options');
             return v('(aa{sv})', [[{nevra: v('s', 'package'), download_size: v('t', 17)}]]);
         },
+        'History.list': params => {
+            const options = params.get_child_value(0);
+            const since = options.lookup_value('since', null);
+            assert(since.get_type_string() === 'x' &&
+                Math.abs(since.get_int64() - (GLib.get_real_time() / GLib.USEC_PER_SEC - 31 * 86400)) < 2 &&
+                options.lookup_value('transaction_attrs', null).get_strv().join() === 'end,status' &&
+                options.lookup_value('package_attrs', null).get_strv().join() === 'name', 'History list wire options');
+            return v('(aa{sv})', [[transaction(123, 10)]]);
+        },
         'Advisory.list': params => {
             assert(params.get_child_value(0).lookup_value('availability', null).get_string()[0] === 'updates',
                 'Advisory list requests only updates');
-            return v('(aa{sv})', [[{type: v('s', 'security')}, {type: v('s', 'bugfix')}]]);
+            return v('(aa{sv})', [[{type: v('s', 'security'), severity: v('s', 'Important')}, {type: v('s', 'bugfix')}]]);
         },
         upgrade: params => {
             assert(params.get_type_string() === '(asa{sv})', 'upgrade takes specs and options');
@@ -190,6 +252,11 @@ async function variantClientTest() {
             emit('download_progress', v('(osxx)', [path, 'pkg', 100, 34]));
             emit('download_end', v('(osus)', [path, 'pkg', 0, '']));
             return unit();
+        },
+        set_finish_action_with_options: params => {
+            assert(params.recursiveUnpack()[1].interactive, 'Finish action is interactive');
+            seen.push(params.recursiveUnpack()[0]);
+            return v('(bs)', [finish, '']);
         },
         schedule_for_next_boot: params => {
             assert(params.get_child_value(0).lookup_value('interactive', null).get_boolean(), 'Schedule is interactive');
@@ -222,9 +289,11 @@ async function variantClientTest() {
         signal_unsubscribe(id) { unsubscribed = id === 1; },
     };
     const client = new Dnf5(bus);
+    assert(await client.lastUpdate(new Gio.Cancellable()) === 123, 'History supplies the last full update');
+    closeReply();
     const result = await client.check(status => assert(status.status === ready.status, 'Status dictionary is recursively unpacked'),
         new Gio.Cancellable());
-    assert(result.count === 1 && result.size === 17 && result.security === 1, 'Package and advisory counts use the requested attributes');
+    assert(result.count === 1 && result.size === 17 && result.security === 1 && result.urgent, 'Package and advisory counts use the requested attributes');
     closeReply();
     const values = [];
     assert(await client.prepare(value => values.push(value)) && subscribed && unsubscribed && values.join() === '34,99',
@@ -243,12 +312,25 @@ async function variantClientTest() {
         reboots++;
         throw new Error('Canceled');
     };
-    await client.restart(reboot, () => true);
+    await client.restart(reboot, () => true, 'poweroff');
+    assert(seen.slice(-7).join() === 'poweroff,schedule_for_next_boot,cancel_with_options,set_finish_action_with_options,reboot,get_status,close_session',
+        'Power off resets to reboot after cancellation');
     assert(seen.includes('cancel_with_options') && !pending && reboots === 1, 'Reboot cancellation rolls back the schedule');
     closeReply();
     schedule = false;
     await client.restart(reboot, () => true);
     assert(reboots === 1 && seen.at(-2) === 'get_status', 'Schedule failure refreshes state and skips reboot');
+    closeReply();
+    finish = false;
+    await client.restart(reboot, () => true, 'poweroff');
+    assert(reboots === 1 && seen.at(-2) === 'get_status', 'Finish action failure prevents the restart');
+    closeReply();
+    pending = true;
+    await client.unschedule();
+    assert(!pending && seen.at(-3) === 'cancel_with_options', 'Plain power actions unschedule a pending transaction');
+    closeReply();
+    await client.unschedule();
+    assert(seen.at(-2) === 'get_status' && seen.at(-3) === 'open_session', 'Leave a prepared download alone');
     closeReply();
     print('PASS: dnf5 call signatures, progress filtering and restart rollback with deferred session close');
 }
@@ -344,18 +426,34 @@ async function exerciseClient(bus) {
     assert(await dnf5Activatable(bus, cancellable), 'ListActivatableNames recognizes the private daemon');
     const result = await client.check(status => assert(!status.pending && !status.status, 'Check starts with status'), cancellable);
     assert(result.count === 295 && result.security === 26 && result.size === state.size, 'Package and advisory variants are handled');
+    const recent = Math.floor(GLib.get_real_time() / GLib.USEC_PER_SEC);
+    await scenario({history: [{end: recent, upgraded: 12, status: 'Error'}, {end: recent - 1, installed: 20, upgraded: 1},
+        {end: recent - 2, upgraded: 10}], severity: 'CRITICAL'});
+    assert(await client.lastUpdate(cancellable) === recent - 2 && (await client.check(() => {}, cancellable)).urgent,
+        'The private daemon supplies history and urgent severity');
+    await scenario({history: [{end: recent - 32 * 86400, upgraded: 10}]});
+    assert(await client.lastUpdate(cancellable) === 0, 'Updates outside the history window are due');
+    await scenario({historyError: true, unauthorized: true});
+    assert(await client.lastUpdate(cancellable) === 0, 'Missing history is due');
+    try {
+        await client.prepare(() => {}, {interactive: false});
+        throw new Error('Unexpected authorization');
+    } catch (error) {
+        assert(dnf5NotAuthorized(error), 'Automatic downloads never prompt');
+    }
     await scenario({advisoryError: true});
     const noSecurity = await client.check(() => {}, cancellable);
     assert(noSecurity.count === 295 && noSecurity.security === 0, 'An advisory error preserves the package count');
 
+    const before = (await getCalls()).do_transaction;
     await scenario({foreignDownload: true});
     assert((await client.status(null)).status === 'download-incomplete', 'The fixture can start a foreign download');
     await control('WriteForeignPackage');
     await control('FinishForeignDownload');
-    assert(offlineUpdateKind(await client.status(null)) === 'ready' && !(await getCalls()).do_transaction,
+    assert(offlineUpdateKind(await client.status(null)) === 'ready' && (await getCalls()).do_transaction === before,
         'The fixture can finish a download independently of our transactions');
     await scenario({emptyResolve: true});
-    assert(!await client.prepare(() => {}) && !(await getCalls()).do_transaction, 'An empty resolve never runs a transaction');
+    assert(!await client.prepare(() => {}) && (await getCalls()).do_transaction === before, 'An empty resolve never runs a transaction');
     assert((await client.check(() => {}, cancellable)).count === 0, 'Held-back upgrades are not offered');
     await scenario({resolveError: true});
     const unresolved = await client.check(() => {}, cancellable);

@@ -69,7 +69,6 @@ import {deskName} from '../lib/desksSettings.js';
 import {desktopHost, io, watchDesktop} from '../lib/desktopStore.js';
 import {confirmEmptyTrash, queryTrashCount} from '../lib/trash.js';
 import {sessionExit} from '../lib/sessionExit.js';
-import {hasOnlyHiddenPlayerWindows, isHiddenPlayerWindow, WindowParentWatch} from '../lib/hiddenWindows.js';
 import {spring} from '../lib/spring.js';
 import {notificationSourceAppId, rememberTaskbarNotificationRemoval, taskbarDotGeometry, taskbarDotShown, taskbarNotificationArrived,
     taskbarNotificationCounts, taskbarNotificationGlowAllowed, taskbarNumberGeometry, taskbarPhoneGlowAllowed,
@@ -233,7 +232,7 @@ function runningApp(app) {
     const id = app.get_id();
     if (id === SETTINGS_APP_ID)
         return appWindows(app).length > 0;
-    return app.state === Shell.AppState.RUNNING && !hasOnlyHiddenPlayerWindows(app) &&
+    return app.state === Shell.AppState.RUNNING &&
         (id !== EXTENSIONS_APP_ID || appWindows(app).length > 0);
 }
 
@@ -5517,7 +5516,7 @@ class Taskbar extends St.Widget {
     }
 
     _trackWindow(window) {
-        if (this._windows.has(window) || isHiddenPlayerWindow(window))
+        if (this._windows.has(window))
             return;
         this._windows.add(window);
         window.connectObject('position-changed', () => this._queueOverlap(),
@@ -5558,7 +5557,7 @@ class Taskbar extends St.Widget {
         const workspace = global.workspace_manager.get_active_workspace();
         const top = monitor.y + monitor.height - this._sizes.thickness * St.ThemeContext.get_for_stage(global.stage).scale_factor;
         return [...this._windows].some(window => {
-            if (isHiddenPlayerWindow(window) || window.get_monitor() !== this.monitorIndex || window.skip_taskbar || window.minimized ||
+            if (window.get_monitor() !== this.monitorIndex || window.skip_taskbar || window.minimized ||
                 !window.located_on_workspace(workspace) || !window.showing_on_its_workspace() ||
                 ![Meta.WindowType.NORMAL, Meta.WindowType.DIALOG, Meta.WindowType.MODAL_DIALOG]
                     .includes(window.get_window_type()))
@@ -7234,31 +7233,9 @@ export class TaskbarFeature {
                 this.queueApps();
             }, this);
         this._tracker.connectObject('notify::focus-app', () => this.queueApps(), this);
-        this._playerWindowsChanged = false;
-        this._windowParents = new WindowParentWatch(window => {
-            const hidden = isHiddenPlayerWindow(window);
-            if (hidden)
-                this._clearAttention(window);
-            else if (this._attentionWindows.has(window))
-                this._syncAttention();
-            for (const bar of this._bars) {
-                if (hidden)
-                    bar._untrackWindow(window);
-                else if (!bar._alwaysShow)
-                    bar._trackWindow(window);
-            }
-            // A player can leave the running list while the shelf is covered.
-            this._playerWindowsChanged ||= hidden;
-            this._previews._queueSync();
-            this.queueApps();
-            this.queueIconGeometry();
-        });
-        for (const window of global.display.list_all_windows()) {
-            this._windowParents.watch(window);
+        for (const window of global.display.list_all_windows())
             this._windowSizes.watch(window);
-        }
         global.display.connectObject('window-created', (_display, window) => {
-            this._windowParents.watch(window);
             this._windowSizes.watch(window);
             this._watchLaunchWindow(window);
             this.queueApps();
@@ -7483,7 +7460,7 @@ export class TaskbarFeature {
     _watchAttention(window) {
         const waiting = this._attentionWindows;
         const focus = global.display.focus_window;
-        if (waiting.has(window) || window.skip_taskbar || isHiddenPlayerWindow(window) ||
+        if (waiting.has(window) || window.skip_taskbar ||
             window === focus || window.find_root_ancestor() === focus ||
             ![Meta.WindowType.NORMAL, Meta.WindowType.DIALOG, Meta.WindowType.MODAL_DIALOG].includes(window.get_window_type()))
             return false;
@@ -7838,10 +7815,6 @@ export class TaskbarFeature {
         // The icon waited for this signal to know which effect runs.
         if (this._lampSelected)
             this.queueApps();
-        if (isHiddenPlayerWindow(window)) {
-            shellwm.completed_minimize(actor);
-            return;
-        }
         const settings = St.Settings.get();
         if (!this._enabled || !settings.enable_animations || settings.reducedMotion === St.ReducedMotion.REDUCE) {
             Main.wm._minimizeWindow(shellwm, actor);
@@ -8056,7 +8029,7 @@ export class TaskbarFeature {
         const settings = St.Settings.get();
         const interrupted = this._takeInterruptedLamp(actor);
         const [hasIcon, geometry] = window.get_icon_geometry();
-        const animate = hasIcon && !isHiddenPlayerWindow(window) && settings.enable_animations &&
+        const animate = hasIcon && settings.enable_animations &&
             settings.reducedMotion !== St.ReducedMotion.REDUCE;
         // Restore can start inside a click on the taskbar, so don't rebuild it here as minimize does.
         const sheet = animate ? interrupted?.sheet ??
@@ -8306,7 +8279,7 @@ export class TaskbarFeature {
     unlockItems() {
         return this._bars.filter(bar => bar.visible && !bar._hidden).flatMap(bar =>
             [...bar._allButtons()].filter(button => !button._inOverflow && button.visible &&
-                !button._overflowed && !button._titleHiding && button._slot.visible && !hasOnlyHiddenPlayerWindows(button.app)));
+                !button._overflowed && !button._titleHiding && button._slot.visible));
     }
 
     _cancelDrags() {
@@ -8597,12 +8570,6 @@ export class TaskbarFeature {
                     const activate = () => stock(...args);
                     if (!app)
                         return activate();
-                    if (action === 'shortcut' && hasOnlyHiddenPlayerWindows(app)) {
-                        Main.overview.hide();
-                        if (app.can_open_new_window())
-                            return this._activateWithFeedback(app, 'new-window', null, () => app.open_new_window(-1));
-                        return;
-                    }
                     return this._activateWithFeedback(app, action, null, activate);
                 });
             }
@@ -8615,14 +8582,6 @@ export class TaskbarFeature {
     }
 
     activateApp(app, source = null) {
-        if (app.get_windows().some(isHiddenPlayerWindow)) {
-            const window = appWindows(app)[0];
-            if (window)
-                return this._activateWithFeedback(app, 'click', source, () => Main.activateWindow(window));
-            if (app.can_open_new_window())
-                return this._activateWithFeedback(app, 'new-window', source, () => app.open_new_window(-1));
-            return;
-        }
         return this._activateWithFeedback(app, 'click', source, () => app.activate());
     }
 
@@ -8779,7 +8738,7 @@ export class TaskbarFeature {
         if (kind === 'nothing')
             return activate();
         const stockWindows = app.get_windows();
-        const stockSwitch = action === 'shortcut' || (action === 'click' && !stockWindows.some(isHiddenPlayerWindow));
+        const stockSwitch = action === 'shortcut' || action === 'click';
         const window = ownWindow || (stockSwitch ? stockWindows[0] : windows[0]);
         const animate = launchAnimationsEnabled();
         let record = null;
@@ -9301,7 +9260,7 @@ export class TaskbarFeature {
         if (!this._enabled || this._dragging)
             return;
         const drop = this._pendingDrop;
-        if (!drop && !this.interactive && !this._playerWindowsChanged)
+        if (!drop && !this.interactive)
             return;
         // Shell releases its drag actor and grab after emitting drag-end.
         if (drop && appDragActive(drop.source))
@@ -9315,7 +9274,6 @@ export class TaskbarFeature {
                     bar.clearDrop(bar._showTitles && bar._titlesDesk !== desk, false);
             }
         }
-        this._playerWindowsChanged = false;
         if (this._bars.some(bar => bar._showTitles))
             this._queueWindowTitle();
         if (drop)
@@ -9331,7 +9289,7 @@ export class TaskbarFeature {
         }
         const prefs = this._appSystem.lookup_app(EXTENSIONS_APP_ID);
         for (const window of prefs?.get_windows() ?? []) {
-            if (isHiddenPlayerWindow(window) || this._prefsWindows.has(window))
+            if (this._prefsWindows.has(window))
                 continue;
             const signals = [window.connect('notify::title', () => this.queueApps()), window.connect('unmanaged', () => {
                 for (const id of signals)
@@ -10040,7 +9998,6 @@ export class TaskbarFeature {
         if (this._drawer()?._gesture)
             this._drawer().close(false);
         this._runningApps.clear();
-        this._windowParents.destroy();
         sessionExit.disconnectObject(this);
         sessionExit.release(this);
         global.display.disconnectObject(this);

@@ -1256,7 +1256,7 @@ async function magicPointerActivation(ext, check) {
     }
 }
 
-function magicPointerPlacementReservations(windows, check, WebWindowPlacement, isHiddenPlayerWindow) {
+function magicPointerPlacementReservations(windows, check, WebWindowPlacement) {
     // Run the real methods with synchronous signals and deferred laters. Two map
     // handlers must never claim one window before either later has recorded it.
     let serial = 0;
@@ -1287,14 +1287,14 @@ function magicPointerPlacementReservations(windows, check, WebWindowPlacement, i
             ({x: 0, y: 0, width: 1920, height: 1080})})}};
     const methods = ['_watchWebWindow', '_webWindowRect', '_stopWebPlacement', '_stopWebHelper'].map(name => windows[name].toString());
     const meta = {LaterType: {BEFORE_REDRAW: 0}, WindowType: {NORMAL: 0}};
-    const EarlyPlacement = new Function('Gio', 'GLib', 'Meta', 'global', 'isHiddenPlayerWindow',
-        `return ${WebWindowPlacement};`)(Gio, GLib, meta, globals, isHiddenPlayerWindow);
+    const EarlyPlacement = new Function('Gio', 'GLib', 'Meta', 'global',
+        `return ${WebWindowPlacement};`)(Gio, GLib, meta, globals);
     const st = {ThemeContext: {get_for_stage: () => ({scale_factor: 1})}};
-    const Placement = new Function('GLib', 'Meta', 'Main', 'St', 'global', 'WebWindowPlacement', 'isHiddenPlayerWindow', 'closeHelperStreams',
+    const Placement = new Function('GLib', 'Meta', 'Main', 'St', 'global', 'WebWindowPlacement', 'closeHelperStreams',
         `return class {${methods.join('\n')}};`)(
         {PRIORITY_DEFAULT: 0, SOURCE_REMOVE: false, timeout_add: timeout, timeout_add_seconds: timeout,
             source_remove: id => sources.delete(id)}, meta, {activateWindow() {}, layoutManager: {currentMonitor: {index: 0}}},
-        st, globals, EarlyPlacement, isHiddenPlayerWindow, () => {});
+        st, globals, EarlyPlacement, () => {});
     const placement = new Placement();
     placement._helpers = new Map();
     placement._webPlacements = new Map();
@@ -1876,9 +1876,8 @@ async function magicPointerSelection(ext, check) {
         await until('Escape releases modal and bytes', () => !feature._active && !overlay._root &&
             !overlay._capture && !overlay._helper && cursorReleased() && !overlay._draft && Main.modalCount === modalCount);
         const {WebWindowPlacement} = await import(`file://${ext.path}/lib/webWindowPlacement.js`);
-        const {isHiddenPlayerWindow} = await import(`file://${ext.path}/lib/hiddenWindows.js`);
         const windows = overlay._assistantWindows;
-        magicPointerPlacementReservations(windows, check, WebWindowPlacement, isHiddenPlayerWindow);
+        magicPointerPlacementReservations(windows, check, WebWindowPlacement);
         // A GTK fixture exercises Chromium's PID placement without starting a browser.
         const placementHelper = {engine: 'chromium', placementWindows: new WeakMap()};
         const placementProvider = {id: 'probe-assistant', name: 'Unrelated title'};

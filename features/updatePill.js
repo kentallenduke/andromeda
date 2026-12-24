@@ -11,7 +11,6 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {stable, stableTree} from '../lib/a11y.js';
 import {NotificationCardContent, notificationDismissButton, notificationIconCircle,
     styleNotificationCardAction} from '../lib/notificationCardContent.js';
-import {updatePillPosition} from '../lib/osUpdates.js';
 import {closeAnchoredPopup, openAnchoredPopup} from '../lib/popupMotion.js';
 import {addSoftShadow, ShadowedBoxLayout} from '../lib/softShadow.js';
 import {topBarRect} from '../lib/topBars.js';
@@ -22,37 +21,7 @@ const vertical = Clutter.Orientation.VERTICAL;
 const center = Clutter.ActorAlign.CENTER;
 
 export const UPDATE_ROLE = 'andromeda-updater';
-export const OS_UPDATE_ROLE = 'andromeda-os-updates';
-
-// Only the pill instances subscribe. A publication can synchronously refresh the other pill.
-export const updatePills = {
-    fedoraReady: false,
-    andromeda: 'other',
-    openCard: null,
-    listeners: new Map(),
-
-    subscribe(owner, callback) {
-        this.listeners.set(owner, callback);
-    },
-
-    unsubscribe(owner) {
-        this.listeners.delete(owner);
-    },
-
-    publish(key, value) {
-        if (this[key] === value)
-            return;
-        this[key] = value;
-        for (const callback of this.listeners.values())
-            callback(key);
-    },
-};
-
 export class UpdatePill {
-    constructor(role) {
-        this._role = role;
-    }
-
     _enablePill() {
         global.display.connectObject('in-fullscreen-changed', () => this._refresh(),
             'workareas-changed', () => this._queuePosition(), this);
@@ -145,10 +114,8 @@ export class UpdatePill {
             [Clutter.KEY_Return, Clutter.KEY_KP_Enter, Clutter.KEY_space].includes(event.get_key_symbol())
                 ? toggle() : Clutter.EVENT_PROPAGATE, this);
         const {statusArea, _rightBox} = Main.panel;
-        const fedora = this._role === OS_UPDATE_ROLE;
-        const peer = statusArea[fedora ? UPDATE_ROLE : OS_UPDATE_ROLE]?.container;
-        const position = updatePillPosition(_rightBox.get_children(), statusArea.quickSettings.container, peer, fedora);
-        Main.panel.addToStatusArea(this._role, chip, position, 'right');
+        const position = Math.max(0, _rightBox.get_children().indexOf(statusArea.quickSettings.container));
+        Main.panel.addToStatusArea(UPDATE_ROLE, chip, position, 'right');
     }
 
     _syncChip({icon, label: text, accessibleName, widthReserve}) {
@@ -340,9 +307,6 @@ export class UpdatePill {
             return;
         if (this._cardOpen)
             return;
-        if (updatePills.openCard && updatePills.openCard !== this)
-            updatePills.openCard._closeCard(false);
-        updatePills.openCard = this;
         if (!this._card)
             this._createCard();
         const {actor} = this._card;
@@ -424,8 +388,6 @@ export class UpdatePill {
         if (this._unredirectHeld)
             global.compositor.enable_unredirect();
         this._unredirectHeld = false;
-        if (updatePills.openCard === this && !this._cardOpen)
-            updatePills.openCard = null;
     }
 
     _closeCard(animate = true, returnFocus = false) {

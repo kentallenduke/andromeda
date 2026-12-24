@@ -788,3 +788,8 @@ user saved (`desktop-logout.shorter-2026-12-22.oga`).
 Heard on headphones: Rev 26's sign-in fell 8 dB at 1.3 s. `stereo/desktop-login.oga` only, still 3.0 s, md5
 541406099b4a2f85ac8de9db2364684c, by the same script; it replaces Rev 26's file. Pushed on its own as "58 Rev 26" (282241628) and
 renumbered here. The sign-out in that commit is Rev 27's file.
+
+## *Rev 29* A small dip in the middle of the sign-in (user, 2026-12-24)
+User: "Let's add the dip back, but don't make it as aggressive as it was before. It should be a small dip." At 1.3 s the sign-in now
+sinks 3 dB before the second breath: Rev 26 sank 8 dB there, Rev 28 not at all. `stereo/desktop-login.oga` only, still 3.0 s and as loud
+as before, md5 8e6bbb7f190c222147a58ba5c61c650d, by the same script (Rev 28's four quiet notes of air, 6 dB softer).

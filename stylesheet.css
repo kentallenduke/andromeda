@@ -72,6 +72,11 @@
     margin: 0 4px;
 }
 
+.andromeda-update-dot {
+    warning-color: #ffc917;
+    error-color: #7a5a00;
+}
+
 .andromeda-battery-icon {
     -andromeda-battery-height: 0.886em;
 }
@@ -2095,6 +2100,12 @@
     color: #e8def8;
 }
 
+.chromeos-calendar-glance-alert {
+    padding: 4px 14px 10px;
+    spacing: 6px;
+    font-size: 9.75pt;
+}
+.chromeos-calendar-glance-alert-footer { spacing: 8px; }
 .chromeos-calendar-glance-main { -andromeda-row-min-height: 52px; }
 .chromeos-calendar-glance-second {
     -andromeda-row-min-height: 34px;
@@ -2121,6 +2132,11 @@
 
 .chromeos-calendar-row.chromeos-calendar-glance-open:rtl {
     padding: 0 12px 0 8px;
+}
+
+.chromeos-calendar-glance.has-alert .chromeos-calendar-glance-open {
+    padding-top: 8px;
+    padding-bottom: 8px;
 }
 
 .chromeos-calendar-row.chromeos-calendar-glance-open:hover,

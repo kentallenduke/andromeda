@@ -7,6 +7,9 @@ import St from 'gi://St';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {batteryColors} from '../lib/batteryColors.js';
+import {notifyStatusOrderChanged} from '../lib/statusMirror.js';
+import {followUpdateInk} from '../lib/updateIcons.js';
+import {updateIndicator} from '../lib/updateIndicator.js';
 import {batteryModel, batteryTooltipLine} from '../lib/batteryModel.js';
 
 // Port of the Android 17 SystemUI unified battery. Frame and glyph paths and sizes
@@ -283,6 +286,10 @@ export class BatteryFeature {
 
         // One icon for the top bar, one for the Quick Settings power toggle.
         this._indicatorMirrors = new Set();
+        this._updateDot = new St.Icon({icon_size: 8, y_align: Clutter.ActorAlign.CENTER,
+            accessible_name: 'Update ready to install', visible: updateIndicator.due});
+        followUpdateInk(this._updateDot, 'update');
+        updateIndicator.subscribe(this, () => this._updateDot.visible = updateIndicator.due);
         this._icon = this._createIcon('andromeda-battery-icon');
         this._icon._andromedaCreateStatusMirror = () => this._createStatusMirror();
         this._toggleIcon = this._createIcon();
@@ -306,9 +313,13 @@ export class BatteryFeature {
         if (this._attachIndicators) {
             this._stopChip();
             this._attachIndicators.disconnectObject(this);
+            if (this._updateDot.get_parent() === this._attachIndicators)
+                this._attachIndicators.remove_child(this._updateDot);
         }
         this._attachIndicators = indicators;
         indicators?.connectObject('child-added', () => this._queueAttach(), 'destroy', () => {
+            if (this._updateDot.get_parent() === indicators)
+                indicators.remove_child(this._updateDot);
             this._attachIndicators = null;
             this._indicators = null;
             this._stopChip();
@@ -321,6 +332,13 @@ export class BatteryFeature {
         this._attachId = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
             this._attachId = 0;
             this._watchIndicators();
+            const indicators = this._attachIndicators;
+            if (indicators && this._updateDot.get_parent() !== indicators)
+                indicators.add_child(this._updateDot);
+            if (indicators && indicators.get_last_child() !== this._updateDot) {
+                indicators.set_child_above_sibling(this._updateDot, null);
+                notifyStatusOrderChanged(indicators);
+            }
             const system = Main.panel.statusArea.quickSettings?._system;
             if (system && system !== this._system) {
                 this._detachSystem();
@@ -397,6 +415,9 @@ export class BatteryFeature {
         icon._andromedaBatteryStyle = this._iconStyle(icon);
         const scaledHeight = icon._andromedaBatteryStyle.height;
         icon.set_size(Math.round(width * scaledHeight / height), scaledHeight);
+        // Clutter drops this relayout while the fixed-size icon still waits for an earlier one,
+        // so a parent measured in between (a scale change) would keep the old width.
+        icon.get_parent()?.queue_relayout();
         icon.queue_repaint();
     }
 
@@ -733,6 +754,9 @@ export class BatteryFeature {
         this._enabled = false;
         Main.panel._rightBox.disconnectObject(this);
         this._attachIndicators?.disconnectObject(this);
+        updateIndicator.unsubscribe(this);
+        this._updateDot.destroy();
+        this._updateDot = null;
         this._attachIndicators = null;
         this._themeContext.disconnectObject(this);
         this._themeContext = null;

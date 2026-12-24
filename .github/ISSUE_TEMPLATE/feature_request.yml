@@ -1,0 +1,24 @@
+name: Feature request
+description: Suggest an improvement or a new option for Andromeda.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: Updates focus on fixes and polish right now, so small improvements to existing features are the most likely to be added.
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like?
+      description: What Andromeda should do, and where you would expect to find it. Screenshots help.
+    validations:
+      required: true
+  - type: textarea
+    id: reason
+    attributes:
+      label: Why would it help?
+      description: What you are trying to do, and what gets in the way today.
+  - type: textarea
+    id: workaround
+    attributes:
+      label: What do you do for now?
+      description: Any setting, shortcut or other app you use instead.

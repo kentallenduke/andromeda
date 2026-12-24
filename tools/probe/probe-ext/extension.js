@@ -65,7 +65,6 @@ import {
     probeDesktop,
     probeRenderer,
     probeScale,
-    readShellLogSince,
     recentFeaturesProbe,
     retainedVirtualDevices,
     sampleGreeterBackdrop,
@@ -157,7 +156,7 @@ import {extensionSelfGuard} from './steps/extension-guard.js';
 import {setupProbe} from './steps/first-run-setup.js';
 import {frostedGlass} from './steps/frosted-glass.js';
 import {checkSessionBannerEdge} from './steps/gdm-banner-edge.js';
-import {spec121Glance, spec121Greeter, spec121Leave, spec121MoreSources, spec121Revisions} from './steps/glance.js';
+import {spec121Glance, spec121Greeter, spec121Leave, spec121MoreSources, spec121Revisions, spec163Alerts} from './steps/glance.js';
 import {magicPointerAssistants} from './steps/glint-assistants.js';
 import {magicPointerDiag} from './steps/glint-diagnostics.js';
 import {glintLocal} from './steps/glint-local.js';
@@ -239,6 +238,7 @@ import {swipeInput} from './steps/swipe-input.js';
 import {quickSwitch} from './steps/switcher.js';
 import {systemTray} from './steps/system-tray.js';
 import {deskSwipeFollow} from './steps/taskbar-desk-pill.js';
+import {deskSwitchFinish} from './steps/desk-switch-finish.js';
 import {taskbarDots} from './steps/taskbar-notification-dots.js';
 import {taskbarAlignment, taskbarPosition} from './steps/taskbar-position.js';
 import {taskbarShortcutNumbers} from './steps/taskbar-shortcut-numbers.js';
@@ -2246,6 +2246,7 @@ async function run() {
             await checkSessionBannerEdge(check);
         });
         await step('spec121Greeter', () => spec121Greeter(ext, check));
+        await step('spec163Greeter', () => spec163Alerts(ext, check));
         await step('greeterCoverProbe', () => greeterCoverProbe(ext, check));
         await step('wallpaperBlurProbe', () => wallpaperBlurProbe(ext, check));
         await step('greeterLoginBlurProbe', () => greeterLoginBlurProbe(ext, check));
@@ -2399,7 +2400,7 @@ async function run() {
     await step('liveGreeterProbe', () => liveGreeterProbe(ext, check));
     const overviewSteps = {overviewPrebuild, overviewStateRace, desksRev3, desksDrag, desksWindowDrag, desksPreviewHover,
         overviewSnap, overviewSnapSlow, quarterWorkArea, desksNewDeskPill, desksCardScale, desksPreviewFade, desksLeftWall, overviewDeskExit, overviewExitShift,
-        deskLabel, deskSwipeFollow, snapAssist, snapLanding};
+        deskLabel, deskSwipeFollow, deskSwitchFinish, snapAssist, snapLanding};
     // desksDragShots is an option of desksDrag (screenshots), not a step of its own.
     const options = new Set(['desksDragShots']);
     if (only.length && only.every(name => Object.hasOwn(overviewSteps, name) || options.has(name))) {
@@ -2775,7 +2776,7 @@ async function run() {
     if (mode === 'os-updates') {
         await step('osUpdates', async () => {
             const {osUpdates} = await import(`file://${ext.path}/tools/probe/osUpdates.js`);
-            await osUpdates(ext, check, {paintFrame, poll, shot, probeScale});
+            await osUpdates(ext, check, {paintFrame, poll, shot, pixelAt, probeScale});
         });
         log('DONE');
         return;
@@ -3223,6 +3224,16 @@ async function run() {
         const registry = await sourceRegistry(EDataServer);
         check('source registry: loaded for the session', registry.list_sources(null).length > 0);
     });
+    await step('spec163Alerts', async () => {
+        const requested = Number(GLib.getenv('PROBE_SCALE') || 1);
+        const restoreScale = requested === 1 ? null
+            : await probeScale(check, requested, false, Number.isInteger(requested) ? 2 : null);
+        try {
+            await spec163Alerts(ext, check);
+        } finally {
+            await restoreScale?.();
+        }
+    });
     await step('spec121Glance', async () => {
         const requested = Number(GLib.getenv('PROBE_SCALE') || 1);
         const restoreScale = requested === 1 ? null
@@ -3275,11 +3286,6 @@ async function run() {
     await step('lockBouncerSheet', () => lockBouncerSheet(ext, check));
     await step('lockFingerprint', () => lockFingerprint(ext, check));
     await step('unlockAnimation', () => unlockAnimation(ext, check));
-    await step('liveLockscreen', async () => {
-        await motionPreferenceSettled(ext);
-        const {liveLockscreenProbe} = await import(`file://${ext.path}/tools/probe/liveLockscreen.js`);
-        await liveLockscreenProbe(ext, check, {featureReady, poll, probeScale, shellLogOffset, readShellLogSince});
-    });
     await step('clipboardSuperV', () => clipboardSuperV(ext, check));
     await step('clipboardPasswords', () => clipboardPasswords(ext, check));
     await step('clipboardShare', () => clipboardShare(ext, check));
@@ -3520,6 +3526,15 @@ async function run() {
             await restoreScale?.();
         }
     });
+    await step('previewCorners', async () => {
+        const {previewCornersProbe} = await import(`file://${ext.path}/tools/probe/previewCorners.js`);
+        const restoreScale = Number(GLib.getenv('PROBE_SCALE') || 1) !== 1 ? await probeScale(check) : null;
+        try {
+            await previewCornersProbe(ext, check, {featureReady, paintFrame, poll, wait, shellLogOffset, shellErrorsSince});
+        } finally {
+            await restoreScale?.();
+        }
+    });
     await step('pictureInPicture', async () => {
         const {pictureInPictureProbe} = await import(`file://${ext.path}/tools/probe/pictureInPicture.js`);
         const restoreScale = Number(GLib.getenv('PROBE_SCALE') || 1) !== 1 ? await probeScale(check) : null;
@@ -3623,6 +3638,7 @@ async function run() {
     await step('desk-switcher', () => deskSwitcher(ext, check));
     await step('deskLabel', () => deskLabel(ext, check));
     await step('deskSwipeFollow', () => deskSwipeFollow(ext, check));
+    await step('deskSwitchFinish', () => deskSwitchFinish(ext, check));
     if (mode !== 'shots')
         await step('appThemingReach', () => appThemingReach(ext, check));
     await step('cursorShake', () => cursorShake(ext, check));
@@ -3753,7 +3769,7 @@ async function run() {
     await checkSoftShadow('power-menu', ext.stateObj._features.get('quick-settings')._powerMenu.box, check, 40);
     power.emit('clicked', 1);
     await wait(100);
-    check('spec01: power-items', powerMenuItems.map(i => i.label.text).join(',') ===
+    check('spec01: power-items', powerMenuItems.filter(i => !i.label.text.startsWith('Update and')).map(i => i.label.text).join(',') ===
         'Lock,Sleep,Sign out,Restart,Power off');
     check('spec01: power-off-last', powerMenuItems.at(-1)._icon.icon_name === 'system-shutdown-symbolic');
     const lockdown = new Gio.Settings({schema_id: 'org.gnome.desktop.lockdown'});

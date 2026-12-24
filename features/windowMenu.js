@@ -23,7 +23,6 @@ import {RevealBounds} from '../lib/roundedClip.js';
 import {withCoveredCorners} from '../lib/windowCorners.js';
 import {windowMenuDeskLayout, windowMenuDesks, windowMenuFitY, windowMenuItems,
     windowMenuShortcut, windowMenuTileSide} from '../lib/windowMenu.js';
-import {isHiddenPlayerWindow} from '../lib/hiddenWindows.js';
 
 function container(actor) {
     actor.add_accessible_state(Atk.StateType.HORIZONTAL);
@@ -382,7 +381,7 @@ export class WindowMenuFeature {
                     button.connectObject('clicked', () => {
                         menu.close();
                         this._later(() => {
-                            if (!isHiddenPlayerWindow(window) && window.get_compositor_private())
+                            if (window.get_compositor_private())
                                 action();
                         });
                     }, menu.actor);
@@ -467,8 +466,7 @@ export class WindowMenuFeature {
         item.label.x_expand = true;
         item.label.clutter_text.ellipsize = Pango.EllipsizeMode.END;
         item.connectObject('activate', (_item, event) => {
-            if (!isHiddenPlayerWindow(data.window))
-                action(event);
+            action(event);
         }, data.menu.actor);
         section.addMenuItem(item);
         data.focus.push(item);

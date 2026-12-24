@@ -85,10 +85,6 @@ function clockSettings(settings) {
         settings.get_int('lock-clock-tone'));
 }
 
-function isStockBackground(actor) {
-    return actor instanceof St.Widget && actor.has_style_class_name('screen-shield-background');
-}
-
 // Replaces the unlock dialog's layout: the password prompt stays centered as in GNOME, the
 // clock centers on the screen, or on the left half beside notifications in the right half.
 class LockScreenLayout extends Clutter.LayoutManager {
@@ -251,8 +247,6 @@ class LockScreen {
         this._root = 1;
         this._powerSaver = false;
         this._blurEnabled = settings.get_boolean('popup-blur-enabled');
-        this.liveBackground = false;
-        this._liveBackgroundChildren = new Set();
         this._disabledStockBlurs = new Set();
         this._interface = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
         dialog.add_style_class_name('chromeos-lock');
@@ -402,17 +396,6 @@ class LockScreen {
                     this.queueRows(state.source);
             }, this);
         Main.layoutManager.connectObject('monitors-changed', () => this._syncLargeSize(), this);
-        dialog._backgroundGroup.connectObject('child-added', (_group, child) => {
-            this._watchBackgroundChild(child);
-            this._queueLiveBackground();
-        }, 'child-removed', (_group, child) => {
-            if (this._liveBackgroundChildren.delete(child))
-                child.disconnectObject(this);
-            this._queueLiveBackground();
-        }, this);
-        for (const child of dialog._backgroundGroup)
-            this._watchBackgroundChild(child);
-        this._queueLiveBackground();
         this._syncLargeSize();
         this._syncGlance();
         this._stopWallpaper = watchLockWallpaper(wallpaper => this._loadWallpaper(wallpaper));
@@ -1148,57 +1131,19 @@ class LockScreen {
     }
 
     get _noBlur() {
-        return this.liveBackground || this._powerSaver || !this._blurEnabled;
+        return this._powerSaver || !this._blurEnabled;
     }
 
     _syncCardStyle() {
-        this._card.style = bouncerCardStyle(this._palette, this._blurEnabled && !this.liveBackground);
+        this._card.style = bouncerCardStyle(this._palette, this._blurEnabled);
     }
 
     _syncBackdrop() {
         syncCurtainBackdrop(this._scrim, this._veil, this._progress, this._noBlur, !!this._card._geometry,
-            this._palette.light && (!this.liveBackground || !this._card._geometry));
+            this._palette.light);
         const cardBlur = this._card.get_effect('chromeos-blur');
         if (cardBlur)
             cardBlur.opacity = this._noBlur ? 0 : 1;
-    }
-
-    _watchBackgroundChild(actor) {
-        if (isStockBackground(actor))
-            return;
-        this._liveBackgroundChildren.add(actor);
-        actor.connectObject('notify::visible', () => this._queueLiveBackground(), 'destroy', () => {
-            this._liveBackgroundChildren.delete(actor);
-            this._queueLiveBackground();
-        }, this);
-    }
-
-    _queueLiveBackground() {
-        if (!this._alive || this._liveBackgroundIdle || this._unlockAnimation.running)
-            return;
-        // Background rebuilds remove and re-add children in one dispatch.
-        this._liveBackgroundIdle = GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
-            this._liveBackgroundIdle = 0;
-            if (this._unlockAnimation.running)
-                return GLib.SOURCE_REMOVE;
-            const live = this.dialog._backgroundGroup.get_children().some(actor =>
-                actor.visible && !isStockBackground(actor));
-            if (live !== this.liveBackground) {
-                this.liveBackground = live;
-                this._syncCardStyle();
-                this._syncBackdrop();
-                this._sampled = null;
-                if (live) {
-                    if (this._sampleId)
-                        GLib.source_remove(this._sampleId);
-                    this._sampleId = 0;
-                    this.large.remove_style_class_name('chromeos-lock-light');
-                } else {
-                    this.queueSample();
-                }
-            }
-            return GLib.SOURCE_REMOVE;
-        });
     }
 
     // Keep the prepared clients while either switch suppresses their paint.
@@ -1214,8 +1159,6 @@ class LockScreen {
         // Keep the GJS wrappers for the current effects so they can be restored.
         const disabled = new Set();
         for (const widget of this.dialog._backgroundGroup) {
-            if (!isStockBackground(widget))
-                continue;
             const effect = widget.get_effect('blur');
             if (effect?.enabled) {
                 effect.enabled = false;
@@ -1238,7 +1181,7 @@ class LockScreen {
 
     // Picks the clock's colors from the wallpaper behind it once it settles in place.
     queueSample() {
-        if (!this._alive || this._unlockAnimation.running || this.liveBackground || !this.dialog.get_stage() ||
+        if (!this._alive || this._unlockAnimation.running || !this.dialog.get_stage() ||
             !this._wallpaper || this._sampleId || this._promptPaintIdle || this._promptPaintPending ||
             this.dialog._adjustment.get_transition('value') || this._shift.get_transition('value'))
             return;
@@ -1250,7 +1193,7 @@ class LockScreen {
             return;
         this._sampleId = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
             this._sampleId = 0;
-            if (!this._alive || this._unlockAnimation.running || this.liveBackground || !this._wallpaper || !this.dialog.get_stage() ||
+            if (!this._alive || this._unlockAnimation.running || !this._wallpaper || !this.dialog.get_stage() ||
                 this._promptPaintIdle || this._promptPaintPending ||
                 this.dialog._adjustment.get_transition('value'))
                 return GLib.SOURCE_REMOVE;
@@ -1287,13 +1230,6 @@ class LockScreen {
         this._focus.destroy();
         this.cancelPromptPaint();
         this._stopWallpaper?.();
-        if (this._liveBackgroundIdle)
-            GLib.source_remove(this._liveBackgroundIdle);
-        this._liveBackgroundIdle = 0;
-        this.dialog._backgroundGroup.disconnectObject(this);
-        for (const child of this._liveBackgroundChildren)
-            child.disconnectObject(this);
-        this._liveBackgroundChildren.clear();
         if (this._sampleId)
             GLib.source_remove(this._sampleId);
         this._sampleId = 0;
@@ -1365,8 +1301,6 @@ class LockScreen {
         dialog.remove_style_class_name('chromeos-lock');
         dialog.style = this._dialogStyle;
         for (const widget of dialog._backgroundGroup) {
-            if (!isStockBackground(widget))
-                continue;
             const effect = widget.get_effect('blur');
             if (this._disabledStockBlurs.has(effect))
                 effect.enabled = true;
@@ -1408,9 +1342,7 @@ export class LockScreenFeature {
         this._lockBlank = blank;
         this._releaseLockBlank = release;
         this._unlockAnimation = new UnlockAnimation(this._extension, dialog => locks.get(dialog).animationActors(), dialog => {
-            const lock = locks.get(dialog);
-            lock?._queueLiveBackground();
-            lock?.queueSample();
+            locks.get(dialog)?.queueSample();
         });
         this._unlockAnimation.enable(this._injections, blank);
         this._injections.overrideMethod(Avatar.prototype, 'update', original => function (...args) {
@@ -1554,11 +1486,7 @@ export class LockScreenFeature {
             original => function () {
                 if (!feature._enabled)
                     return original.call(this);
-                const children = this._backgroundGroup.get_children();
-                const stock = children.filter(isStockBackground);
-                // GNOME 51's updater only reads _backgroundGroup. Give it the
-                // stock widgets so a foreign effect named "blur" is left alone.
-                original.call(stock.length === children.length ? this : {_backgroundGroup: stock});
+                original.call(this);
                 locks.get(this)?.syncBlur();
             });
         const dialog = Main.screenShield?._dialog;

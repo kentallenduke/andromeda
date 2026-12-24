@@ -1217,3 +1217,10 @@ User: "do a silent update to public and dev so that it's not in what's new". Dev
 Public: `tools/release-stable.sh --quiet --version-name "Public Beta"`, without `--add-items`.
 **In:** 162 (the screen saver locks 5 s after it is fully showing, as Windows does; the row is now "Lock after 5 seconds").
 Checked with unit tests, lint and targeted probes; no full sweep (user's choice).
+
+## *Rev 92* nightly-12242026-3, still version 74 (2026-12-24)
+Dev: `"version": 74` stays, `"version-name": "nightly-12242026-3"`. Public: a quiet update under the same name:
+`tools/release-stable.sh --quiet --add-items --version-name "Public Beta"`. The user wanted one What's New entry, the weather warnings; the GitHub release lists the rest.
+**In:** 163 (weather warnings, on by default, and rain strength), 146 Rev 3 (yellow dot and update rows instead of the Fedora pill), 145 Rev 9 (sharp window previews),
+162 (Tea Hills replaces Hills, picture set 3), 165 (Live Lock Screen turns off), 58 Rev 29 (sign-in sound), forecast rain at the right hour, 12 Rev 79 (a desk switch ends once with animations off), 161 (Wellbeing icon in the picker)
+and the feature request form. Dev's What's New drops its oldest entry (cap 10). Checked with unit tests, lint and targeted probes; no full sweep (user's choice).

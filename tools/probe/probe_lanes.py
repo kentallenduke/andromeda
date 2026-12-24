@@ -68,7 +68,7 @@ def environment(lane, mode, steps):
     env = dict(PROBE_CONTINUE='1', PROBE_SCALE=scale, MONITOR=monitor, PROBE_TEXT_SCALE=text,
                PROBE_STEPS=','.join(steps), PROBE_MODE='' if mode == 'gdm' else mode,
                SESSION_MODE='gdm' if gdm else 'user')
-    if {'secondaryTopBar', 'secondaryDesks', 'windowCornersLook'}.intersection(steps) or mode == 'secondary-top-bar':
+    if {'secondaryTopBar', 'secondaryDesks', 'windowCornersLook', 'deskSwitchFinish'}.intersection(steps) or mode == 'secondary-top-bar':
         env.update(MONITOR=os.getenv('MONITOR') or (monitor if lane in EXTRA_LANES else '2560x1600'), MONITOR2='1920x1080')
     if 'quarterWorkArea' in steps or mode == QUARTER_WORK_AREA_MODE:
         env['MONITOR2'] = '1920x1080'

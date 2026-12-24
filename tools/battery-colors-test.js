@@ -65,6 +65,7 @@ class DrawingArea extends Signals {
     }
     get_theme_node() { return this._theme.proxy; }
     set_size(...size) { this.size = size; }
+    get_parent() { return null; }
     queue_repaint() { this.repaintQueued = true; }
 }
 const {BatteryFeature, paintBattery} = new Function('Cairo', 'batteryColors', 'Main', 'St', 'Clutter',

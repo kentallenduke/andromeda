@@ -1,0 +1,92 @@
+{
+  "@graph": [
+    {
+      "id": "https://api.weather.gov/alerts/urn:oid:1.2.3",
+      "areaDesc": "Cape May",
+      "effective": "2026-12-24T12:00:00Z",
+      "onset": "2026-12-24T14:00:00Z",
+      "expires": "2026-12-24T20:00:00Z",
+      "ends": "2026-12-24T18:00:00Z",
+      "status": "Actual",
+      "messageType": "Alert",
+      "severity": "Severe",
+      "certainty": "Likely",
+      "urgency": "Expected",
+      "event": "Coastal Flood Warning",
+      "headline": "Flooding expected",
+      "description": "Coast\n\n* WHAT...Two feet of water\r\n  on roads.\r\n* WHERE...Cape May.",
+      "instruction": "Avoid flooded roads.\r\nStay home.\n\nNext paragraph.",
+      "response": "Avoid",
+      "parameters": {
+        "VTEC": [
+          "/O.NEW.KPHI.CF.W.0005.261224T1400Z-261224T1800Z/"
+        ]
+      }
+    },
+    {
+      "id": "https://api.weather.gov/alerts/urn:oid:1.2.34",
+      "areaDesc": "Atlantic",
+      "effective": "2026-12-24T12:00:00Z",
+      "onset": "2026-12-24T13:00:00Z",
+      "expires": "2026-12-24T20:00:00Z",
+      "ends": null,
+      "status": "Actual",
+      "messageType": "Alert",
+      "severity": "Severe",
+      "certainty": "Likely",
+      "urgency": "Expected",
+      "event": "Coastal Flood Warning",
+      "headline": "Flooding expected",
+      "description": "Coast\n\n* WHAT...Two feet of water\r\n  on roads.\r\n* WHERE...Cape May.",
+      "instruction": "Avoid flooded roads.\r\nStay home.\n\nNext paragraph.",
+      "response": "Avoid",
+      "parameters": {
+        "VTEC": [
+          "/O.NEW.KOKX.CF.W.0006.261224T1300Z-261224T2000Z/"
+        ]
+      }
+    },
+    {
+      "id": "https://api.weather.gov/alerts/urn:oid:1.2.35",
+      "areaDesc": "Cape May",
+      "effective": "2026-12-24T12:00:00Z",
+      "onset": null,
+      "expires": "2026-12-24T20:00:00Z",
+      "ends": "2026-12-24T18:00:00Z",
+      "status": "Actual",
+      "messageType": "Alert",
+      "severity": "Severe",
+      "certainty": "Likely",
+      "urgency": "Expected",
+      "event": "Tornado Warning",
+      "headline": "Flooding expected",
+      "description": "Seek shelter.\n\nMore.",
+      "instruction": null,
+      "response": "Avoid",
+      "parameters": {
+        "VTEC": [
+          "/O.NEW.KPHI.TO.W.0002.261224T1200Z-261224T1800Z/"
+        ]
+      }
+    },
+    {
+      "id": "https://api.weather.gov/alerts/urn:oid:1.2.36",
+      "areaDesc": "Cape May",
+      "effective": "2026-12-24T12:00:00Z",
+      "onset": "2026-12-24T14:00:00Z",
+      "expires": "2026-12-24T20:00:00Z",
+      "ends": "2026-12-24T18:00:00Z",
+      "status": "Actual",
+      "messageType": "Alert",
+      "severity": "Severe",
+      "certainty": "Likely",
+      "urgency": "Expected",
+      "event": "Dense Fog Advisory",
+      "headline": "Flooding expected",
+      "description": "Poor visibility.",
+      "instruction": null,
+      "response": "Avoid",
+      "parameters": {}
+    }
+  ]
+}

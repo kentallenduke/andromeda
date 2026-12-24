@@ -34,7 +34,6 @@ import {stableTree} from '../lib/a11y.js';
 import {animationElapsed, scaleStiffness, motionTime, easeActor, STANDARD, STANDARD_ACCELERATE, STANDARD_DECELERATE} from '../lib/motion.js';
 import {Hct} from '../lib/material-color-utilities/hct/hct.js';
 import {SchemeTonalSpot} from '../lib/material-color-utilities/scheme/scheme_tonal_spot.js';
-import {isHiddenPlayerWindow} from '../lib/hiddenWindows.js';
 import {cancelImage, decodeImage} from '../lib/widgets/imageData.js';
 import {quantizePixbuf, seedColors} from '../lib/widgets/imagePalette.js';
 import {imageInfoFallback, pixbufFromImage, samplePixbufFallback, streamPixbufFallback, withImageFallback}
@@ -721,15 +720,12 @@ export class MediaController extends Signals.EventEmitter {
     raise(control, done = null) {
         this._cancelPending();
         const player = control.player;
-        const matchingWindows = this._playerWindows(control);
-        const windows = matchingWindows.filter(window => !isHiddenPlayerWindow(window))
+        const windows = this._playerWindows(control)
             .sort((a, b) => b.get_user_time() - a.get_user_time());
         const title = player.trackTitle?.trim() ?? '';
         const showing = title ? windows.find(window => window.get_title()?.includes(title)) : null;
         const window = showing ?? windows[0];
         if (!window) {
-            if (matchingWindows.length)
-                return;
             if (player._mprisProxy?.CanRaise)
                 player._mprisProxy.RaiseAsync().catch(() => {});
             else

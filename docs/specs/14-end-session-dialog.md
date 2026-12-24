@@ -784,3 +784,9 @@ follow-ups found there. The other two parts are in spec 28 Rev 11 (restart butto
 
 ### Live check
 With a second person signed in: Power off shows their full name, has no countdown and waits.
+
+## *Rev 18* Update choices from the power menu (user, 2026-12-24)
+"it shows a checkbox asking to apply pending updates. How do we differentiate a power menu when someone clicks restart vs update to restart". Dialogs opened from the power
+menu while an update is ready hide the check box when the row's choice matches. `OpenAsync` claims `reboot`, `poweroff`, `skip-reboot` and firmware
+for restart types 2 and 3. Only `skip-poweroff` matches Power off (1). A mismatch clears the choice and leaves the stock dialog. See spec 146 Rev 3
+for the texts, choice lifetime and daemon calls.

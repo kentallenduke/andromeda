@@ -30,10 +30,10 @@ export class ShellActions {
 - Every action returns `true` when it was carried out and `false` when the target is gone or the action isn't possible. None throws for a missing target and none is async: the caller never waits for an app to open.
 - Every action returns `false` unless it's an unlocked user session, unlock animation finished.
 - Known limit: an X11 app that doesn't support the close request is disconnected by Mutter instead, as with its own close button.
-- Reads the state when asked; `enable()` only gets the mixer and the two stock settings objects, `disable()` drops them. No signals, no polling. Windows hidden by `lib/hiddenWindows.js` and skip-taskbar windows aren't listed.
+- Reads the state when asked; `enable()` only gets the mixer and the two stock settings objects, `disable()` drops them. No signals, no polling. The list excludes skip-taskbar windows.
 - Volume is the default output's, up to 100%. No on-screen display: the caller decides. Dark style sets `color-scheme` as `features/darkTheme.js` does, so its schedule reacts as to the stock tile.
 - One instance per add-on feature: it creates `new ShellActions(extension, settings)` and calls `enable()` and `disable()` with its own. The class holds no shared state, so nothing has to be shared through `extension.js`.
-- Checks: `tools/shell-actions-test.js` with fakes (targets gone, locked, clamping, hidden windows); probe step `shellActions` in a headless shell.
+- Checks: `tools/shell-actions-test.js` with fakes (targets gone, locked, clamping, skip-taskbar windows); probe step `shellActions` in a headless shell.
 
 ## B. Access levels (confirmed)
 | Level | What | How |

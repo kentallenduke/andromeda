@@ -2,7 +2,6 @@
 import Gio from 'gi://Gio';
 
 import {deskName} from '../lib/desksSettings.js';
-import {isHiddenPlayerWindow} from '../lib/hiddenWindows.js';
 import {isUserSession} from '../lib/sessionMode.js';
 
 let checks = 0;
@@ -85,8 +84,6 @@ class FakeSettings {
     }
 }
 
-const stage = {name: 'stage'};
-const windowGroup = {name: 'window-group'};
 const events = [];
 let currentTime = 4200;
 
@@ -99,15 +96,12 @@ const workspaces = [0, 1, 2].map(index => ({
 }));
 let activeWorkspaceIndex = 1;
 
-function makeWindow({id, title = '', app = null, desk = 0, skipTaskbar = false, hiddenPlayer = false, canClose = true}) {
-    const parent = hiddenPlayer ? stage : windowGroup;
-    const actor = {visible: true, opacity: 255, get_parent: () => parent};
+function makeWindow({id, title = '', app = null, desk = 0, skipTaskbar = false, canClose = true}) {
     const window = {
         skip_taskbar: skipTaskbar,
         get_stable_sequence: () => id,
         get_title: () => title,
         get_workspace: () => (desk === null ? null : workspaces[desk]),
-        get_compositor_private: () => actor,
         can_close: () => canClose,
         is_on_all_workspaces: () => desk === null,
         change_workspace_by_index(index, append) {
@@ -143,20 +137,20 @@ const makeApp = (id, name, windows = []) => ({
 const appFiles = makeApp('org.gnome.Nautilus.desktop', 'Files');
 const appTerm = makeApp('org.gnome.Terminal.desktop', 'Terminal');
 const appCalc = makeApp('org.gnome.Calculator.desktop', 'Calculator');
-const appHiddenOnly = makeApp('org.example.Player.desktop', 'Player');
+const appSkippedOnly = makeApp('org.example.Player.desktop', 'Player');
 
 const winTermOld = makeWindow({id: 101, title: 'bash', app: appTerm, desk: 0});
 const winFiles = makeWindow({id: 102, title: 'Downloads', app: appFiles, desk: 1});
 const winOrphan = makeWindow({id: 103, title: null, app: null, desk: null});
 const winSkip = makeWindow({id: 104, title: 'Drag Helper', app: appFiles, desk: 1, skipTaskbar: true});
-const winHidden = makeWindow({id: 105, title: 'Hidden Player', app: appHiddenOnly, desk: 0, hiddenPlayer: true});
+const winSkippedOnly = makeWindow({id: 105, title: 'Skipped window', app: appSkippedOnly, desk: 0, skipTaskbar: true});
 const winUnclosable = makeWindow({id: 106, title: 'Busy Dialog', app: appTerm, desk: 2, canClose: false});
 
 appFiles.get_windows = () => [winSkip, winFiles];
 appTerm.get_windows = () => [winUnclosable, winTermOld];
-appHiddenOnly.get_windows = () => [winHidden];
+appSkippedOnly.get_windows = () => [winSkippedOnly];
 
-let mruWindows = [winFiles, winHidden, winTermOld, winSkip, winOrphan, winUnclosable];
+let mruWindows = [winFiles, winSkippedOnly, winTermOld, winSkip, winOrphan, winUnclosable];
 let focusedWindow = winFiles;
 
 const installedInfos = [
@@ -172,7 +166,7 @@ const appLookup = new Map([
     [appFiles.get_id(), appFiles],
     [appTerm.get_id(), appTerm],
     [appCalc.get_id(), appCalc],
-    [appHiddenOnly.get_id(), appHiddenOnly],
+    [appSkippedOnly.get_id(), appSkippedOnly],
 ]);
 
 const Shell = {
@@ -239,8 +233,6 @@ const mixer = {
 };
 
 const fakeGlobal = {
-    stage,
-    window_group: windowGroup,
     get_current_time: () => currentTime,
     display: {
         get focus_window() {
@@ -267,13 +259,13 @@ const file = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent()
 const source = new TextDecoder().decode(file.load_contents(null)[1])
     .replace(/^import[^;]+;\n/gmu, '').replace('export class ShellActions', 'class ShellActions');
 const ShellActions = new Function(
-    'Gio', 'Meta', 'Shell', 'Main', 'getMixerControl', 'deskName', 'isHiddenPlayerWindow', 'isUserSession', 'global',
+    'Gio', 'Meta', 'Shell', 'Main', 'getMixerControl', 'deskName', 'isUserSession', 'global',
     `${source}; return ShellActions;`,
 )(
     {Settings: FakeSettings}, Meta, Shell, Main, () => {
         mixerLookups++;
         return mixer;
-    }, deskName, isHiddenPlayerWindow, isUserSession, fakeGlobal,
+    }, deskName, isUserSession, fakeGlobal,
 );
 
 const actions = new ShellActions({}, {});
@@ -312,7 +304,7 @@ assertDeepEqual(actions.listApps(), [
     {id: 'org.gnome.Terminal.desktop', name: 'Terminal'},
 ], 'listApps omits hidden apps and sorts visible apps by name');
 
-// listWindows: MRU order, omits skip_taskbar and hidden player windows, null app/appName when absent.
+// listWindows: MRU order, omits skip_taskbar windows, null app/appName when absent.
 assertDeepEqual(actions.listWindows(), [
     {id: 102, title: 'Downloads', app: 'org.gnome.Nautilus.desktop', appName: 'Files', desk: 1, focused: true},
     {id: 101, title: 'bash', app: 'org.gnome.Terminal.desktop', appName: 'Terminal', desk: 0, focused: false},
@@ -333,9 +325,9 @@ assert(actions.openApp(null) === false && actions.openApp(123) === false, 'openA
 assert(actions.openApp(appFiles.get_id()) === true, 'openApp succeeds when app has visible window');
 assert(actions.openApp(appTerm.get_id()) === true, 'openApp succeeds for app with windows on another desk');
 assert(actions.openApp(appCalc.get_id()) === true, 'openApp launches app with no windows');
-assert(actions.openApp(appHiddenOnly.get_id()) === false, 'openApp fails when the only windows are hidden');
-newWindowApps.add(appHiddenOnly.get_id());
-assert(actions.openApp(appHiddenOnly.get_id()) === true, 'openApp opens a new window next to hidden ones');
+assert(actions.openApp(appSkippedOnly.get_id()) === false, 'openApp fails when all windows are skip_taskbar');
+newWindowApps.add(appSkippedOnly.get_id());
+assert(actions.openApp(appSkippedOnly.get_id()) === true, 'openApp opens a new window next to skipped ones');
 assertDeepEqual(events, [
     ['activate-window', 102],
     ['activate-window', 101],
@@ -344,15 +336,15 @@ assertDeepEqual(events, [
 ], 'openApp picks the last used window, not the first listed, or launches');
 events.length = 0;
 
-// activateWindow and closeWindow: ignore missing, hidden, skip_taskbar, and unclosable windows.
+// activateWindow and closeWindow: ignore missing, skip_taskbar, and unclosable windows.
 assert(actions.activateWindow(101) === true, 'activateWindow activates visible window');
 assert(actions.activateWindow(999) === false, 'activateWindow returns false for missing window');
 assert(actions.activateWindow(104) === false, 'activateWindow refuses skip_taskbar window');
-assert(actions.activateWindow(105) === false, 'activateWindow refuses hidden player window');
+assert(actions.activateWindow(105) === false, 'activateWindow refuses a second skip_taskbar window');
 assert(actions.closeWindow(101) === true, 'closeWindow deletes closable window');
 assert(actions.closeWindow(106) === false, 'closeWindow returns false when can_close() is false');
 assert(actions.closeWindow(104) === false, 'closeWindow refuses skip_taskbar window');
-assert(actions.closeWindow(105) === false, 'closeWindow refuses hidden player window');
+assert(actions.closeWindow(105) === false, 'closeWindow refuses a second skip_taskbar window');
 assert(actions.closeWindow(999) === false, 'closeWindow returns false for missing window');
 assertDeepEqual(events, [
     ['activate-window', 101],
@@ -363,7 +355,7 @@ events.length = 0;
 // moveWindowToDesk: the current desk stays, and nothing happens when the window is already there.
 for (const bad of [-1, 3, 1.5, NaN, '0', null, undefined, true])
     assert(actions.moveWindowToDesk(101, bad) === false, `moveWindowToDesk rejects invalid index ${String(bad)}`);
-for (const [id, kind] of [[999, 'missing'], [104, 'skip_taskbar'], [105, 'hidden player']])
+for (const [id, kind] of [[999, 'missing'], [104, 'skip_taskbar'], [105, 'skip_taskbar']])
     assert(actions.moveWindowToDesk(id, 2) === false, `moveWindowToDesk refuses a ${kind} window`);
 assert(actions.moveWindowToDesk(103, 2) === false, 'moveWindowToDesk refuses a window on all desks');
 assert(actions.moveWindowToDesk(101, 0) === true, 'moveWindowToDesk succeeds when the window is already there');

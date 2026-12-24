@@ -8,7 +8,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {MonitorGroup} from 'resource:///org/gnome/shell/ui/workspaceAnimation.js';
 
 import {appWindowRadius} from '../lib/appWindowShape.js';
-import {isHelperWindow, isHiddenPlayerWindow} from '../lib/hiddenWindows.js';
+import {isHelperWindow} from '../lib/hiddenWindows.js';
 import {isPictureInPictureWindow} from '../lib/pictureInPicture.js';
 import {retainPaintInputs} from '../lib/softShadow.js';
 import {attachWindowCorners, cornerCandidate, cornerClip, coversWindow, detachWindowCorners,
@@ -139,7 +139,7 @@ export class WindowCornersFeature {
             if (actor.mapped && state.ready && !state.look)
                 this._request(state);
             this._queueSync();
-        }, 'parent-set', () => this._queueSync(), 'effects-completed', () => this._queueSync(),
+        }, 'effects-completed', () => this._queueSync(),
         'destroy', () => this._forget(state, true), state);
         const sync = () => this._queueSync();
         window.connectObject('unmanaged', () => {
@@ -196,7 +196,7 @@ export class WindowCornersFeature {
         if (!type || frame.width < 100 || frame.height < 100)
             return false;
         return cornerCandidate({type, frame, fullscreen: window.is_fullscreen(), maximized: window.get_maximize_flags(),
-            hidden: isHiddenPlayerWindow(window), helper: isHelperWindow(window)});
+            helper: isHelperWindow(window)});
     }
 
     _sync() {
@@ -236,7 +236,7 @@ export class WindowCornersFeature {
     // A window above only hides the ones below once it has stopped moving and its pixels proved opaque.
     _coverable(window, actor) {
         return (window.is_fullscreen() || window.get_maximize_flags() === Meta.MaximizeFlags.BOTH) &&
-            !window.minimized && window.showing_on_its_workspace() && actor?.mapped && !isHiddenPlayerWindow(window);
+            !window.minimized && window.showing_on_its_workspace() && actor?.mapped;
     }
 
     _atRest(actor) {

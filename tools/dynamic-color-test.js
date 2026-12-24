@@ -2136,38 +2136,48 @@ for (const style of ['standard', 'vivid', 'neutral']) {
                 }
                 const calendar = actor('chromeos-calendar-panel',
                     actor('chromeos-calendar-menu chromeos-calendar-light', ancestor));
-                const card = actor('chromeos-calendar-glance chromeos-glance-urgent', calendar);
-                const open = actor('chromeos-calendar-row chromeos-calendar-glance-open test-focus test-hover', card);
-                const second = actor('chromeos-calendar-glance-second', card);
-                const desktop = actor('andromeda-desktop-light', ancestor);
-                const pill = actor('andromeda-widget-glance-pill chromeos-glance-urgent', desktop);
-                const circle = actor('andromeda-widget-glance-circle chromeos-glance-urgent', desktop);
-                const badge = actor('chromeos-glance-badge chromeos-glance-urgent', ancestor);
-                const ink = deps.hexFromArgb(roles.onTertiaryContainer);
-                const fill = deps.hexFromArgb(roles.tertiaryContainer);
-                for (const surface of [card, pill, circle, badge]) {
-                    const values = computed(surface, pillSheet);
-                    assert(values['background-color'] === fill && values.color === ink,
-                        `${[...surface.classes].join(' ')} uses the live container and foreground in either sheet order`);
-                }
-                for (const target of [open, actor('chromeos-calendar-event-title', open),
-                    actor('chromeos-calendar-event-time', open), actor('chromeos-calendar-event-title', second),
-                    actor('chromeos-calendar-event-time', second), actor('', second, null, 'StIcon'),
-                    actor('andromeda-widget-glance-title', pill), actor('andromeda-widget-glance-status', pill),
-                    actor('andromeda-widget-glance-flight', circle), actor('', badge, null, 'StLabel'),
-                    actor('', badge, null, 'StIcon'), actor('chromeos-glance-close', pill)])
-                    assert(computed(target, pillSheet).color === ink,
-                        `boarding ${target.type ?? [...target.classes].join(' ')} uses the live container foreground`);
-                const headline = actor('andromeda-widget-glance-headline-row chromeos-glance-urgent', desktop);
-                const tallClose = computed(actor('chromeos-glance-close', headline), pillSheet);
-                assert(tallClose.color === ink && tallClose['background-color'] === fill,
-                    'the tall boarding close button preserves contrast on its own container');
-                for (const surface of [card, pill, headline]) {
-                    for (const [state, alpha] of [['', 0], ['test-hover', 0.08], ['test-active', 0.12]]) {
-                        const action = computed(actor(`chromeos-glance-join ${state}`, surface), pillSheet);
-                        assert(action.color === fill && action['background-color'] ===
-                            layer(roles.onTertiaryContainer, roles.tertiaryContainer, alpha),
-                        'a boarding action inverts the container roles in each state');
+                for (const [kind, classes, background, foreground] of [
+                    ['boarding', 'chromeos-glance-urgent', roles.tertiaryContainer, roles.onTertiaryContainer],
+                    ['danger', 'chromeos-glance-urgent chromeos-glance-danger', roles.errorContainer, roles.onErrorContainer],
+                ]) {
+                    const card = actor(`chromeos-calendar-glance ${classes}`, calendar);
+                    const open = actor('chromeos-calendar-row chromeos-calendar-glance-open test-focus test-hover', card);
+                    const second = actor('chromeos-calendar-glance-second', card);
+                    const desktop = actor('andromeda-desktop-light', ancestor);
+                    const pill = actor(`andromeda-widget-glance-pill ${classes}`, desktop);
+                    const circle = actor(`andromeda-widget-glance-circle ${classes}`, desktop);
+                    const badge = actor(`chromeos-glance-badge ${classes}`, ancestor);
+                    const lockBadge = actor(`chromeos-glance-badge ${classes}`, actor('chromeos-lock-light', ancestor));
+                    const ink = deps.hexFromArgb(foreground);
+                    const fill = deps.hexFromArgb(background);
+                    for (const surface of [card, pill, circle, badge, lockBadge]) {
+                        const values = computed(surface, pillSheet);
+                        assert(values['background-color'] === fill && values.color === ink,
+                            `${[...surface.classes].join(' ')} uses the live container and foreground in either sheet order`);
+                    }
+                    for (const target of [open, actor('chromeos-calendar-event-title', open),
+                        actor('chromeos-calendar-event-time', open), actor('chromeos-calendar-event-title', second),
+                        actor('chromeos-calendar-event-time', second), actor('', second, null, 'StIcon'),
+                        actor('andromeda-widget-glance-title', pill), actor('andromeda-widget-glance-status', pill),
+                        actor('andromeda-widget-glance-flight', circle), actor('', badge, null, 'StLabel'),
+                        actor('', badge, null, 'StIcon'), actor('', lockBadge, null, 'StLabel'), actor('chromeos-glance-close', pill)])
+                        assert(computed(target, pillSheet).color === ink,
+                            `${kind} ${target.type ?? [...target.classes].join(' ')} uses the live container foreground`);
+                    assert(computed(second, pillSheet)['border-top-color'] === rgba(foreground, 0.16) &&
+                        computed(open, pillSheet)['background-color'] === rgba(foreground, 0.08) &&
+                        computed(actor('andromeda-widget-glance-open test-active', pill), pillSheet)['background-color'] ===
+                            rgba(foreground, 0.12), `${kind} uses the container foreground for borders and press states`);
+                    const headline = actor(`andromeda-widget-glance-headline-row ${classes}`, desktop);
+                    const tallClose = computed(actor('chromeos-glance-close', headline), pillSheet);
+                    assert(tallClose.color === ink && tallClose['background-color'] === fill,
+                        `the tall ${kind} close button preserves contrast on its own container`);
+                    for (const surface of [card, pill, headline]) {
+                        for (const [state, alpha] of [['', 0], ['test-hover', 0.08], ['test-active', 0.12]]) {
+                            const action = computed(actor(`chromeos-glance-join ${state}`, surface), pillSheet);
+                            assert(action.color === fill && action['background-color'] ===
+                                layer(foreground, background, alpha),
+                            `a ${kind} action inverts the container roles in each state`);
+                        }
                     }
                 }
                 for (const icon of ['andromeda-desks-thumbnail-add-icon', 'andromeda-desk-label-add-icon'])

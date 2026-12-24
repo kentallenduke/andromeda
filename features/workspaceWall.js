@@ -84,10 +84,6 @@ export class WorkspaceWallFeature {
             'begin', () => {
                 if (tracker._state !== SCROLLING)
                     return;
-                // With animations off, stock destroys every group when the primary's ease ends inside its loop.
-                const {primaryIndex} = Main.layoutManager;
-                this._animation._switchData.monitors.sort((a, b) =>
-                    Number(a.index === primaryIndex) - Number(b.index === primaryIndex));
                 this._restoreSwipeInput();
                 this._settle = null;
                 this._resetGesture();
@@ -112,6 +108,20 @@ export class WorkspaceWallFeature {
             Object.getPrototypeOf(animation).animateSwitch.apply(animation, args);
             if (this._animation === animation)
                 this._retimeSwitch(SWITCH_TIME);
+        };
+        // With animations off, stock destroys every group when the primary's ease ends inside its loop.
+        // stock: ui/workspaceAnimation.js WorkspaceAnimationController
+        animation._prepareWorkspaceSwitch = (...args) => {
+            Object.getPrototypeOf(animation)._prepareWorkspaceSwitch.apply(animation, args);
+            const {primaryIndex} = Main.layoutManager;
+            animation._switchData.monitors.sort((a, b) =>
+                Number(a.index === primaryIndex) - Number(b.index === primaryIndex));
+        };
+        // That ease activates the desk before it finishes the switch, and _redirect() can finish it in between.
+        // stock: ui/workspaceAnimation.js WorkspaceAnimationController
+        animation._finishWorkspaceSwitch = switchData => {
+            if (switchData && switchData === animation._switchData)
+                Object.getPrototypeOf(animation)._finishWorkspaceSwitch.call(animation, switchData);
         };
         this._committing = false;
         global.workspace_manager.connectObject('active-workspace-changed', () => this._redirect(), this);
@@ -511,15 +521,13 @@ export class WorkspaceWallFeature {
         const release = this._swipeRelease;
         if (release?.switchData === switchData)
             release.endProgress = switchData.baseMonitorGroup.getWorkspaceProgress(workspace);
-        const finish = () => {
-            if (animation._switchData === switchData)
-                animation._finishWorkspaceSwitch(switchData);
-        };
+        // Finishing destroys every group, so it waits for the last one.
+        const finish = () => animation._finishWorkspaceSwitch(switchData);
         for (const group of groups) {
             group.ease_property('progress', group.getWorkspaceProgress(workspace), {
                 duration: SWITCH_TIME,
                 mode: Clutter.AnimationMode.EASE_OUT_CUBIC,
-                onComplete: group === switchData.baseMonitorGroup ? finish : undefined,
+                onComplete: group === groups.at(-1) ? finish : undefined,
             });
         }
         this._retimeSwitch(SWITCH_TIME);
@@ -805,6 +813,8 @@ export class WorkspaceWallFeature {
         tracker.allowLongSwipes = this._longSwipes;
         const animation = this._animation;
         delete animation.animateSwitch;
+        delete animation._prepareWorkspaceSwitch;
+        delete animation._finishWorkspaceSwitch;
         const release = this._swipeRelease;
         // Finish the slide so an open menu keeps its grab.
         if (release && animation._switchData === release.switchData) {

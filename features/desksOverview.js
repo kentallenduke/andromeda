@@ -40,13 +40,12 @@ import {PowerSaverWatch} from '../lib/powerSaver.js';
 import {routeSwipe} from '../lib/pullDownMenu.js';
 import {DESK_SCROLL_TIME, motionTime, easeAdjustment, easeActor, EMPHASIZED_DECELERATE, STANDARD_DECELERATE, STANDARD_ACCELERATE} from '../lib/motion.js';
 import {MotionTrace} from '../lib/motionTrace.js';
-import {isHiddenPlayerWindow, WindowParentWatch} from '../lib/hiddenWindows.js';
 import {halfPackBounds, halfSessionRegion, halfSetupPosition, oppositeSide, snapAssistCandidates, snapZoneAt, snapZoneRects, visibleTiles} from '../lib/overviewSnap.js';
 import {SNAP_OUTLINE_TIME, SnapZoneLayer} from '../lib/overviewSnapLayer.js';
 import {addSoftShadow} from '../lib/softShadow.js';
 import {markUsed} from '../lib/tipsUsage.js';
 import {landingTransform, matches} from '../lib/windowResize.js';
-import {watchCloneHosts} from '../lib/windowCorners.js';
+import {previewCorners, watchCloneHosts} from '../lib/windowCorners.js';
 import {DeskAi} from './deskAi.js';
 import {DesktopSnackbar} from './desktopSnackbar.js';
 import {WindowTilingFeature} from './windowTiling.js';
@@ -186,7 +185,6 @@ export class DesksOverview {
         this._feature = feature;
         this._extension = extension;
         this._settings = settings;
-        this._changedParents = new Set();
         this._adoptedWorkspaceSignals = new Set();
         this._thumbnailDropTargets = new Map();
         this._retired = [];
@@ -210,12 +208,6 @@ export class DesksOverview {
                 }
             }
         }, this);
-        this._windowParents = new WindowParentWatch(window => {
-            this._changedParents.add(window);
-            this._queueRefresh();
-        });
-        for (const window of global.display.list_all_windows())
-            this._windowParents.watch(window);
         this._typeToSearch = this._settings.get_boolean('overview-type-to-search');
         this._inputTarget = undefined;
         this._cards = new Map();
@@ -568,16 +560,7 @@ export class DesksOverview {
             original.apply(this, args);
             feature._clipThumbnail(this);
         });
-        this._patch(WorkspaceThumbnail.prototype, '_isMyWindow', original => function (actor) {
-            return !isHiddenPlayerWindow(actor.meta_window) && original.call(this, actor);
-        });
-        this._patch(WorkspaceThumbnail.prototype, '_doAddWindow', original => function (window) {
-            if (!isHiddenPlayerWindow(window))
-                original.call(this, window);
-        });
         this._patch(Workspace.prototype, '_doAddWindow', original => function (window) {
-            if (isHiddenPlayerWindow(window))
-                return;
             // Stock can replace the handler when skip-taskbar changes and the clone returns.
             const id = this._skipTaskbarSignals.get(window);
             original.call(this, window);
@@ -1373,8 +1356,7 @@ export class DesksOverview {
                 if (Main.layoutManager.monitors[monitor]?.inFullscreen)
                     this._hideHalfForDisplayChange();
             },
-            'window-created', (_display, window) => {
-                this._windowParents.watch(window);
+            'window-created', () => {
                 if (this._feature.count === 1)
                     this._queueRefresh();
             }, this);
@@ -1532,7 +1514,6 @@ export class DesksOverview {
             search: !this._controls._searchController.searchActive && !display.get_transition('opacity'),
             drag: !overview._inWindowDrag && !overview._inItemDrag && !overview._inXdndDrag && !this._deskDrag,
             session: !this._half && !this._halfSettling && !this._snapAction && !this._closing && !this._pendingHideDone,
-            windows: !this._changedParents.size,
             desks: !this._editing && !this._feature._removals.size && !this._pendingCards.size && !this._deskExits.size &&
                 !this._deskEntries.size && !this._removalGlides.size,
             monitors: views.length === layout.monitors.length && display._primaryIndex === layout.primaryIndex,
@@ -3098,7 +3079,7 @@ export class DesksOverview {
             return;
         const tiling = this._extension._features.get('window-tiling');
         const window = preview.metaWindow;
-        if (!tiling || tiling._skipTiling?.(window) || !window.located_on_workspace(global.workspace_manager.get_active_workspace()))
+        if (!tiling || tiling._skipTiling(window) || !window.located_on_workspace(global.workspace_manager.get_active_workspace()))
             return;
 
         const {drag} = data;
@@ -3205,13 +3186,13 @@ export class DesksOverview {
             !window.located_on_workspace(workspace))
             return null;
         const windows = global.display.list_all_windows().filter(other => other.located_on_workspace(workspace));
-        const skipTiling = tiling._skipTiling?.bind(tiling) ?? isHiddenPlayerWindow;
+        const skipTiling = tiling._skipTiling.bind(tiling);
         const candidates = snapAssistCandidates(windows, window, [], other => other.get_monitor() === monitor &&
             !other.skip_taskbar && !!other.get_compositor_private(), skipTiling);
         if (!candidates.length)
             return null;
         const stack = global.display.sort_windows_by_stacking(windows.filter(other =>
-            other !== window && !isHiddenPlayerWindow(other) && !other.minimized && other.showing_on_its_workspace())).reverse()
+            other !== window && !other.minimized && other.showing_on_its_workspace())).reverse()
             .map(other => ({window: other, rect: other.get_frame_rect(),
                 target: other.get_monitor() === monitor ? tiling.getTile(other) : null}));
         const region = halfSessionRegion(side, visibleTiles(stack),
@@ -5132,7 +5113,8 @@ export class DesksOverview {
     _clipThumbnail(actor) {
         if (this._thumbnailClips.has(actor))
             return;
-        const clip = new RoundedBoxClip(8 * unit());
+        const radius = 8 * unit();
+        const clip = previewCorners(actor.monitorIndex, {radius}, () => new RoundedBoxClip(radius));
         this._trackClip(clip, actor.metaWorkspace, true);
         actor.add_effect_with_name(`${PREFIX}-thumbnail-clip`, clip);
         this._thumbnailClips.add(actor);
@@ -5916,7 +5898,6 @@ export class DesksOverview {
     _refresh() {
         if (!this._enabled)
             return;
-        this._syncWindowParents();
         if (Main.overview.visibleTarget || this._gesture)
             this._ensureThumbnails();
         for (const workspace of this._pendingCards)
@@ -5934,31 +5915,6 @@ export class DesksOverview {
         // Inherit settled chrome even when value=1 produces no new notification.
         this._settleChrome();
         this._syncProgress();
-    }
-
-    _syncWindowParents() {
-        for (const window of this._changedParents) {
-            if (!this._windowParents.has(window))
-                continue;
-            const hidden = isHiddenPlayerWindow(window);
-            for (const workspace of new Set([...this._cards.keys(), ...this._pendingCards])) {
-                if (hidden) {
-                    workspace._doRemoveWindow(window);
-                    disconnectSkipTaskbar(workspace, window);
-                } else if (!workspace._skipTaskbarSignals.has(window)) {
-                    workspace._doAddWindow(window);
-                }
-            }
-            for (const box of this._thumbnails.keys()) {
-                for (const thumbnail of box._thumbnails) {
-                    if (hidden)
-                        thumbnail._windowRemoved(thumbnail.metaWorkspace, window);
-                    else if (window.located_on_workspace(thumbnail.metaWorkspace))
-                        thumbnail._doAddWindow(window);
-                }
-            }
-        }
-        this._changedParents.clear();
     }
 
     _invalidateNameMetrics() {
@@ -5999,7 +5955,7 @@ export class DesksOverview {
         this._thumbnailHeights.clear();
         this._thumbnailScales.clear();
         for (const actor of this._thumbnailClips)
-            actor.get_effect(`${PREFIX}-thumbnail-clip`).set_uniform_float('clipRadius', 1, [8 * unit()]);
+            actor.get_effect(`${PREFIX}-thumbnail-clip`).setRadius(8 * unit());
         this._controls.queue_relayout();
         for (const layout of this._feature._windows?._layouts ?? [])
             this._feature._windows._invalidate(layout);
@@ -6144,8 +6100,6 @@ export class DesksOverview {
         for (const signals of this._adoptedWorkspaceSignals)
             signals.destroy();
         this._adoptedWorkspaceSignals.clear();
-        this._windowParents.destroy();
-        this._changedParents.clear();
         this._restoreWindowDrags();
         this._clearSnapFeedback();
         this._cancelPendingSnap();

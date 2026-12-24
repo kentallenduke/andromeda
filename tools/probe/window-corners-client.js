@@ -47,6 +47,16 @@ function open(id, kind = '') {
             cr.setSourceRGB(0.85, 0.17, 0.12);
         }
         cr.paint();
+        if (kind === 'text') {
+            cr.setSourceRGB(1, 1, 1);
+            cr.selectFontFace('Monospace', Cairo.FontSlant.NORMAL, Cairo.FontWeight.NORMAL);
+            cr.setFontSize(12);
+            for (let y = 32; y < height - 20; y += 16) {
+                cr.moveTo(24, y);
+                cr.showText('Window preview 0123456789 ABCdef '.repeat(Math.ceil(width / 200)));
+            }
+            return;
+        }
         cr.setSourceRGB(0.98, 0.98, 0.98);
         cr.rectangle(width / 2 - 106, height / 2 - 21, 212, 42);
         cr.fill();
@@ -77,6 +87,8 @@ function open(id, kind = '') {
         windows.delete(id);
         return false;
     });
+    if (id === 'maximized')
+        window.maximize();
     window.present();
 }
 
@@ -102,7 +114,8 @@ function updateAnimation(next) {
 
 app.connect('activate', () => {
     const [, initial] = control.load_contents(null);
-    if (new TextDecoder().decode(initial) === 'look') {
+    const mode = new TextDecoder().decode(initial);
+    if (mode === 'look') {
         const css = new Gtk.CssProvider();
         css.load_from_string(`
             window.corner-probe-fixture { background: transparent; box-shadow: none; border-radius: 0; }
@@ -113,6 +126,8 @@ app.connect('activate', () => {
         `);
         Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_USER + 1);
         open('look', 'square');
+    } else if (mode === 'preview') {
+        open('maximized', 'text');
     } else {
         for (let i = 0; i < 9; i++)
             open(String(i));
@@ -131,6 +146,7 @@ app.connect('activate', () => {
         const [verb, id, kind] = command.split(' ');
         switch (verb) {
         case 'look':
+        case 'preview':
             break;
         case 'open':
             open(id, kind);

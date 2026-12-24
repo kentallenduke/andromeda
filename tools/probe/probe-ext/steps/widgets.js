@@ -280,9 +280,10 @@ async function widgetsSource(ext, check, pointer) {
         // Deterministic provider data for comparisons, without changing GNOME's
         // Weather location, networking or settings. The registry still uses Shell.
         const now = GLib.DateTime.new_now_local();
-        const info = (value, timestamp) => ({is_valid: () => true,
+        const info = (value, timestamp) => ({is_valid: () => true, is_daytime: () => true,
             get_value_temp: () => [true, value], get_value_temp_min: () => [true, 17],
             get_value_temp_max: () => [true, 25], get_value_update: () => [true, timestamp],
+            get_value_conditions: () => [false, 0, 0],
             get_icon_name: () => 'weather-clear', get_symbolic_icon_name: () => 'weather-clear-symbolic',
             get_conditions: () => 'Sunny', get_sky: () => 'Clear',
             get_location: () => ({get_city_name: () => 'Testville'}), get_forecast_list: () => []});

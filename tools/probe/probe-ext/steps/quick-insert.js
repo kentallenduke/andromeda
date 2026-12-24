@@ -773,9 +773,10 @@ async function quickInsert(ext, check) {
                 return [{summary: 'Today’s probe event', date: start, end, allDay: true}];
             }};
             feature._weatherClient = {available: true, hasLocation: true, update() {}, info: {
-                is_valid: () => true, get_value_temp: () => [true, 18],
+                is_valid: () => true, is_daytime: () => true, get_value_conditions: () => [false, 0, 0],
+                get_value_temp: () => [true, 18],
                 get_location: () => ({get_city_name: () => 'Lisbon'}),
-                get_conditions: () => 'Sunny', get_symbolic_icon_name: () => 'weather-clear-symbolic',
+                get_conditions: () => 'Sunny', get_icon_name: () => 'weather-clear', get_symbolic_icon_name: () => 'weather-clear-symbolic',
             }};
             clocksItem._locations = [{location: {get_city_name: () => 'Probe city',
                 get_timezone: () => GLib.TimeZone.new_utc()}}];

@@ -37,7 +37,7 @@ equal(batterySubtitle(0), 'The screen turns off as usual', 'Battery subtitle wit
 equal(batterySubtitle(5), 'How long the screen saver runs first', 'Battery subtitle when the saver runs');
 
 equal(SCENE_GROUPS, [
-    ['Nature', [['dunes', 'Dunes'], ['hills', 'Hills'], ['mountains', 'Mountains'],
+    ['Nature', [['dunes', 'Dunes'], ['tea', 'Tea Hills'], ['mountains', 'Mountains'],
         ['seashore', 'Seashore'], ['sky', 'Sky']]],
     ['Space', [['galaxy', 'Andromeda'], ['earth', 'Earth'], ['jupiter', 'Jupiter']]],
     ['Andromeda', [['prism', 'Prism & Ember'], ['overlap', 'Overlap']]],

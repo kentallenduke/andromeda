@@ -3111,3 +3111,16 @@ the top one lets half of the one behind through.
 Host test `tools/desks-overview-test.js`. Probe `desksPreviewFade` at 1, 1.667 and 2, and with a second monitor: in a held swipe, hiding the window behind doesn't change the preview's pixels and hiding
 the front one does. It also covers a swipe that takes over the held frame, a desk added mid-fade and animations off. `PROBE_MODE=overview-perf PERF_DESKS=6 PERF_MAXIMIZE=1` against the base: no slower first or longest frame,
 and in the first opening no frame over 50 ms after the motion.
+
+## Rev 79 — A desk switch ends once with animations off (2026-12-24, bug fix)
+In the user's session on 12-23, two desk swipes each logged `Unmatched call to unblockWorkspaceUpdates()`, `Called enable_unredirect_for_display while unredirection is enabled` and a disposed `MonitorGroup`.
+With animations off (Power Saver turns them off too) an ease ends inside the call that starts it, which stock's switch code doesn't expect:
+
+- **Finished twice:** a released swipe's ease activates the new desk before it finishes the switch. `_redirect()` answers that activation and finished the same switch first.
+- **Finished too early:** the primary monitor's ease destroys every monitor's group, so stock's loop went on with destroyed groups when another monitor came after it. Rev 74 sorted the primary last for swipes
+  only, not for a shortcut with Desks off. `_redirect()` had the same problem when the swipe began on another monitor.
+
+`workspaceWall.js` now sorts the primary last whenever a switch is prepared, ignores a finish for a switch that has already ended, and lets `_redirect()` finish on its last monitor.
+
+Checks: probe `deskSwitchFinish` with a second monitor (shortcut, swipe from each monitor, a release exactly on the desk, another desk as animations turn off mid-slide,
+the Workspace Wall feature off and on mid-slide; with Desks on and off).

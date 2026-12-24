@@ -66,6 +66,7 @@ The value is the text after "Andromeda already has" in the messages below.
 | `lockscreen-extension@pratap.fastmail.fm` | Lockscreen Extension | its own lock screen |
 | `CustomizeClockOnLockScreen@pratap.fastmail.fm` | Customize Clock on Lock Screen | its own lock screen |
 | `wack-lockscreen-clock@rinzler69-wastaken.github.com` | WACK - Sonoma Lockscreen | its own lock screen |
+| `live-lockscreen@nick-redwill` | Live Lock Screen | animated lock screen backgrounds with its screen savers |
 | `lock-guard@fthx` | Lock Guard | its own lock screen |
 | `hidetopbar@mathieu.bidon.ca` | Hide Top Bar | its own top bar |
 | `in-picture@filiprund.cz` | In Picture | Picture-in-Picture |
@@ -106,7 +107,9 @@ does, note it in the commit message; don't fix it here.
 `isBlocked(uuid)` = in `BLOCKED_EXTENSIONS`, developer mode (G) off, and every listed key true.
 Every check in A, B and the startup sweep uses `isBlocked()`, never the raw list.
 
-Not blocked on purpose: `live-lockscreen@nick-redwill` (spec 75 made it work). The existing
+`live-lockscreen@nick-redwill` (Live Lock Screen) is blocked since 2026-12-24 (user): Andromeda has animated lock screen backgrounds, with its
+screen savers (spec 162). It was compatible before (spec 75). Known limit: it only runs on the lock screen, so after a direct write to
+`enabled-extensions` it starts at the next lock and is turned off then. The startup sweep, the Extensions app and the command line catch it at once. The existing
 GSConnect and Night Theme Switcher handling (`lib/phoneConflict.js`, `features/darkTheme.js`)
 stays. It still covers a KDE Connect or GSConnect daemon running outside the Shell, and an
 extension enabled while the guard key is off.
@@ -131,7 +134,6 @@ blocked while `round-window-corners` is on (has: round window corners) and keep 
 | uuid | Name |
 |---|---|
 | `wallshader@wallshader.github.io` | WallShader |
-| `live-lockscreen@nick-redwill` | Live Lockscreen |
 
 ### Notice: `NOTICE_EXTENSIONS`, uuid → `{name, title, body}`
 

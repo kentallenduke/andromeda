@@ -1,6 +1,6 @@
 // Display/session-bus free: gjs -m tools/end-session-dialog-test.js
+import {matchesExitType, updateDialog} from '../lib/osUpdates.js';
 import Gio from 'gi://Gio';
-import {hasOnlyHiddenPlayerWindows, isHiddenPlayerWindow} from '../lib/hiddenWindows.js';
 import {isUserSession} from '../lib/sessionMode.js';
 
 let checks = 0;
@@ -212,6 +212,14 @@ class EndDialog extends Modal {
         this._user.connectObject('changed', this._sync.bind(this), this);
     }
     _setState(state) { this.state = state; }
+    _isBatteryLow() { return false; }
+    async OpenAsync([type], invocation) {
+        this._type = type;
+        this._checkBox.checked = await this.software;
+        this._updateButtons();
+        this.open();
+        invocation.return_value(null);
+    }
     _sync() {
         if (this.state !== State.OPENED)
             return;
@@ -315,22 +323,23 @@ const read = name => new TextDecoder().decode(Gio.File.new_for_uri(import.meta.u
 const executable = name => read(name).replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
 const errors = [];
 const {sessionExit, sessionExitWindowAllowed} = new Function('isUserSession', 'Atk', 'Clutter', 'Gio', 'GLib', 'Meta',
-    'Shell', 'St', '_', 'Main', 'ModalDialog', 'Signals', 'global', 'logError', 'isHiddenPlayerWindow',
+    'Shell', 'St', '_', 'Main', 'ModalDialog', 'Signals', 'global', 'logError', 'matchesExitType',
     executable('lib/sessionExit.js') + '\nreturn {sessionExit, sessionExitWindowAllowed};')(
     isUserSession, {StateType: {HORIZONTAL: 0}}, Clutter, {Credentials: class { get_unix_pid() { return 9000; } }}, glib,
     {WindowType: types},
-    Shell, St, text => text, main, {State}, {EventEmitter: Emitter}, shell, error => errors.push(error), isHiddenPlayerWindow);
+    Shell, St, text => text, main, {State}, {EventEmitter: Emitter}, shell, error => errors.push(error),
+    matchesExitType);
 const {EndSessionDialogFeature} = new Function('Atk', 'Clutter', 'GLib', 'GObject', 'Shell', 'St', 'Pango',
     'Main', 'ModalDialog', 'Dialog', 'CloseDialog', 'addDialogShadow', 'removeDialogShadow',
     'EndSessionDialog', 'sessionExit', 'sessionExitWindowAllowed', 'wifiDialogEnabled', 'global', 'currentApp', 'liveAppIcon',
-    'watchAppIdentity', 'setLabelLineHeight',
-    'isHiddenPlayerWindow', 'hasOnlyHiddenPlayerWindows', 'otherSessions', 'Avatar', 'logError', executable('features/endSessionDialog.js') + '\nreturn {EndSessionDialogFeature};')(
+    'watchAppIdentity', 'setLabelLineHeight', 'followUpdateInk', 'updateDialog',
+    'otherSessions', 'Avatar', 'logError', executable('features/endSessionDialog.js') + '\nreturn {EndSessionDialogFeature};')(
     {StateType: {HORIZONTAL: 0}}, Clutter, glib, {ConnectFlags: {AFTER: 1}}, Shell, St,
     {AttrList: class { insert() {} }, attr_line_height_new_absolute() {}, SCALE: 1024, EllipsizeMode: {END: 3}},
     main, {ModalDialog: Modal, State}, {ListSectionItem: Item}, class { _initDialog() {} }, () => {}, () => {},
     EndDialog, sessionExit, sessionExitWindowAllowed, () => false, shell, app => app,
     (app, size) => app?.create_icon_texture(size) ?? new Icon({icon_size: size}), () => {},
-    () => () => {}, isHiddenPlayerWindow, hasOnlyHiddenPlayerWindows, () => loadOthers(), class extends Icon { constructor() { super(); } },
+    () => () => {}, () => () => {}, updateDialog, () => loadOthers(), class extends Icon { constructor() { super(); } },
     error => errors.push(error));
 // What logind answers, and the accounts behind it.
 let loadOthers = async () => [];
@@ -734,6 +743,86 @@ assert(customRow.destroyed && !refusingWindow.signals.size && dialog.visible && 
 dialog._stopTimer();
 dialog.close();
 managed.clear();
+const previousRequest = sessionExit.armUpdate('reboot');
+const currentRequest = sessionExit.armUpdate('reboot');
+sessionExit.disarmRequest(previousRequest);
+assert(sessionExit.updateChoice === 'reboot', 'A failed request leaves a newer choice armed');
+sessionExit.disarmRequest(currentRequest);
+assert(!sessionExit.updateChoice, 'A failed request clears its own choice');
+{
+    const dialog = main.endSessionDialog = new EndDialog();
+    const feature = new EndSessionDialogFeature();
+    feature.enable();
+    sessionExit.armUpdate('poweroff');
+    dialog.software = true;
+    await dialog.OpenAsync([1], {return_value() {}});
+    assert(!sessionExit.updateChoice && dialog._checkBox.visible && dialog._checkBox.checked &&
+        dialog.buttonLayout.get_children()[1].label === 'Power off', 'A mismatched power off dialog keeps its check box');
+    cleanup({dialog, feature});
+}
+// GNOME Software can finish after the request's ten-second expiry.
+for (const type of [1, 2, 3]) {
+    const dialog = main.endSessionDialog = new EndDialog();
+    const feature = new EndSessionDialogFeature();
+    feature.enable();
+    const choice = type === 1 ? 'skip-poweroff' : 'skip-reboot';
+    const request = sessionExit.armUpdate(choice);
+    dialog.software = true;
+    const opening = dialog.OpenAsync([type], {return_value() {}});
+    advance(11000);
+    await opening;
+    sessionExit.disarmRequest(request);
+    assert(sessionExit.updateChoice === choice && !dialog._checkBox.checked && !dialog._checkBox.visible &&
+        dialog._type === (type === 3 ? 2 : type), `A slow Software reply preserves the choice for type ${type}`);
+    cleanup({dialog, feature});
+}
+for (const outcome of ['cancel', 'superseded', 'failed', 'expired', 'logout']) {
+    const dialog = main.endSessionDialog = new EndDialog();
+    const feature = new EndSessionDialogFeature();
+    feature.enable();
+    const invocation = {return_value() {}};
+    sessionExit.armUpdate('skip-poweroff');
+    if (outcome === 'expired')
+        advance(11000);
+    let answer;
+    dialog.software = new Promise(resolve => { answer = resolve; });
+    const opening = dialog.OpenAsync([outcome === 'logout' ? 0 : 1], invocation);
+    if (outcome === 'cancel')
+        dialog.cancel();
+    if (outcome === 'superseded') {
+        dialog.software = true;
+        await dialog.OpenAsync([2], invocation);
+    }
+    if (outcome === 'failed') {
+        const failure = new Error('Open failed');
+        answer(Promise.reject(failure));
+        await opening.catch(error => assert(error === failure, 'OpenAsync forwards the stock failure'));
+    } else {
+        answer(true);
+        await opening;
+    }
+    assert(!sessionExit.updateChoice,
+        `${outcome}: the choice cannot affect a later dialog`);
+    cleanup({dialog, feature});
+}
+{
+    // gnome-session opens the same request again when an inhibitor goes away.
+    const dialog = main.endSessionDialog = new EndDialog();
+    const feature = new EndSessionDialogFeature();
+    feature.enable();
+    const invocation = {return_value() {}};
+    sessionExit.armUpdate('poweroff');
+    let answer;
+    dialog.software = new Promise(resolve => { answer = resolve; });
+    const opening = dialog.OpenAsync([2], invocation);
+    dialog.software = true;
+    await dialog.OpenAsync([2], invocation);
+    answer(true);
+    await opening;
+    assert(sessionExit.updateChoice === 'poweroff' && !dialog._checkBox.visible,
+        'A repeated OpenAsync for the same request keeps the choice');
+    cleanup({dialog, feature});
+}
 // Other people signed in (Rev 17).
 const settle = async () => {
     for (let i = 0; i < 5; i++)

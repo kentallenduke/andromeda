@@ -5,10 +5,8 @@ import St from 'gi://St';
 
 import {InjectionManager} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
-import {WorkspaceGroup} from 'resource:///org/gnome/shell/ui/workspaceAnimation.js';
 
 import {deskSwitchIndices, resumedProgress} from '../lib/deskSwitch.js';
-import {isHiddenPlayerWindow} from '../lib/hiddenWindows.js';
 import {DECELERATE, SWITCH_TIME} from './workspaceWall.js';
 
 const loggedMissing = new Set();
@@ -37,9 +35,6 @@ export class DesksAnimation {
             return;
         }
         const feature = this;
-        this._injections.overrideMethod(WorkspaceGroup.prototype, '_shouldShowWindow', original => function (window) {
-            return (!feature._enabled || !isHiddenPlayerWindow(window)) && original.call(this, window);
-        });
         // stock: ui/workspaceAnimation.js WorkspaceAnimationController
         this._injections.overrideMethod(prototype, 'animateSwitch', original => function (...args) {
             if (!feature._enabled || this !== feature._controller)

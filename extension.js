@@ -41,7 +41,6 @@ async function loadRuntime() {
         import('./lib/toteScripts.js'),
         import('./lib/retiredGoogleDrive.js'),
         import('./lib/retiredMira.js'),
-        import('./lib/hiddenWindows.js'),
         import('./lib/appColorIcons.js'),
         import('./lib/appColors.js'),
         import('./lib/shellIconTheme.js'),
@@ -614,8 +613,6 @@ export default class Andromeda extends Extension {
         let previousMode = Main.sessionMode.currentMode;
         let wasUserSession = isUserSession(Main.sessionMode);
         restoreStockAppColorIcons();
-        // Features that only query window visibility share the runtime's ownership.
-        runtime.trackHiddenPlayerWindows(this);
         soundThemeWrapper.enable(this._settings, this._soundSettings,
             {followDefault: Main.sessionMode.currentMode === 'gdm'});
         // Connect before the top bars so their geometry changes after releasing grabs.
@@ -1156,7 +1153,6 @@ export default class Andromeda extends Extension {
             this._restoreDesksSettings();
         }
         this._runtimeEnabled = false;
-        runtime?.untrackHiddenPlayerWindows(this);
         this._wallpaperBlur = null;
         this._features.clear();
         this._driveHealthStates = null;

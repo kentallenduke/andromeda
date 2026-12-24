@@ -71,14 +71,15 @@ const errors = [];
 const Clutter = {Orientation: {}, ActorAlign: {}};
 const global = {display: signals};
 const St = {ThemeContext: {get_for_stage: () => signals}};
-const {UpdatePill, updatePills, UPDATE_ROLE} = new Function('GLib', 'Clutter', 'Main', 'global', 'St', 'canAnimateChip', `
+import {updateIndicator} from '../lib/updateIndicator.js';
+const {UpdatePill} = new Function('GLib', 'Clutter', 'Main', 'global', 'St', 'canAnimateChip', `
     ${plain('features/updatePill.js')}
-    return {UpdatePill, updatePills, UPDATE_ROLE};
+    return {UpdatePill};
 `)(clock, Clutter, main, global, St, () => false);
 const UpdaterFeature = new Function('GLib', 'runUpdateWorker', 'Gio', 'io', 'Main',
     'logError', 'launchTips', 'updateReleasesFile', 'readBuildCommit', 'RUNNING_BUILD_XML', 'RUNNING_BUILD_PATH',
     'updateWorkerAvailable', 'updateReceiveGate', 'UpdateState', 'updateChipView', 'selectedUpdateSource',
-    'UpdatePill', 'updatePills', 'UPDATE_ROLE', 'andromedaUpdatePhase', `
+    'UpdatePill', 'updateIndicator', 'andromedaUpdatePhase', `
     ${plain('features/updater.js')}
     return UpdaterFeature;
 `)(clock, (command, {cancellable}) => {
@@ -92,7 +93,7 @@ class {
     read() { return this.snapshot; }
     destroy() { this.destroyed = true; }
 },
-updateChipView, selectedUpdateSource, UpdatePill, updatePills, UPDATE_ROLE, andromedaUpdatePhase);
+updateChipView, selectedUpdateSource, UpdatePill, updateIndicator, andromedaUpdatePhase);
 const session = {firstCheckAt: 160};
 let lastCheck = 0;
 let prefsPage;

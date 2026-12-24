@@ -12,7 +12,6 @@ import {MAX_DESKS} from '../lib/tidyDesks.js';
 import {DesksAnimation} from './desksAnimation.js';
 import {DesksOverview} from './desksOverview.js';
 import {DesksWindows} from './desksWindows.js';
-import {isHiddenPlayerWindow} from '../lib/hiddenWindows.js';
 import {markUsed} from '../lib/tipsUsage.js';
 
 const CLOSE_TIMEOUT_MS = 5000;
@@ -62,7 +61,7 @@ export class DesksFeature {
 
         let count = Math.max(this.count, 1);
         for (const window of global.display.list_all_windows()) {
-            if (!isHiddenPlayerWindow(window) && !window.is_on_all_workspaces() && window.get_workspace())
+            if (!window.is_on_all_workspaces() && window.get_workspace())
                 count = Math.max(count, window.get_workspace().index() + 1);
         }
         // Set the target first: turning dynamic workspaces off can otherwise apply
@@ -186,7 +185,7 @@ export class DesksFeature {
         if (this._removals.has(workspace) || this._removals.has(target))
             return false;
         for (const window of global.display.sort_windows_by_stacking(global.display.list_all_windows())) {
-            if (!isHiddenPlayerWindow(window) && !window.is_on_all_workspaces() && window.get_workspace() === workspace)
+            if (!window.is_on_all_workspaces() && window.get_workspace() === workspace)
                 window.change_workspace(target);
         }
         if (!this._canRemoveWorkspace(workspace))
@@ -200,7 +199,7 @@ export class DesksFeature {
 
     _closableWindows() {
         return global.display.list_all_windows().filter(window => {
-            if (isHiddenPlayerWindow(window) || ![Meta.WindowType.NORMAL, Meta.WindowType.DIALOG].includes(window.get_window_type()))
+            if (![Meta.WindowType.NORMAL, Meta.WindowType.DIALOG].includes(window.get_window_type()))
                 return false;
             if (!window.skip_taskbar)
                 return true;
@@ -257,12 +256,6 @@ export class DesksFeature {
         const deadline = GLib.get_monotonic_time() + CLOSE_TIMEOUT_MS * 1000;
         // Finish outside window unmanage/map callbacks, including for empty desks.
         pending.source = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 50, () => {
-            for (const [window, id] of pending.windows) {
-                if (isHiddenPlayerWindow(window)) {
-                    window.disconnect(id);
-                    pending.windows.delete(window);
-                }
-            }
             if (pending.windows.size && GLib.get_monotonic_time() < deadline)
                 return GLib.SOURCE_CONTINUE;
             pending.source = 0;
@@ -270,7 +263,7 @@ export class DesksFeature {
             return GLib.SOURCE_REMOVE;
         });
         for (const window of [...pending.windows.keys()]) {
-            if (pending.windows.has(window) && !isHiddenPlayerWindow(window))
+            if (pending.windows.has(window))
                 window.delete(global.get_current_time());
         }
     }
@@ -368,7 +361,7 @@ export class DesksFeature {
 
     moveWindow(delta) {
         const window = global.display.focus_window;
-        if (!window || isHiddenPlayerWindow(window) || window.get_window_type() !== Meta.WindowType.NORMAL || window.is_on_all_workspaces())
+        if (!window || window.get_window_type() !== Meta.WindowType.NORMAL || window.is_on_all_workspaces())
             return false;
         if (!this._enabled || Main.overview.visible || Main.overview.visibleTarget)
             return false;

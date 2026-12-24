@@ -10,7 +10,6 @@ import {io} from '../lib/appColors.js';
 import {captureRecords, launchRecords, validRecord} from '../lib/deskLauncher.js';
 import {defaultDeskName} from '../lib/desksSettings.js';
 import {sessionExit} from '../lib/sessionExit.js';
-import {isHiddenPlayerWindow, WindowParentWatch} from '../lib/hiddenWindows.js';
 import {wrapNotificationAddAction} from '../lib/notificationOverflow.js';
 
 // Feature instances come and go on rebases; an offer belongs to the login, not an instance.
@@ -91,13 +90,6 @@ export class SessionRestoreFeature {
         this._ready = this._frozen = false;
         this._debounce = this._settleId = 0;
         this._windows = new Set();
-        this._windowParents = new WindowParentWatch(window => {
-            if (isHiddenPlayerWindow(window))
-                this._unwatch(window);
-            else
-                this._watch(window);
-            this._schedule();
-        });
         this._exitSnapshot = null;
         this._pending = this._notification = this._source = this._launch = null;
         this._cancellable = new Gio.Cancellable();
@@ -164,8 +156,7 @@ export class SessionRestoreFeature {
     }
 
     _watch(window) {
-        this._windowParents.watch(window);
-        if (this._windows.has(window) || isHiddenPlayerWindow(window))
+        if (this._windows.has(window))
             return;
         this._windows.add(window);
         const changed = () => this._schedule();
@@ -425,7 +416,6 @@ export class SessionRestoreFeature {
         this._settings.disconnectObject(this);
         global.display.disconnectObject(this);
         global.workspace_manager.disconnectObject(this);
-        this._windowParents.destroy();
         for (const window of this._windows)
             this._unwatch(window);
         this._unhookAction?.();

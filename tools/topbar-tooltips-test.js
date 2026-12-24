@@ -4,6 +4,7 @@ import GLib from 'gi://GLib';
 import {batteryTooltipLine} from '../lib/batteryModel.js';
 import {cubicBezier} from '../lib/easing.js';
 import {peripheralTooltipLines} from '../lib/peripheralBattery.js';
+import {updateIndicator} from '../lib/updateIndicator.js';
 import {isUserSession} from '../lib/sessionMode.js';
 
 // Load the tooltip and clock definitions without importing the Shell in this
@@ -240,12 +241,16 @@ for (const [level, attribution, profile, expected] of [
         },
     };
     const quickSettingsTooltipText = load('topBarTooltips.js', 'quickSettingsTooltipText',
-        {Main, batteryModel, peripheralTooltipLines});
+        {Main, batteryModel, peripheralTooltipLines, updateIndicator});
     const extension = {_features: new Map()};
     equal(quickSettingsTooltipText(extension), 'Quick Settings', 'no batteries');
     extension._features.set('peripheral-battery', {});
     extension._features.set('battery', {tooltipText: batteryTooltipLine({level: 85, attribution: null})});
     equal(quickSettingsTooltipText(extension), 'Quick Settings\nBattery 85%', 'device battery only');
+
+    updateIndicator.publish({due: true});
+    equal(quickSettingsTooltipText(extension), 'Quick Settings\nBattery 85%\nUpdate ready to install', 'update reminder');
+    updateIndicator.publish({due: false});
 
     const mouse = {kind: 'mouse', name: 'MX Master 3S', percentage: 60, connected: 3};
     peripherals = [mouse];

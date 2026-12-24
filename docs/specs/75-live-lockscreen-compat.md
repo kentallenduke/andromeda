@@ -1,5 +1,11 @@
 # 75. Live Lock Screen compatibility
 
+**2026-12-24.** At the user's request, Andromeda dropped support for Live Lock Screen.
+The extension is blocked under [spec 77](77-extension-guard.md). The hidden player tracking
+and live background handling were removed. WallShader uses the desktop and overview backgrounds
+and leaves the unlock dialog alone. `isHelperWindow` stays because Andromeda still needs to
+recognize its own Stash and desktop drag surfaces. The original spec follows for history.
+
 User request 2026-11-20: Andromeda should work with the third-party Live Lock Screen extension
 (`live-lockscreen@nick-redwill`, v17 / 5.1.1, EGO), which plays an mpv video behind the lock
 screen. Andromeda must not import, call or patch that extension. It detects the situation

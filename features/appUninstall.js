@@ -24,7 +24,6 @@ import {liveAppIcon} from '../lib/appIdentity.js';
 import {appMenuRunning, canFavoriteApp, canOpenAppWindow, canShowAppDetails, closeApp, hasDesktopEntry, newAppWindow,
     SETTINGS_APP_ID, showAppDetails} from '../lib/appMenuActions.js';
 import {saveFavorite} from '../lib/favoriteOrder.js';
-import {WindowParentWatch} from '../lib/hiddenWindows.js';
 import {addDialogShadow} from '../lib/softShadow.js';
 import {themeSound} from '../lib/soundTheme.js';
 
@@ -612,7 +611,6 @@ export class AppUninstallFeature {
         this._dbus.export(bus, OBJECT_PATH);
         this._owner = Gio.bus_own_name_on_connection(bus, BUS_NAME, Gio.BusNameOwnerFlags.NONE, null, null);
 
-        this._windowParents = new WindowParentWatch(() => this._queueRunningState());
         this._runningState = this._readRunningState();
         this._favoriteState = this._readFavoriteState();
         this._customizedState = this._readCustomizedState();
@@ -700,7 +698,6 @@ export class AppUninstallFeature {
 
     _watchAppWindow(window) {
         this._windows.add(window);
-        this._windowParents.watch(window);
         let wasSettings = window.get_title() === this._settingsTitle;
         window.connectObject('notify::title', () => {
             const isSettings = window.get_title() === this._settingsTitle;
@@ -989,8 +986,6 @@ export class AppUninstallFeature {
         this._favorites?.disconnectObject(this);
         this._parentalControls?.disconnectObject(this);
         this._parentalControls = null;
-        this._windowParents?.destroy();
-        this._windowParents = null;
         for (const window of this._windows ?? [])
             window.disconnectObject(this);
         this._windows = null;

@@ -1,6 +1,5 @@
 // Display/session-bus free: gjs -m tools/session-exit-test.js
 import Gio from 'gi://Gio';
-import {isHiddenPlayerWindow} from '../lib/hiddenWindows.js';
 import {isUserSession} from '../lib/sessionMode.js';
 
 let checks = 0;
@@ -361,7 +360,7 @@ const shellPid = 9000;
 let soundDuration = 1500;
 const {SessionExit, sessionExitHooks, sessionExit: sharedExit, playSessionExit} = new Function('isUserSession', 'Atk', 'Clutter', 'Gio', 'GLib', 'GObject', 'Meta', 'Shell',
     'St', '_', 'Main', 'ModalDialog', 'Signals', 'global', 'logError', 'soundWait', 'playLogoutSound',
-    'isHiddenPlayerWindow', source.replace(/^import .*;\n/gm, '').replace(/^export /gm, '') + '\nreturn {SessionExit, sessionExitHooks, sessionExit, playSessionExit};')(
+    source.replace(/^import .*;\n/gm, '').replace(/^export /gm, '') + '\nreturn {SessionExit, sessionExitHooks, sessionExit, playSessionExit};')(
     isUserSession, {StateType: {HORIZONTAL: 0}}, {
         AnimationMode: animationModes, BindConstraint, BindCoordinate: bindCoordinates, Timeline, KEY_Escape: 'Escape',
     },
@@ -374,7 +373,7 @@ const {SessionExit, sessionExitHooks, sessionExit: sharedExit, playSessionExit} 
     }, {WindowType: types}, {ActionMode: actionModes, WindowTracker: {get_default: () => ({get_window_app: window =>
         window.desktopId ? {get_id: () => window.desktopId} : null})}},
     {Widget: Actor, Settings: {get: () => stSettings}, ReducedMotion: {REDUCE: 1}}, text => text,
-    main, {State}, {EventEmitter: Emitter}, shell, error => errors.push(error), () => 1600, () => soundDuration, isHiddenPlayerWindow);
+    main, {State}, {EventEmitter: Emitter}, shell, error => errors.push(error), () => 1600, () => soundDuration);
 const lockSource = new TextDecoder().decode(path.get_parent().get_parent()
     .resolve_relative_path('features/lockScreen.js').load_contents(null)[1]);
 const lockMethods = ['_syncLargeSize', 'syncProgress'].map(name =>

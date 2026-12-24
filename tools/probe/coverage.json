@@ -357,17 +357,17 @@
     },
     "window-corners": {
       "globs": ["lib/windowCorners.js", "lib/windowCornerGeometry.js", "features/windowCorners.js",
-        "lib/softShadow.js", "lib/glass.js", "lib/lampEffect.js", "features/desksWindows.js",
+        "lib/softShadow.js", "lib/roundedClip.js", "lib/glass.js", "lib/lampEffect.js", "features/desksWindows.js",
         "features/desksOverview.js", "features/quickSwitch.js", "features/taskbarPreviews.js",
         "features/screenCapture.js", "features/windowMenu.js", "features/agentAccess.js",
         "tools/window-corners-test.js", "tools/probe/windowCorners*.js", "tools/probe/window-corners-client.js",
-        "tools/probe/WindowCornersReadback-1.0.gir", "docs/specs/145-window-corners.md"],
+        "tools/probe/previewCorners.js", "tools/probe/WindowCornersReadback-1.0.gir", "docs/specs/145-window-corners.md"],
       "css": [],
-      "steps": ["windowCorners", "windowCornersLook"],
+      "steps": ["windowCorners", "windowCornersLook", "previewCorners"],
       "modes": [],
       "needs": [],
       "scaled": true,
-      "secs": {"windowCorners": 190, "windowCornersLook": 60}
+      "secs": {"windowCorners": 190, "windowCornersLook": 60, "previewCorners": 30}
     },
     "picture-in-picture": {
       "globs": ["features/pictureInPicture.js", "lib/pictureInPicture*.js", "lib/windowCorners.js", "tools/picture-in-picture-test.js",
@@ -438,6 +438,15 @@
       "needs": [],
       "scaled": true,
       "secs": {"taskbarShortcutNumbers": 12}
+    },
+    "desk-switch-finish": {
+      "globs": ["features/workspaceWall.js", "features/desksAnimation.js", "tools/probe/probe-ext/steps/desk-switch-finish.js"],
+      "css": [],
+      "steps": ["deskSwitchFinish"],
+      "modes": [],
+      "needs": [],
+      "scaled": false,
+      "secs": {"deskSwitchFinish": 20}
     },
     "taskbar-desk-pill": {
       "globs": ["features/taskbar.js", "features/deskLabel.js", "features/desks.js", "features/dynamicColor.js",
@@ -1114,9 +1123,13 @@
       "secs": {"updateChip": 18}
     },
     "os-updates": {
-      "globs": ["features/osUpdates.js", "features/updatePill.js", "lib/osUpdates.js", "lib/dnf5.js",
-        "lib/updatePreferences.js", "tools/fake-dnf5.py", "tools/os-updates-test.js", "tools/probe/osUpdates.js"],
-      "css": ["andromeda-share-chip", "andromeda-share-receive-card", "andromeda-share-receive-panel"],
+      "globs": ["features/osUpdates.js", "features/quickSettings.js", "features/battery.js", "features/endSessionDialog.js",
+        "lib/osUpdates.js", "lib/dnf5.js", "lib/updateIndicator.js", "lib/sessionExit.js", "lib/updateIcons.js",
+        "lib/topBarTooltips.js", "lib/statusMirror.js", "lib/updatePreferences.js", "features/statusIcons.js",
+        "icons/update-dot-symbolic.svg", "icons/restart-dot-symbolic.svg", "icons/power-dot-symbolic.svg",
+        "icons/update-plain-dot-symbolic.svg", "icons/restart-plain-dot-symbolic.svg", "icons/power-plain-dot-symbolic.svg",
+        "tools/fake-dnf5.py", "tools/os-updates-test.js", "tools/probe/osUpdates.js"],
+      "css": ["andromeda-update-dot", "andromeda-qs-power-menu"],
       "steps": ["osUpdates"],
       "modes": ["os-updates"],
       "needs": [],
@@ -1432,16 +1445,16 @@
       "secs": {"sessionExit": 76, "sessionExitLocked": 15, "sessionRestore": 21}
     },
     "lock": {
-      "globs": ["features/lockScreen.js", "lib/textDirection.js", "lib/bouncer.js", "lib/bouncerFingerprint.js", "lib/lockCurtain.js", "lib/stockSessionFixes.js", "tools/probe/liveLockscreen.js"],
+      "globs": ["features/lockScreen.js", "lib/textDirection.js", "lib/bouncer.js", "lib/bouncerFingerprint.js", "lib/lockCurtain.js", "lib/stockSessionFixes.js"],
       "css": ["andromeda-lock", "andromeda-unlock", "andromeda-bouncer-sheet-field", "andromeda-text-align"],
-      "steps": ["lockNotifications", "lockTopBar", "lockBouncerSheet", "liveLockscreen", "exitLocked"],
+      "steps": ["lockNotifications", "lockTopBar", "lockBouncerSheet", "exitLocked"],
       "modes": [],
       "needs": [],
       "scaled": true,
-      "secs": {"lockNotifications": 19, "lockTopBar": 5, "lockBouncerSheet": 6, "liveLockscreen": 4, "exitLocked": 4}
+      "secs": {"lockNotifications": 19, "lockTopBar": 5, "lockBouncerSheet": 6, "exitLocked": 4}
     },
     "lock-clock-faces": {
-      "globs": ["features/lockScreen.js", "lib/bouncer.js", "lib/bouncerFingerprint.js", "lib/lockCurtain.js", "tools/probe/liveLockscreen.js", "lib/lockClockFaces.js", "lib/lockClockGeometry.js", "lib/lockClockColors.js", "lib/prefsClockPicker.js", "lib/prefsClockPreview.js", "lib/analogDial.js", "lib/clockFonts.js", "lib/widgets/clock.js", "lib/weather.js", "features/dynamicColor.js", "fonts/*", "tools/probe/lockClockFaces.js"],
+      "globs": ["features/lockScreen.js", "lib/bouncer.js", "lib/bouncerFingerprint.js", "lib/lockCurtain.js", "lib/lockClockFaces.js", "lib/lockClockGeometry.js", "lib/lockClockColors.js", "lib/prefsClockPicker.js", "lib/prefsClockPreview.js", "lib/analogDial.js", "lib/clockFonts.js", "lib/widgets/clock.js", "lib/weather.js", "features/dynamicColor.js", "fonts/*", "tools/probe/lockClockFaces.js"],
       "css": ["chromeos-lock-clock", "chromeos-lock-digits"],
       "steps": ["lockClockFaces"],
       "modes": [],
@@ -1864,7 +1877,7 @@
       "secs": {"magicPointerDiag": 25}
     },
     "glance": {
-      "globs": ["lib/flightEvent.js", "lib/glance.js", "lib/glanceSource.js", "lib/glanceMeeting.js", "lib/meetingLink.js",
+      "globs": ["lib/flightEvent.js", "lib/forecast.js", "lib/glance.js", "lib/glanceSource.js", "lib/glanceMeeting.js", "lib/meetingLink.js",
         "icons/andromeda-flight-*-symbolic.svg", "lib/clockFormat.js", "lib/weather.js", "lib/widgets/contactsData.js",
         "lib/widgets/dashboard.js", "lib/widgets/resizeLayout.js", "lib/widgets/upNextData.js", "lib/calendarEvent.js",
         "features/calendar.js", "features/desktop.js", "features/dynamicColor.js", "features/lockScreen.js",
@@ -1879,13 +1892,15 @@
         "tools/glance-*-test.js", "tools/boarding-*-test.js", "tools/event-details-test.js",
         "tools/clock-glance-test.js", "tools/phone-glance-test.js", "tools/booking-event-test.js",
         "lib/travel*.js", "lib/prefsTravelGroup.js", "tools/travel-*-test.js",
+        "lib/weatherAlertService.js", "lib/weatherAlerts.js", "lib/weatherFetch.js", "lib/rainAmounts.js",
+        "icons/weather/*.svg", "tools/weather-alerts-test.js", "tools/rain-amounts-test.js", "docs/specs/163-weather-warnings.md",
         "tools/probe/probe-ext/steps/glance.js", "docs/specs/121-at-a-glance.md"],
       "css": ["chromeos-glance-", "chromeos-calendar-glance", "andromeda-widget-glance-"],
-      "steps": ["spec121Glance", "spec121Revisions", "spec121MoreSources", "spec121Leave", "spec121Greeter", "sourceRegistryExit"],
+      "steps": ["spec163Alerts", "spec163Greeter", "spec121Glance", "spec121Revisions", "spec121MoreSources", "spec121Leave", "spec121Greeter", "sourceRegistryExit"],
       "modes": [],
       "needs": [],
       "scaled": true,
-      "secs": {"spec121Glance": 25, "spec121Revisions": 25, "spec121MoreSources": 25, "spec121Leave": 25, "spec121Greeter": 2, "sourceRegistryExit": 2}
+      "secs": {"spec163Alerts": 35, "spec163Greeter": 2, "spec121Glance": 25, "spec121Revisions": 25, "spec121MoreSources": 25, "spec121Leave": 25, "spec121Greeter": 2, "sourceRegistryExit": 2}
     },
     "screenshots": {
       "globs": [],

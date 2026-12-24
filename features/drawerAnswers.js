@@ -14,6 +14,7 @@ import {findPlace} from '../lib/drawerPlaces.js';
 import {bareTopic, weatherQuestion, wikipediaQuestion, titleVariants} from '../lib/drawerQuestions.js';
 import {timeAnswer, timeQuestion} from '../lib/drawerTime.js';
 import {parseDictionaryQuery} from '../lib/dictionary.js';
+import {weatherForecast} from '../lib/forecast.js';
 import {RevealBounds, RoundedBoxClip} from '../lib/roundedClip.js';
 import {weatherGicon} from '../lib/weather.js';
 import {Wikipedia} from '../lib/wikipedia.js';
@@ -85,14 +86,8 @@ function weatherAnswer(info, place, hour12, now) {
     const timezone = (zone && GLib.TimeZone.new_identifier(zone)) || GLib.TimeZone.new_local();
     now = now.to_timezone(timezone);
     const today = now.format('%F');
-    const forecasts = [];
-    for (const entry of info.get_forecast_list() ?? []) {
-        const [ok, timestamp] = entry.get_value_update();
-        if (!entry.is_valid() || !ok || !Number.isFinite(timestamp) || timestamp <= 0)
-            continue;
-        forecasts.push({info: entry, timestamp, date: GLib.DateTime.new_from_unix_utc(timestamp).to_timezone(timezone)});
-    }
-    forecasts.sort((a, b) => a.timestamp - b.timestamp);
+    const forecasts = weatherForecast(info, GWeather).map(entry =>
+        ({...entry, date: GLib.DateTime.new_from_unix_utc(entry.timestamp).to_timezone(timezone)}));
     const current = temperature(info);
     const todayValues = forecasts.filter(entry => entry.date.format('%F') === today)
         .map(entry => temperature(entry.info)).filter(value => value !== null);
@@ -110,7 +105,7 @@ function weatherAnswer(info, place, hour12, now) {
         if (entry.timestamp < now.to_unix() || entry.timestamp - last < 3600)
             continue;
         const format = hour12 ? (entry.date.get_minute() ? '%-I:%M %p' : '%-I %p') : '%H:%M';
-        hours.push({info: entry.info, time: entry.date.format(format), temp: degrees(temperature(entry.info))});
+        hours.push({info: entry.info, icon: entry.icon, time: entry.date.format(format), temp: degrees(temperature(entry.info))});
         last = entry.timestamp;
         if (hours.length === 5)
             break;
@@ -236,11 +231,11 @@ function timeCard(answer, wire, current) {
     return card;
 }
 
-function weatherIcon(info, size) {
+function weatherIcon(info, size, name) {
     const icon = new St.Icon({icon_size: size, x_align: Clutter.ActorAlign.CENTER,
         y_align: Clutter.ActorAlign.CENTER});
-    if (info && (info.get_icon_name() || info.get_symbolic_icon_name()))
-        icon.gicon = weatherGicon(info);
+    if (info && (name ?? (info.get_icon_name() || info.get_symbolic_icon_name())))
+        icon.gicon = weatherGicon(info, name);
     return icon;
 }
 
@@ -283,7 +278,7 @@ function weatherCard(weather, app, wire, open) {
             if (!hour)
                 continue;
             cell.add_child(cardLabel(hour.time, 'ipa'));
-            cell.add_child(weatherIcon(hour.info, 32));
+            cell.add_child(weatherIcon(hour.info, 32, hour.icon));
             if (hour.temp)
                 cell.add_child(label(hour.temp, 'answer-weather-temperature'));
         }

@@ -24,7 +24,6 @@ import {AGENT_NAMES, processStart} from '../lib/agentSessions.js';
 import {callerProcesses, processStat} from '../lib/callerProcess.js';
 import {isControlType} from '../lib/remoteControl.js';
 import {io} from '../lib/desktopStore.js';
-import {isHiddenPlayerWindow} from '../lib/hiddenWindows.js';
 import {SelectedText} from '../lib/selectedText.js';
 import {isUserSession} from '../lib/sessionMode.js';
 import {ShellActions} from '../lib/shellActions.js';
@@ -453,7 +452,7 @@ export class AgentAccess {
 
     _window(id, caller) {
         const windows = global.display.get_tab_list(Meta.TabList.NORMAL_ALL_MRU, null)
-            .filter(window => !window.skip_taskbar && !isHiddenPlayerWindow(window));
+            .filter(window => !window.skip_taskbar);
         if (id !== undefined)
             return windows.find(window => window.get_stable_sequence() === id);
         return windows.find(window => !caller.ancestors.includes(window.get_pid()) && !this._ownWindow(caller, window));

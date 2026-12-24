@@ -287,6 +287,9 @@ export class StatusIconsFeature {
     }
 
     _measureGapLeaf(actor) {
+        // Measure the gap from the 6 px disc inside the 8 px icon, even with a ring.
+        if (actor instanceof St.Icon && actor.has_style_class_name('andromeda-update-dot'))
+            return {size: actor.icon_size, left: 1 / 8, right: 1 / 8};
         if (!(actor instanceof St.Icon) || !this._rsvg || !actor.get_stage())
             return {size: 0, ...NO_ICON_INK_INSETS};
         const node = actor.get_theme_node();

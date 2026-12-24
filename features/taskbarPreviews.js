@@ -15,9 +15,8 @@ import {addSoftShadow, POPUP_SHADOW} from '../lib/softShadow.js';
 import {animationsEnabled, panLabel} from '../lib/titlePan.js';
 import {largeTextEnabled} from '../lib/textLayout.js';
 import {easeActor, EMPHASIZED_ACCELERATE, EMPHASIZED_DECELERATE, STANDARD_ACCELERATE, STANDARD_DECELERATE} from '../lib/motion.js';
-import {isHiddenPlayerWindow} from '../lib/hiddenWindows.js';
 import {trackPointerInside} from '../lib/quietHover.js';
-import {setCloneHost} from '../lib/windowCorners.js';
+import {previewCorners, setCloneHost} from '../lib/windowCorners.js';
 
 const HIDE_DELAY = 200;
 const OPEN_DURATION = 200;
@@ -231,8 +230,7 @@ class TaskbarPreviews extends St.BoxLayout {
         }
         if (key === Clutter.KEY_Delete && index >= 0) {
             const window = this._cards[index]._previewWindow;
-            if (!isHiddenPlayerWindow(window))
-                window.delete(global.get_current_time());
+            window.delete(global.get_current_time());
             return Clutter.EVENT_STOP;
         }
         return Clutter.EVENT_PROPAGATE;
@@ -563,9 +561,13 @@ class TaskbarPreviews extends St.BoxLayout {
                 clone = new Clutter.Clone({source});
                 releaseCornerHost = setCloneHost(source, holder, 'plain');
                 holder.add_child(clone);
-                // Bound the input before RoundedClip sizes its offscreen buffer.
-                holder.add_effect_with_name('andromeda-taskbar-window-bounds', new RevealBounds());
-                holder.add_effect_with_name('andromeda-taskbar-window-clip', new RoundedClip(12 * scale));
+                const radius = 12 * scale;
+                const clip = previewCorners(this._button._bar.monitorIndex, {radius}, () => {
+                    // Bound the input before RoundedClip sizes its offscreen buffer.
+                    holder.add_effect_with_name('andromeda-taskbar-window-bounds', new RevealBounds());
+                    return new RoundedClip(radius);
+                });
+                holder.add_effect_with_name('andromeda-taskbar-window-clip', clip);
                 content.insert_child_below(holder, content.get_first_child());
             } else if (clone.source !== source) {
                 releaseCornerHost();
@@ -608,8 +610,7 @@ class TaskbarPreviews extends St.BoxLayout {
         };
         focus.connectObject('key-focus-in', syncPan, 'key-focus-out', syncPan, card);
         focus.connectObject('clicked', () => {
-            if (!isHiddenPlayerWindow(window))
-                Main.activateWindow(window);
+            Main.activateWindow(window);
             this.close();
         }, card);
         if (window !== this._button._window) {
@@ -646,8 +647,7 @@ class TaskbarPreviews extends St.BoxLayout {
             x_align: Clutter.ActorAlign.END, y_align: Clutter.ActorAlign.START,
             child: new St.Icon({icon_name: 'window-close-symbolic', icon_size: 16})});
         close.connectObject('clicked', () => {
-            if (!isHiddenPlayerWindow(window))
-                window.delete(global.get_current_time());
+            window.delete(global.get_current_time());
         }, card);
         card.connectObject('notify::hover', () => {
             syncPan();

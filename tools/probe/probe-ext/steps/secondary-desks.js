@@ -91,11 +91,19 @@ async function secondaryDesks(ext, check) {
             wm.set_int('num-workspaces', 2);
         bindings.set_strv('switch-to-workspace-1', ['<Super>F8']);
         bindings.set_strv('switch-to-workspace-2', ['<Super>F9']);
-        // Mutter grabs changed shortcuts later, with no signal to wait for.
-        await wait(500);
         mutter.set_boolean(workspacesKey, false);
         if (!await until('desks span both displays', () =>
             !Meta.prefs_get_workspaces_only_on_primary() && manager.n_workspaces >= 2))
+            return;
+        // Mutter grabs changed shortcuts later, with no signal to wait for. Press until one works.
+        manager.get_workspace_by_index(0).activate(global.get_current_time());
+        let live = false;
+        for (let i = 0; i < 30 && !live; i++) {
+            switchDesk(Clutter.KEY_F9);
+            await wait(300);
+            live = manager.get_active_workspace_index() === 1;
+        }
+        if (!await until('changed shortcut works', () => live))
             return;
         manager.get_workspace_by_index(0).activate(global.get_current_time());
 

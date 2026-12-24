@@ -15,15 +15,14 @@ import {settleChildStyles} from '../lib/childStyles.js';
 import {isLightShell, wantsLightClass, connectShellStyle, disconnectShellStyle} from '../lib/shellStyle.js';
 import {cubicBezier} from '../lib/easing.js';
 import {registerGlassProvider, unregisterGlassProvider} from '../lib/glassRegistration.js';
-import {RoundedClip} from '../lib/roundedClip.js';
+import {RoundedBoxClip} from '../lib/roundedClip.js';
 import {subtractBar, taskbarEdge, taskbarTable} from '../lib/taskbarGeometry.js';
 import {ShadowPreparation} from '../lib/shadowPreparation.js';
 import {addSoftShadow, removeSoftShadow} from '../lib/softShadow.js';
 import {motionTime} from '../lib/motion.js';
-import {isHiddenPlayerWindow} from '../lib/hiddenWindows.js';
 import {setReactiveQuiet} from '../lib/quietReactive.js';
 import {QuietFocusWidget} from '../lib/quietFocus.js';
-import {setCloneHost} from '../lib/windowCorners.js';
+import {previewCorners, setCloneHost} from '../lib/windowCorners.js';
 
 const BINDINGS = ['switch-applications', 'switch-applications-backward',
     'switch-windows', 'switch-windows-backward'];
@@ -80,7 +79,7 @@ class SwitchSurface extends St.Widget {
 
 const WindowThumbnail = GObject.registerClass(
 class WindowThumbnail extends St.Widget {
-    _init(window, scale) {
+    _init(window, scale, glass) {
         super._init({style_class: `${PREFIX}-thumbnail`, clip_to_allocation: true});
         container(this);
         const source = window.get_compositor_private();
@@ -89,7 +88,11 @@ class WindowThumbnail extends St.Widget {
             this.add_child(this._clone);
             setCloneHost(source, this, 'plain');
         }
-        this.add_effect_with_name(`${PREFIX}-clip`, new RoundedClip(16 * scale));
+        const radius = 16 * scale;
+        const offscreen = () => new RoundedBoxClip(radius, {local: true});
+        // Glass flattens the panel. Copying from that buffer would wrap it in JS, which can keep it alive until the next collection.
+        const clip = glass ? offscreen() : previewCorners(Main.layoutManager.primaryIndex, {radius}, offscreen);
+        this.add_effect_with_name(`${PREFIX}-clip`, clip);
     }
 
     vfunc_allocate(box) {
@@ -156,8 +159,7 @@ export class QuickSwitchFeature {
         // them like stock's window switcher does.
         const workspace = global.workspace_manager.get_active_workspace();
         this._windows = global.display.get_tab_list(Meta.TabList.NORMAL_ALL_MRU, null)
-            .filter(window => !isHiddenPlayerWindow(window) &&
-                window.located_on_workspace(workspace) && !window.is_skip_taskbar());
+            .filter(window => window.located_on_workspace(workspace) && !window.is_skip_taskbar());
         this._selectedIndex = this._windows.length ? (backward ? this._windows.length - 1
             : Math.min(1, this._windows.length - 1)) : -1;
         this._modifierMask = primaryModifier(binding.get_mask());
@@ -280,7 +282,7 @@ export class QuickSwitchFeature {
             slot.add_child(button);
             const overlay = container(new St.Widget());
             button.set_child(overlay);
-            const preview = new WindowThumbnail(window, scale);
+            const preview = new WindowThumbnail(window, scale, !!this._glass.update);
             preview.set_size(CARD_WIDTH * scale, CARD_HEIGHT * scale);
             overlay.add_child(preview);
             const icon = liveAppIcon(tracker.get_window_app(window), 52, 'application-x-executable');
@@ -454,7 +456,7 @@ export class QuickSwitchFeature {
     _finish() {
         const window = this._windows[this._selectedIndex];
         this.close();
-        if (window && !isHiddenPlayerWindow(window))
+        if (window)
             Main.activateWindow(window);
     }
 

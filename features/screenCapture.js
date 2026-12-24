@@ -26,7 +26,6 @@ import {CaptureShelf, showCaptureSnackbar, showScreenshotUndo} from './screenCap
 import {assembleOcrText, captureWorkArea, clampPosition, collisionOpacity, nearestWord, parseOcrTsv, textToolbarOpacity,
     pillPlacement, pillText, pillVisible, recordingAreaRects, selectWords, shutterPlacement,
     textSelectionRects, textShutterModel, toolbarModel, windowShutterPlacement, wordSelectionRange} from '../lib/screenCapture.js';
-import {isHiddenPlayerWindow} from '../lib/hiddenWindows.js';
 import {dimWhenInsensitive} from '../lib/insensitiveOpacity.js';
 import {usesStaticColors, connectShellStyle, disconnectShellStyle} from '../lib/shellStyle.js';
 import {withCoveredCorners} from '../lib/windowCorners.js';
@@ -595,11 +594,8 @@ export class ScreenCaptureFeature {
             // capture() constructs the stock window content synchronously, before
             // screenshot_stage_to_content() has painted newly mapped windows.
             const actors = this.visible || this._openingCoroutineInProgress ? null : global.get_window_actors();
-            const userActors = actors?.filter(actor => !isHiddenPlayerWindow(actor.metaWindow));
-            const sources = userActors ? feature._windowSources(userActors) : null;
-            const open = () => withCoveredCorners(() => original.apply(this, args));
-            const result = actors && userActors.length < actors.length
-                ? feature._openWithWindowActors(userActors, open) : open();
+            const sources = actors ? feature._windowSources(actors) : null;
+            const result = withCoveredCorners(() => original.apply(this, args));
             Promise.resolve(result).then(() => {
                 if (feature._enabled && feature._generation === generation && feature._ui === this &&
                     !isDisposed(this) && this.visible) {
@@ -974,22 +970,6 @@ export class ScreenCaptureFeature {
         })]));
     }
 
-    _openWithWindowActors(actors, open) {
-        // Stock's selectors enumerate and capture windows before open() first
-        // awaits. Filter that enumeration so they never paint the player's actor.
-        const own = Object.getOwnPropertyDescriptor(global, 'get_window_actors');
-        // stock: gi://Shell Global
-        global.get_window_actors = () => actors;
-        try {
-            return open();
-        } finally {
-            if (own)
-                Object.defineProperty(global, 'get_window_actors', own);
-            else
-                delete global.get_window_actors;
-        }
-    }
-
     _repairWindowContents(sources) {
         const liveActors = new Set(global.get_window_actors());
         for (const [selector, actors] of sources) {
@@ -1002,7 +982,7 @@ export class ScreenCaptureFeature {
                     continue;
                 changed = true;
                 const actor = actors[index];
-                if (liveActors.has(actor) && !isHiddenPlayerWindow(actor.metaWindow)) {
+                if (liveActors.has(actor)) {
                     const window = actor.metaWindow;
                     const bounds = window.get_frame_rect();
                     const buffer = window.get_buffer_rect();

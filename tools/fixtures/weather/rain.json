@@ -1,0 +1,36 @@
+{
+  "properties": {
+    "timeseries": [
+      {
+        "time": "2026-12-24T12:00:00Z",
+        "data": {
+          "next_1_hours": {
+            "details": {
+              "precipitation_amount": 4
+            }
+          }
+        }
+      },
+      {
+        "time": "2026-12-24T13:00:00Z",
+        "data": {
+          "next_1_hours": {
+            "details": {
+              "precipitation_amount": 4.1
+            }
+          }
+        }
+      },
+      {
+        "time": "2026-12-24T14:00:00Z",
+        "data": {
+          "next_1_hours": {
+            "details": {
+              "precipitation_amount": 0.2
+            }
+          }
+        }
+      }
+    ]
+  }
+}

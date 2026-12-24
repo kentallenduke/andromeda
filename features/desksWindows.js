@@ -22,7 +22,8 @@ import {buttonSide} from '../lib/buttonLayout.js';
 import {DeskIcon} from '../lib/deskIcon.js';
 import {fitWindowRectsInBounds, orderTiledWindows} from '../lib/deskLayout.js';
 import {setReactiveQuiet} from '../lib/quietReactive.js';
-import {watchCloneHosts} from '../lib/windowCorners.js';
+import {sameRect} from '../lib/rect.js';
+import {previewCorners, watchCloneHosts} from '../lib/windowCorners.js';
 
 const PREFIX = 'andromeda-desks';
 const HEADER_HEIGHT = 26;
@@ -498,12 +499,12 @@ export class DesksWindows {
         this._feature._overview._chrome.connectObject('notify::value', () => this._queueOpacity(), this);
         this._theme = St.ThemeContext.get_for_stage(global.stage);
         this._theme.connectObject('notify::scale-factor', () => {
-            for (const [preview, data] of this._previews) {
+            for (const data of this._previews.values()) {
                 if (data.header)
                     data.header.height = HEADER_HEIGHT * unit();
                 for (const [constraint, offset] of data.constraints ?? [])
                     constraint.offset = offset * unit();
-                preview.window_container.get_effect(`${PREFIX}-window-clip`).set_uniform_float('clipRadius', 1, [WINDOW_CORNER_RADIUS * unit()]);
+                data.clip.setRadius(WINDOW_CORNER_RADIUS * unit());
             }
             for (const layout of this._layouts)
                 this._invalidate(layout);
@@ -649,7 +650,11 @@ export class DesksWindows {
         preview._overlayShown = false;
         const source = preview.window_container;
         data.releaseCornerHosts = watchCloneHosts(source, [preview, source], 'transparent');
-        data.clip = new RoundedClip(WINDOW_CORNER_RADIUS * unit(), true);
+        const radius = WINDOW_CORNER_RADIUS * unit();
+        const window = preview.metaWindow;
+        data.clip = previewCorners(layout._monitorIndex, {
+            radius, bottomOnly: true, applies: () => sameRect(window.get_buffer_rect(), window.get_frame_rect()),
+        }, () => new RoundedClip(radius, true));
         this._feature._overview._trackClip(data.clip, layout._metaWorkspace ?? global.workspace_manager.get_active_workspace());
         source.add_effect_with_name(`${PREFIX}-window-clip`, data.clip);
         const interact = () => {

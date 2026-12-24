@@ -35,7 +35,6 @@ import {clearDictationField, dictationAvailable, dropFieldDictation, resumeField
     startFieldDictation} from './rambler.js';
 import {AnimationClock, easeActor, STANDARD_DECELERATE, motionTime, STANDARD_ACCELERATE} from '../lib/motion.js';
 import {motionTimeline, stopMotionTimeline} from '../lib/motionTimeline.js';
-import {isHiddenPlayerWindow} from '../lib/hiddenWindows.js';
 import {LOCAL_IMAGE_LIMIT, removeSelections} from '../lib/localModelHandoff.js';
 import {topBarRect} from '../lib/topBars.js';
 
@@ -116,7 +115,7 @@ export class MagicPointerOverlay {
             // DESKTOP windows (the desktop's transparent drop helper, spec 31) are the desktop
             // itself, not a window to hover: over empty desktop the hover follows elements.
             this._windows = global.get_window_actors().map(actor => actor.meta_window)
-                .filter(window => window && !isHiddenPlayerWindow(window) && !window.minimized && window.showing_on_its_workspace() &&
+                .filter(window => window && !window.minimized && window.showing_on_its_workspace() &&
                     window.located_on_workspace(workspace) && window.get_window_type() !== Meta.WindowType.DESKTOP)
                 .map(window => {
                     const {x: wx, y: wy, width: ww, height: wh} = window.get_frame_rect();
@@ -1089,7 +1088,7 @@ export class MagicPointerOverlay {
     }
 
     _windowAt(x, y) {
-        return this._windows.find(item => !isHiddenPlayerWindow(item.window) && contains(item.frame, x, y));
+        return this._windows.find(item => contains(item.frame, x, y));
     }
 
     _hoverAt(x, y) {

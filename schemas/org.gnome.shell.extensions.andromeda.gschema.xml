@@ -714,7 +714,7 @@
     <key name="screen-saver-scene" type="s">
       <choices>
         <choice value='dunes'/>
-        <choice value='hills'/>
+        <choice value='tea'/>
         <choice value='mountains'/>
         <choice value='seashore'/>
         <choice value='sky'/>
@@ -990,15 +990,16 @@
     </key>
     <key name="os-updates-enabled" type="b">
       <default>true</default>
-      <summary>Show system updates in the top bar</summary>
+      <summary>Update Fedora in the background</summary>
     </key>
-    <key name="os-updates-later" type="x">
-      <default>0</default>
-      <summary>Unix time when system update reminders resume</summary>
-    </key>
-    <key name="os-updates-dismissed" type="s">
-      <default>''</default>
-      <summary>Most recently dismissed system update failure</summary>
+    <key name="os-updates-reminder" type="s">
+      <choices>
+        <choice value="day"/>
+        <choice value="week"/>
+        <choice value="month"/>
+      </choices>
+      <default>'week'</default>
+      <summary>Interval between Fedora update reminders</summary>
     </key>
     <key name="firmware-updates-enabled" type="b">
       <default>true</default>
@@ -1117,6 +1118,10 @@
     <key name="glance-dismissed" type="as">
       <default>[]</default>
       <summary>Checksums and expiry times of dismissed At a Glance entries</summary>
+    </key>
+    <key name="glance-weather-alerts" type="b">
+      <default>true</default>
+      <summary>Show weather warnings from the US National Weather Service</summary>
     </key>
     <key name="glance-travel" type="b">
       <default>false</default>

@@ -61,7 +61,7 @@ const KEPT = [
     'rambler-ready-notified', 'redundant-apps-notified', 'session-restore-handled', 'setup-choices',
     'setup-rerun-requested', 'setup-stage', 'tips-nudge-state', 'tips-seen-version', 'tips-used', 'tote-last-seen',
     'firmware-last-check', 'firmware-update-notified', 'last-run-version', 'last-run-release', 'local-model-ready',
-    'update-branch', 'update-channel', 'update-last-check', 'update-later', 'os-updates-later', 'os-updates-dismissed',
+    'update-branch', 'update-channel', 'update-last-check', 'update-later',
 ];
 
 function assert(condition, message) {
@@ -91,7 +91,7 @@ try {
         'addon-agents', 'clipboard-added-super-c', 'clipboard-took-super-v'])
         assert(kept.has(key), `${key} is kept`);
     for (const key of ['dynamic-color-enabled', 'lock-clock-tone', 'hot-corner-top-left', 'clipboard-shortcut', 'desks-switch-next',
-        'agents-chip', 'agents-sound', 'os-updates-enabled', 'rambler-enabled', 'rambler-language', 'rambler-shortcut'])
+        'agents-chip', 'agents-sound', 'os-updates-enabled', 'os-updates-reminder', 'rambler-enabled', 'rambler-language', 'rambler-shortcut'])
         assert(RESET_KEYS.includes(key), `${key} is reset`);
 
     const backend = Gio.memory_settings_backend_new();

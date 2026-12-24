@@ -29,9 +29,12 @@ equal(wind, [.5, .10, 0, 0], 'calm before the first gust');
 blow(51, 'Breezy', wind);
 assert(wind[2] > wind[3], 'a gust reaches the left edge first');
 assert(blow(57, 'Breezy')[2] < wind[2], 'a gust decays');
-equal(['weather-clear-night', 'weather-few-clouds', 'weather-overcast', 'weather-storm',
+equal(['weather-clear-night', 'weather-few-clouds', 'weather-overcast', 'weather-drizzle', 'weather-showers', 'weather-showers-heavy', 'weather-storm',
     'weather-snow', 'weather-fog', undefined].map(skyForIcon),
-['Clear', 'Partly cloudy', 'Cloudy', 'Rain', 'Snow', 'Fog', 'Partly cloudy'], 'weather icons');
+['Clear', 'Partly cloudy', 'Cloudy', 'Drizzle', 'Rain', 'Heavy rain', 'Heavy rain', 'Snow', 'Fog', 'Partly cloudy'], 'weather icons');
+equal(WX.Drizzle, [.90, .3, 0, 0], 'drizzle uniforms');
+equal(WX.Rain, [.93, 1, 0, 0], 'rain uniforms');
+equal(WX['Heavy rain'], [1, 2, 0, 0], 'heavy rain uniforms');
 equal(WX.Fog, [.45, 0, 0, 1], 'fog uniforms');
 
 const palette = pal(16.6);
@@ -49,7 +52,7 @@ equal(earth, [1, 2, ...sun], 'sun position preserves the home coordinates');
 close(mapDetail('mountains', 720), 1, 'mountain map mip level');
 close(mapDetail('earth', 4096 / (4 * Math.PI * .425)), 1, 'Earth map mip level');
 
-equal(fallbackScenes('hills'), ['hills', 'prism', 'overlap'], 'fallback order');
+equal(fallbackScenes('tea'), ['tea', 'prism', 'overlap'], 'fallback order');
 equal(fallbackScenes('prism'), ['prism', 'overlap'], 'Prism once');
 equal(fallbackScenes('overlap'), ['overlap', 'prism'], 'Overlap once');
 equal([5.99, 6, 18.59, 18.6].map(hour => overlayInk('clothesline', hour)),
@@ -63,7 +66,7 @@ equal(renderSize(1600, 1000), [1600, 1000], 'native size below the cap');
 equal(renderSize(1600, 1000, .5), [800, 500], 'adaptive size factor');
 const [width, height] = renderSize(2560, 1600);
 assert(width * height <= 2300000 && width * height > 2290000, 'physical size cap');
-equal([sceneRate('hills', 30, true), sceneRate('seashore', 25, true), sceneRate('hills', 30, false)],
+equal([sceneRate('dunes', 30, true), sceneRate('seashore', 25, true), sceneRate('dunes', 30, false)],
     [15, 25, 30], 'animated rates on battery and AC');
 equal([125000, 179999, 180000, 180010].map(nextMinuteDelay), [55010, 11, 60010, 60000],
     'still frames tick just after the next wall-clock minute');

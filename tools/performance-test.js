@@ -139,7 +139,7 @@ const loaderSource = extensionSource.replace(/^import[\s\S]*?;\n/gmu, '')
         'PowerSaverWatch, PowerSaverAnimations, LowBatterySaver, hasBattery: () => true, WindowMenuAnchor, UnifiedMenus, ' +
         'batteryModel, clearBlurSurfaces, clearWallpaperCache, ' +
         'PanelEdges: DesktopStartup, TopBarTooltips: DesktopStartup, ' +
-        'createGreeterCover, restoreDesksSettings, syncFilesComputer, removeGoogleDrive, removeMira: async () => {}, carryAssistantIntoGlint() {}, trackHiddenPlayerWindows() {}, untrackHiddenPlayerWindows() {}, ' +
+        'createGreeterCover, restoreDesksSettings, syncFilesComputer, removeGoogleDrive, removeMira: async () => {}, carryAssistantIntoGlint() {}, ' +
         'setAppColorIconSessionCheck() {}, trackStockSlideshow: () => () => {}, ' +
         'queueStockAppColorIcons: async () => {}, reloadAppColorIcons, IconThemeReload, removeReloadIconTheme};\n')
     .replace('export default class Andromeda', 'return class Andromeda')
@@ -5800,7 +5800,10 @@ assert(lock._rows.size === 50 && addedState.motion.destroyed && mediaScans === 4
     'row removal must release its motion and reconcile without leaving an owned source');
 print('lock-screen row motion: PASS (one of 50, 100 translations, zero scans, structural updates)');
 
-const indicators = emitter();
+const indicators = {...emitter(),
+    add_child(child) { child.parent = this; this.last = child; },
+    get_last_child() { return this.last; },
+    remove_child(child) { child.parent = this.last = null; }};
 const quickSettings = {_indicators: indicators, _system: null};
 const batterySource = read('features/battery.js');
 const BatteryFeature = new Function('Main', 'GLib',
@@ -5809,6 +5812,7 @@ const BatteryFeature = new Function('Main', 'GLib',
 const battery = new BatteryFeature({}, {});
 battery._enabled = true;
 const icon = () => ({parent: null, get_parent() { return this.parent; }});
+battery._updateDot = icon();
 battery._icon = icon();
 battery._toggleIcon = icon();
 let attached = 0;

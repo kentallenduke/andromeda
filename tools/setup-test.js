@@ -3198,7 +3198,7 @@ export async function setupTests() {
             glintAssistant, carryAssistantIntoGlint,
             wallpaperBlur: feature, sessionExit: feature, batteryModel: feature,
             clearWallpaperCache() {}, syncFilesComputer: () => true, removeGoogleDrive: async () => {}, removeMira: async () => {},
-            trackHiddenPlayerWindows() {}, untrackHiddenPlayerWindows() {}, trackStockSlideshow: () => () => {},
+            trackStockSlideshow: () => () => {},
             setAppColorIconSessionCheck() {}, queueStockAppColorIcons: async () => false,
         };
         const Gate = inPlace ? sessionGateClass(main) : SetupGate;

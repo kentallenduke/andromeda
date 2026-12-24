@@ -21,7 +21,6 @@ import {wallpaperHints, wallpaperRegion} from './statusBar.js';
 import {BAR_FILL_EFFECT_NAME, BarFill} from '../lib/barFill.js';
 import {easeActor, motionTime, STANDARD_DECELERATE, STANDARD_ACCELERATE} from '../lib/motion.js';
 import {stopMotionTimeline} from '../lib/motionTimeline.js';
-import {isHiddenPlayerWindow} from '../lib/hiddenWindows.js';
 
 // Android 17 status bar behavior (android-17.0.0_r1):
 // - Over the wallpaper the bar is transparent, with Launcher3's SysUiScrim drawing a soft
@@ -126,7 +125,7 @@ export class StatusBarFeature {
     }
 
     _track(window) {
-        if (this._windows.has(window) || isHiddenPlayerWindow(window))
+        if (this._windows.has(window))
             return;
         this._windows.add(window);
         window.connectObject(
@@ -264,7 +263,7 @@ export class StatusBarFeature {
         const touches = rect => rect && rect.y <= barBottom && rect.x < monitor.x + monitor.width &&
             rect.x + rect.width > monitor.x && rect.y + rect.height > monitor.y;
         for (const window of this._windows) {
-            if (isHiddenPlayerWindow(window) || !TRACKED_TYPES.includes(window.get_window_type()) || window.minimized ||
+            if (!TRACKED_TYPES.includes(window.get_window_type()) || window.minimized ||
                 window.is_skip_taskbar() || !window.showing_on_its_workspace() ||
                 !window.located_on_workspace(workspace))
                 continue;

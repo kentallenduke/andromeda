@@ -1,4 +1,5 @@
 import {glanceWeather, nextGlanceWeatherEdge} from '../lib/glanceWeather.js';
+import {glanceDismissKey, glanceStateTexts} from '../lib/glance.js';
 
 const base = new Date(2026, 11, 23, 12);
 const at = minutes => new Date(+base + minutes * 60_000);
@@ -44,4 +45,26 @@ equal(nextGlanceWeatherEdge({now: at(0), wetNow: false, hours: hours([120, 'rain
     'the first entry has to be close enough for a usable forecast');
 equal(nextGlanceWeatherEdge({now: at(0), wetNow: false, hours: hours([0, ''], [60, ''])}), null,
     'an entirely dry forecast has no weather alert edge');
+const spell = hours([0, ''], [60, 'drizzle'], [120, 'rain'], [180, 'heavy'], [240, 'storm'], [300, '']);
+equal(glanceWeather({now: at(0), wetNow: '', hours: spell}).stronger, spell[2], 'first stronger hour');
+const formatHour = date => `${date.getHours()}:00`;
+for (const [index, title, detail, icon] of [
+    [1, 'Drizzle at 13:00', 'Rain from about 14:00', 'weather-drizzle-symbolic'],
+    [2, 'Rain at 14:00', 'Heavy from about 15:00', 'weather-showers-symbolic'],
+    [3, 'Heavy rain at 15:00', 'Storm from about 16:00', 'weather-showers-heavy-symbolic'],
+]) {
+    const weather = glanceWeather({now: spell[index - 1].time, wetNow: '', hours: spell.slice(index - 1)});
+    const state = {kind: 'weather', weather, clock: 'replace'};
+    const text = glanceStateTexts(state, {formatHour});
+    equal([text.clockTitle, text.widgetDetail, text.clockIcon], [title, detail, icon], 'strength texts and icons');
+    equal(glanceDismissKey(state), JSON.stringify(['weather', weather.wet]), 'dismiss only this strength');
+}
+for (const wetNow of ['drizzle', 'rain']) {
+    const input = {now: at(59), wetNow, hours: spell};
+    equal(nextGlanceWeatherEdge(input), at(60), 'heavy rain enters the two-hour window');
+    equal(glanceWeather({...input, now: at(60)}).wet, 'heavy', 'heavy rain while already wet');
+    equal(glanceWeather({...input, now: at(180)}).wet, 'storm', 'storm while already wet');
+}
+equal(glanceWeather({now: at(0), wetNow: 'rain', hours: hours([0, 'rain'], [60, ''], [120, 'heavy'], [180, ''])}),
+    {wet: 'heavy', time: at(120), until: at(180), expiry: at(180)}, 'heavy rain after a dry hour');
 print(`glance-weather-test: ${checks} checks passed`);

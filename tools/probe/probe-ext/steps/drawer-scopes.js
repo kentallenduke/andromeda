@@ -225,8 +225,8 @@ export async function drawerAnswers(ext, check) {
             text: 'George Washington was the first president of the United States.',
             thumbnail: null, url: 'https://en.wikipedia.org/wiki/George_Washington'};
         const forecastInfo = (value, timestamp, icon) => ({
-            is_valid: () => true, get_value_update: () => [true, timestamp],
-            get_value_temp: () => [true, value], get_icon_name: () => icon,
+            is_valid: () => true, is_daytime: () => true, get_value_update: () => [true, timestamp],
+            get_value_temp: () => [true, value], get_value_conditions: () => [false, 0, 0], get_icon_name: () => icon,
             get_symbolic_icon_name: () => `${icon}-symbolic`,
         });
         const current = () => {

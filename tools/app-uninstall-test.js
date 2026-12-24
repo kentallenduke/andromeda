@@ -340,13 +340,11 @@ const bus = {
 const launchContext = {};
 const sounds = [];
 const shellGlobal = {
-    stage: {}, window_group: {},
     display: Object.assign(new Signals(), {
         list_all_windows: () => [],
         get_sound_player: () => ({play_from_theme: name => sounds.push(name)}),
     }),
     settings: favoriteSettings,
-    window_manager: new Signals(),
     get_current_time: () => 42,
     create_app_launch_context(timestamp, workspace) {
         assert(timestamp === 42 && workspace === -1, 'Create a Shell launch context for the current event');
@@ -413,26 +411,23 @@ const tray = {
 const main = {messageTray: {add() {}}, overview: {hide() { this.hides = (this.hides ?? 0) + 1; }}};
 const root = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent();
 const read = path => new TextDecoder().decode(root.resolve_relative_path(path).load_contents(null)[1]);
-const {isHiddenPlayerWindow, WindowParentWatch} = new Function('global',
-    read('lib/hiddenWindows.js').replace(/^export /gm, '') +
-    '\nreturn {isHiddenPlayerWindow, WindowParentWatch};')(shellGlobal);
 const saveFavorite = new Function('GLib', read('lib/favoriteOrder.js').replace(/^import .*;\n/gm, '').replace(/^export /gm, '') +
     '\nreturn saveFavorite;')({dgettext: (_domain, title) => title});
-const actions = new Function('Gio', 'GLib', 'Shell', 'Main', 'global', 'isHiddenPlayerWindow',
+const actions = new Function('Gio', 'GLib', 'Shell', 'Main', 'global',
     read('lib/appMenuActions.js').replace(/^import .*;\n/gm, '').replace(/^export /gm, '') +
     '\nreturn {appMenuRunning, canFavoriteApp, canOpenAppWindow, canShowAppDetails, closeApp, hasDesktopEntry, newAppWindow, SETTINGS_APP_ID, showAppDetails};')(
-    bus, glib, shell, main, shellGlobal, isHiddenPlayerWindow);
+    bus, glib, shell, main, shellGlobal);
 // Run the feature's actual backend selection, controller and D-Bus implementation with stand-ins for Shell UI.
 const featureSource = read('features/appUninstall.js').replace(/^import [^;]+;\n/gm, '').replace(/^export /gm, '');
 const controllerSource = featureSource.replace(/function label\([\s\S]*?(?=class AppUninstallFeature)/, '');
 const [AppUninstallFeature, realBackend, stopAppUninstall] = new Function('Gio', 'GioUnix', 'GLib', 'GObject', 'Shell', 'Main',
-    'MessageTray', 'UninstallDialog', 'global', 'AppFavorites', 'ParentalControlsManager', 'WindowParentWatch', 'appIsCustomized',
+    'MessageTray', 'UninstallDialog', 'global', 'AppFavorites', 'ParentalControlsManager', 'appIsCustomized',
     'appMenuRunning', 'canFavoriteApp', 'canOpenAppWindow', 'canShowAppDetails', 'closeApp', 'hasDesktopEntry', 'newAppWindow', 'saveFavorite', 'SETTINGS_APP_ID', 'showAppDetails',
     'classifyAppUninstall', 'flatpakDataState', 'isProtectedApp', 'packageRemovalText', 'protectedPackage', 'uninstallText',
     'removeCustomOverride', 'webAppText', 'logError', 'console', 'themeSound',
     `${controllerSource}\nreturn [AppUninstallFeature, realBackend, stopAppUninstall];`)(
     bus, {DesktopAppInfo: desktopAppInfo}, glib, GObject, shell, main, tray, TestDialog, shellGlobal,
-    {getAppFavorites: () => favorites}, {getDefault: () => parentalControls}, WindowParentWatch, appIsCustomized,
+    {getAppFavorites: () => favorites}, {getDefault: () => parentalControls}, appIsCustomized,
     actions.appMenuRunning, actions.canFavoriteApp, actions.canOpenAppWindow, actions.canShowAppDetails,
     actions.closeApp, actions.hasDesktopEntry, actions.newAppWindow, saveFavorite, actions.SETTINGS_APP_ID,
     actions.showAppDetails,
@@ -659,14 +654,13 @@ assert(stateChanged.splice(0).join() === system && state(system) === 'false,fals
     invoke('NewWindow', system).error === failed, 'Stopping an app emits its ID and blocks a new window even with an action');
 delete sample.actions;
 
-function fakeWindow(app, title, parent) {
-    const actor = Object.assign(new Signals(), {get_parent: () => parent, visible: true});
+function fakeWindow(app, title) {
     return Object.assign(new Signals(), {app, title, get_title() { return this.title; },
-        get_compositor_private: () => actor, delete(time) { this.deletedAt = time; }});
+        delete(time) { this.deletedAt = time; }});
 }
 const extApp = apps.get(extensions);
-const prefsWindow = fakeWindow(extApp, 'Extensions', shellGlobal.window_group);
-const otherPrefs = fakeWindow(extApp, 'Other extension', shellGlobal.window_group);
+const prefsWindow = fakeWindow(extApp, 'Extensions');
+const otherPrefs = fakeWindow(extApp, 'Other extension');
 extApp.windows = [prefsWindow, otherPrefs];
 shellGlobal.display.emit('window-created', prefsWindow);
 prefsWindow.title = 'Andromeda';
@@ -680,28 +674,6 @@ extApp.windows = [];
 prefsWindow.emit('unmanaged');
 syncRunning();
 assert(stateChanged.splice(0).join() === ownSettings, 'Closing the prefs window emits the Settings app ID');
-
-const hidden = fakeWindow(sample, 'Hidden player', shellGlobal.stage);
-const ordinaryWindow = fakeWindow(sample, 'A visible player window', shellGlobal.window_group);
-sample.windows = [hidden, ordinaryWindow];
-sample.setState(shell.AppState.RUNNING);
-shellGlobal.display.emit('window-created', hidden);
-shellGlobal.display.emit('window-created', ordinaryWindow);
-syncRunning();
-assert(state(system) === 'true,false,false,true,false,false,true' && stateChanged.splice(0).join() === system,
-    'An ordinary window keeps a mixed player app running');
-invoke('CloseApp', system);
-assert(ordinaryWindow.deletedAt === 42 && !hidden.deletedAt && !sample.quitCalls,
-    'CloseApp leaves a hidden player window alone');
-sample.windows = [hidden];
-ordinaryWindow.emit('unmanaged');
-syncRunning();
-assert(state(system) === 'false,false,false,true,false,false,true' && stateChanged.splice(0).join() === system,
-    'A hidden player on its own does not count as a running app');
-hidden.emit('unmanaged');
-sample.windows = [];
-sample.stop();
-syncRunning();
 
 for (const [id, kind] of [[flatpak, 'flatpak-user'], [system, 'flatpak-system'], [rpm, 'package'],
     [settings, 'none'], ['window:1', 'none'], ['unknown.desktop', 'none']]) {
@@ -752,7 +724,7 @@ assertMenu(feature, flatpak, false);
 feature.disable();
 assert(!busName && !exportedPath && !feature._source && !sources.size && !stateIdles.size &&
     !appSystem._owned.size && !favorites._owned.size && !shellGlobal.display._owned.size &&
-    !shellGlobal.window_manager._owned.size && !favoriteSettings._owned.size && !parentalControls._owned.size,
+    !favoriteSettings._owned.size && !parentalControls._owned.size,
 'Disable clears the export, notification, sources and app state watches');
 
 const temp = Gio.File.new_for_path(GLib.dir_make_tmp('andromeda-app-uninstall-XXXXXX'));

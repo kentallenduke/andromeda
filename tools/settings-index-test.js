@@ -20,7 +20,8 @@ import {formatMinute, scheduleSubtitle, wallpaperScheduleFile} from '../lib/dark
 import {CONNECT_BUS_NAME, CONNECT_OBJECT_PATH, CONNECT_INTERFACE} from '../lib/phoneDevices.js';
 import {quickShareWifiOnlyNotice} from '../lib/quickShare.js';
 import {DICTATION_LANGUAGE_CHOICES, dictationLanguageSubtitle, RAMBLER_BUS_NAME, RAMBLER_OBJECT_PATH} from '../lib/ramblerHelper.js';
-import {OS_UPDATES_ENABLED, OS_UPDATES_SWITCH_SUBTITLE, osNames, osUpdatesSwitchTitle} from '../lib/osUpdates.js';
+import {OS_UPDATES_ENABLED, OS_UPDATES_SWITCH_SUBTITLE,
+    OS_UPDATES_REMINDER, REMINDER_SUBTITLE, reminderTitle, osNames, osUpdatesSwitchTitle} from '../lib/osUpdates.js';
 import {updateAboutRows} from '../lib/updateView.js';
 import {removeVoices, voiceDirectory, voiceDiskSize, VOICE_ERRORS, VOICES_TITLE} from '../lib/translationVoice.js';
 import {Hct} from '../lib/material-color-utilities/hct/hct.js';
@@ -410,6 +411,8 @@ try {
             }
             this.group.add(new SwitchRow({title: osUpdatesSwitchTitle(osNames(GLib.get_os_info('NAME')).short),
                 subtitle: OS_UPDATES_SWITCH_SUBTITLE, boundKey: OS_UPDATES_ENABLED}));
+            this.group.add(new ComboRow({title: reminderTitle(osNames(GLib.get_os_info('NAME')).short),
+                subtitle: REMINDER_SUBTITLE, boundKey: OS_UPDATES_REMINDER, sensitiveKeys: [OS_UPDATES_ENABLED]}));
             this.ready = new Promise(resolve => { finishUpdates = resolve; });
         }
         suspend() { this.suspended = true; }
@@ -716,8 +719,11 @@ try {
     'the hidden firmware group sits between Updates and Details');
     const osUpdates = SETTINGS_INDEX[SETTINGS_INDEX.findIndex(entry => entry.id === 'update-auto-check') + 1];
     assert(osUpdates.key === 'os-updates-enabled' && osUpdates.aboutSection === 'updates' &&
-        osUpdates.subtitle === 'Andromeda updates always show there', 'the OS updates switch opens About Updates');
-    const firmware = SETTINGS_INDEX[SETTINGS_INDEX.indexOf(osUpdates) + 1];
+        osUpdates.subtitle === OS_UPDATES_SWITCH_SUBTITLE, 'the OS updates switch opens About Updates');
+    const reminder = SETTINGS_INDEX[SETTINGS_INDEX.indexOf(osUpdates) + 1];
+    assert(reminder.key === OS_UPDATES_REMINDER && reminder.requires.includes(OS_UPDATES_ENABLED),
+        'The reminder follows the switch and requires background updates');
+    const firmware = SETTINGS_INDEX[SETTINGS_INDEX.indexOf(reminder) + 1];
     assert(firmware.id === 'firmware-updates' && firmware.aboutSection === 'firmware' &&
         firmware.keywords.join() === 'fwupd,lvfs,dock,headset,mouse,keyboard,receiver,device update',
     'Firmware updates has its own About destination and device search terms');
@@ -738,7 +744,7 @@ try {
         'Run setup again|Reset all settings|Uninstall Andromeda', 'Uninstall is the last About row, after Reset');
     const updates = aboutPage.children[1];
     assert(updates.children.map(row => row.title).join('|') ===
-        `Andromeda is up to date|Update channel|Check for updates automatically|${osUpdates.title}`,
+        `Andromeda is up to date|Update channel|Check for updates automatically|${osUpdates.title}|${reminder.title}`,
         'the OS switch follows Andromeda updates and precedes Details');
     const agentsPage = widgets.find(page => page.name === 'agents');
     assert(widgets.find(page => page.name === 'glint').icon_name === 'magic-pointer-cursor-symbolic',
@@ -1172,6 +1178,13 @@ try {
     assert(weather instanceof SwitchRow && weather.title === 'Weather in top bar' &&
         weather.boundKey === 'clock-left-weather' && !weather.sensitiveKeys?.length,
     'Weather in top bar is the first row in Bar and has an independent switch');
+    const warnings = topBarGroups.find(group => group.title === 'Weather warnings');
+    const warningSwitch = warnings.children[0];
+    assert(topBarGroups[topBarGroups.indexOf(warnings) + 1].title === 'Time to leave' &&
+        warningSwitch instanceof SwitchRow && warningSwitch.title === 'Weather warnings' &&
+        warningSwitch.subtitle === 'From the US National Weather Service' && warningSwitch.boundKey === 'glance-weather-alerts' &&
+        warnings.description.includes('weather.gov') && warnings.description.includes('keep phone alerts on.'),
+    'Weather warnings shows the service and privacy description above Time to leave');
     const systemTray = barGroup.children.at(-1);
     assert(barGroup.children.at(-2).title === 'Media chip' && systemTray instanceof SwitchRow &&
         systemTray.title === 'System tray' && systemTray.boundKey === 'system-tray-enabled',

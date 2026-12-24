@@ -115,6 +115,15 @@ function gapFeature(actor) {
 }
 
 {
+    const dot = new Icon();
+    dot.icon_size = 8;
+    dot.has_style_class_name = name => name === 'andromeda-update-dot';
+    const measure = gapFeature(dot)._measureGapLeaf(dot);
+    equal(statusBoxGap(battery, measure), 4, 'The ring leaves six pixels from the battery ink to the yellow disc');
+    equal(statusBoxGap(measure, {...battery, left: 1 / 16}), 4, 'The disc has the same gap in right-to-left order');
+}
+
+{
     const feature = new StatusIconsFeature({featureReady: async () => {}});
     feature._indicators = new BoxLayout();
     let queued = 0;

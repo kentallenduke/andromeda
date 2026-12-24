@@ -200,11 +200,12 @@ check(source.current.action.label === 'Map' && source.current.action.target === 
     source.current.action.name === '214 Oak St', 'Map uses the full address and names the short place');
 
 const symbol = (name, offset) => ({
-    is_valid: () => true, get_icon_name: () => name, get_value_update: () => [true, +at(offset) / 1000],
+    get_value_conditions: () => [false, 0, 0],
+    is_valid: () => true, is_daytime: () => true, get_icon_name: () => name, get_value_update: () => [true, +at(offset) / 1000],
 });
 weather.info = {...symbol('weather-clear', 0), get_forecast_list: () => [
-    symbol('weather-clear', 0), symbol('weather-showers-scattered', 60), symbol('weather-showers', 120),
-    symbol('weather-clear', 180),
+    symbol('weather-clear', 0), symbol('weather-clear', 60), symbol('weather-showers-scattered', 120),
+    symbol('weather-showers', 180), symbol('weather-clear', 240),
 ]};
 weather.emit('changed');
 check(source.current.secondaryTitle === 'Rain at 1 PM' && source.current.lockBelow.text === 'Rain at 1 PM',
@@ -223,8 +224,8 @@ check(source.current.state.event === replacement && !settings.get_strv('glance-d
 const weatherToken = source.dismiss(source.current.secondary);
 check(expiresAt(weatherToken, at(180)) && !source.current.secondary, 'a forecast dismissal lasts until the spell ends');
 weather.info.get_forecast_list = () => [
-    symbol('weather-clear', 0), symbol('weather-clear', 60), symbol('weather-showers', 120),
-    symbol('weather-clear', 180),
+    symbol('weather-clear', 0), symbol('weather-clear', 60), symbol('weather-clear', 120),
+    symbol('weather-showers', 180), symbol('weather-clear', 240),
 ];
 weather.emit('changed');
 check(!source.current.secondary && settings.get_strv('glance-dismissed').includes(weatherToken),
@@ -236,7 +237,8 @@ weather.emit('changed');
 tick(at(180));
 check(!settings.get_strv('glance-dismissed').length, 'a forecast dismissal expires during a forecast outage');
 weather.info = {...symbol('weather-clear', 180), get_forecast_list: () => [
-    symbol('weather-clear', 180), symbol('weather-showers', 240), symbol('weather-clear', 300),
+    symbol('weather-clear', 180), symbol('weather-clear', 240), symbol('weather-showers', 300),
+    symbol('weather-clear', 360),
 ]};
 weather.emit('changed');
 check(source.current.calendarTitle === 'Rain at 4 PM', 'the next rain spell shows after the earlier expiry');
@@ -327,7 +329,8 @@ passApp = true;
 appMonitor.emit('changed');
 check(source.current.action.label === 'Pass', 'Pass appears when a handler is installed');
 tick(at(325));
-check(source.current.state.kind === 'boarding' && source.current.clockLine.urgent, 'the pass starts the boarding state');
+check(source.current.state.kind === 'boarding' && source.current.clockLine.urgent && !source.current.clockLine.danger,
+    'the pass starts the urgent boarding state');
 sessionMode.isLocked = true;
 sessionMode.emit('updated');
 check(watches[0].stopped && !source.current.action && source.current.lockLine.urgent, 'lock releases Downloads but keeps known boarding');
@@ -590,4 +593,57 @@ check(tripSource.answerTravelConsent(true) && (await tripSource.pressTravel(gone
 tripSource.destroy();
 check(stopped, 'destroy releases the injected travel service');
 
+const warning = {id: 'KPHI.CF.W.0005', event: 'Coastal Flood Warning', level: 'warning',
+    what: 'Flooding.', todo: 'Stay home.', hint: 'roads may flood', seen: +now, begins: +now,
+    end: +at(120), url: 'https://forecast.weather.gov/MapClick.php?lat=39.10&lon=-74.50'};
+const alertSettings = new Signals({'glance-weather-alerts': true, 'glance-hide-details': true});
+const alertSession = Object.assign(new Signals(), {isLocked: false, isGreeter: false});
+const alertWeather = Object.assign(new Signals(), {hasLocation: true, available: true, info: {
+    is_valid: () => false, get_location: () => ({
+        has_coords: () => true, get_coords: () => [39.1, -74.5], get_country: () => 'US',
+    }),
+}});
+let alertStopped = false;
+const alertSource = new GlanceSource(alertSettings, {
+    now: () => now, wallClock, sessionMode: alertSession, weather: alertWeather, notifications, clockSettings,
+    loadEvents: async () => () => () => {},
+    alerts: {
+        update(place, enabled) {
+            return enabled && place?.country === 'US' && place.lat === 39.1 ? [warning] : [];
+        },
+        destroy() { alertStopped = true; },
+    },
+});
+check(alertSource.current.action.label === 'Details' && alertSource.current.action.target === warning.id &&
+    alertSource.current.action.name === warning.event && alertSource.current.alert.url === warning.url &&
+    alertSource.current.alert.when === '2 PM' && alertSource.current.clockLine.text === 'Coastal Flood Warning · until 2 PM',
+    'public warning details and 12-hour clock');
+clockSettings.settings['clock-format'] = '24h';
+clockSettings.emit('changed::clock-format');
+check(alertSource.current.alert.when === '14:00', '24-hour warning time');
+alertSession.isLocked = true;
+alertSession.emit('updated');
+check(!alertSource.current.action && alertSource.current.lockBelow.text === 'Coastal Flood Warning until 14:00',
+    'lock keeps the warning below the weather');
+alertSession.isLocked = false;
+alertSession.emit('updated');
+alertSettings.set_strv('glance-dismissed', []);
+alertSource.dismiss(alertSource.current.state);
+check(!alertSource.current.alert, 'a dismissed warning is hidden');
+warning.end = +at(90);
+alertSession.emit('updated');
+check(!alertSource.current.alert, 'an earlier end keeps it hidden');
+warning.end = +at(150);
+alertSession.emit('updated');
+check(alertSource.current.alert, 'an extension brings it back');
+alertSession.isLocked = true;
+warning.level = 'danger';
+alertSession.emit('updated');
+check(alertSource.current.danger && alertSource.current.clockLine.danger && alertSource.current.lockLine.danger &&
+    !alertSource.current.lockBelow.danger, 'danger reaches the card and both replacing badges');
+alertSettings.set_boolean('glance-weather-alerts', false);
+check(!alertSource.current.alert && !alertSource.current.lockBelow.text && !alertSource.current.lockLine.danger,
+    'switch clears the source');
+alertSource.destroy();
+check(alertStopped, 'destroy releases warnings');
 print(`glance-source-test: ${checks} checks passed`);

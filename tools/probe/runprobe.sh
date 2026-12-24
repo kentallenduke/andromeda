@@ -33,7 +33,6 @@
 # PROBE_EXTRA_PATH=<dir> adds a folder of tools, e.g. an unpacked g-ir-compiler for the pixel checks.
 # PROBE_STEPS=windowCorners runs the short gates. Use PROBE_CORNERS_LONG=1 for the five-minute memory gate.
 # PROBE_TASKBAR_IDLE_TRACE=1 records paint clips and actor changes around the taskbar idle sample.
-# PROBE_STEPS=liveLockscreen MONITOR=3840x2160 PROBE_SCALE=1 or 2 checks live lock backgrounds and hidden windows.
 # New focused steps: mediaScroll,widgetLimit,desktopClearFade,qsNightLightLayout.
 # PROBE_SKIP=name,name leaves those steps out of the full run.
 # A batch of overviewStateRace,desksRev3,overviewExitShift runs in the listed order.

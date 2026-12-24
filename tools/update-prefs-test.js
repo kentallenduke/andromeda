@@ -83,11 +83,11 @@ for (const reason of ['checkout', 'atomic', 'installer', 'layered']) {
         cancel: new Gio.Cancellable(), reason, rows: [],
         settings: {get_string: () => ''},
         group: {add: row => children.push(row)},
-        os: {supported: true, remove() {}, append() { children.push('os-status', 'os-updates-enabled'); }},
+        os: {supported: true, remove() {}, append() { children.push('os-status', 'os-updates-enabled', 'os-updates-reminder'); }},
         _build: data => ({widget: {title: data.title}}),
     });
     prefs._render();
-    assert(children[0].title && children.slice(1).join() === 'os-status,os-updates-enabled' && prefs.group.title === 'Updates',
+    assert(children[0].title && children.slice(1).join() === 'os-status,os-updates-enabled,os-updates-reminder' && prefs.group.title === 'Updates',
         `Fedora wiring follows Andromeda's ${reason} row independently of its receive gate`);
     prefs.os.supported = false;
     prefs.os.append = () => {};

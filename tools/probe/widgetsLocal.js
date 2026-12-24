@@ -59,7 +59,7 @@ export async function widgetsLocal(ext, check, {wait, paintFrame, poll, shot, pr
         disconnectObject(owner) { listeners.delete(owner); },
         requestRange(begin, end) { this._curRequestBegin = begin; this._curRequestEnd = end; }, getEvents() { return [event]; }};
     const weather = {available: true, hasLocation: true,
-        info: {is_valid: () => true, get_forecast_list: () => [], get_value_temp: () => [true, 21],
+        info: {is_valid: () => true, get_forecast_list: () => [], get_value_conditions: () => [false, 0, 0], get_value_temp: () => [true, 21],
             get_value_temp_min: () => [true, 16], get_value_temp_max: () => [true, 24],
             get_conditions: () => 'Clear', get_sky: () => 'Clear', get_icon_name: () => 'weather-clear', get_symbolic_icon_name: () => 'weather-clear-symbolic',
             get_location: () => ({get_city_name: () => 'Springfield'})},

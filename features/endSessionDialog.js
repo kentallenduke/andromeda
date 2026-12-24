@@ -15,11 +15,12 @@ import {currentApp, liveAppIcon, watchAppIdentity} from '../lib/appIdentity.js';
 import {addDialogShadow, removeDialogShadow} from '../lib/softShadow.js';
 import {EndSessionDialog} from 'resource:///org/gnome/shell/ui/endSessionDialog.js';
 
+import {followUpdateInk} from '../lib/updateIcons.js';
+import {updateDialog} from '../lib/osUpdates.js';
 import {sessionExit, sessionExitWindowAllowed} from '../lib/sessionExit.js';
 import {otherSessions} from '../lib/otherSessions.js';
 import {wifiDialogEnabled} from '../lib/wifiDialogBridge.js';
 import {setLabelLineHeight} from '../lib/textLayout.js';
-import {hasOnlyHiddenPlayerWindows, isHiddenPlayerWindow} from '../lib/hiddenWindows.js';
 
 const TITLES = ['Sign out?', 'Power off?', 'Restart?', 'Restart and install updates?'];
 const CONFIRM = ['Sign out', 'Power off', 'Restart', 'Restart and install'];
@@ -269,7 +270,7 @@ export class EndSessionDialogFeature {
             const icon = this._decorateSurface(dialog, dialog._messageDialogContent,
                 'andromeda-end-session');
             const section = dialog._applicationSection;
-            const state = {icon, powerProxy: null, decorate: null, windows: new Map(),
+            const state = {icon, setIcon: followUpdateInk(icon), powerProxy: null, decorate: null, windows: new Map(),
                 rows: new Map(), inhibitors: new Map(), accessibleActors: new Set(), later: 0, rendering: false,
                 people: new Map(), peoplePending: null,
                 continueUntil: 0, continueId: 0,
@@ -346,16 +347,22 @@ export class EndSessionDialogFeature {
             this._continueOrStartTimer(dialog, state);
         const type = dialog._type;
         const content = dialog._messageDialogContent;
+        let update = null;
         const firmware = sessionExit.firmware && type >= 2;
         // The startup singleton has no type until its first OpenAsync call.
         if (TITLES[type]) {
-            icon.icon_name = ['system-log-out-symbolic', 'system-shutdown-symbolic',
-                'system-reboot-symbolic', 'system-reboot-symbolic'][type];
             icon.visible = !busy;
             let seconds = Math.ceil(state.peoplePending === dialog._sessions ? dialog._totalSecondsToStayOpen : dialog._secondsLeft);
             if (seconds > 10)
                 seconds = Math.min(Math.ceil(dialog._totalSecondsToStayOpen), Math.ceil(seconds / 10) * 10);
             const time = `${seconds} second${seconds === 1 ? '' : 's'}`;
+            if (type > 0 && sessionExit.updateChoice) {
+                update = updateDialog(sessionExit.updateChoice, time, others, busy);
+                if (update.icon)
+                    dialog._batteryWarning.visible = dialog._isBatteryLow();
+            }
+            state.setIcon(update?.icon, ['system-log-out-symbolic', 'system-shutdown-symbolic',
+                'system-reboot-symbolic', 'system-reboot-symbolic'][type]);
             const realName = dialog._user.is_loaded ? dialog._user.get_real_name() : null;
             const descriptions = [
                 `${realName || 'You'} will be signed out automatically in ${time}. Unsaved work may be lost.`,
@@ -370,12 +377,12 @@ export class EndSessionDialogFeature {
                 'Restarting to install updates signs everyone out. Unsaved work may be lost.',
             ];
             const action = ['sign out', 'power off', 'restart', 'restart'][type];
-            this._set(content, 'title', busy ? `Apps are blocking ${action}`
-                : firmware ? 'Restart to firmware settings?' : TITLES[type]);
-            this._set(content, 'description', busy
+            this._set(content, 'title', update?.title ?? (busy ? `Apps are blocking ${action}`
+                : firmware ? 'Restart to firmware settings?' : TITLES[type]));
+            this._set(content, 'description', update?.description ?? (busy
                 ? `Cancel to save your work in these apps, or ${action} anyway. Unsaved work will be lost.`
                 : others ? everyone[type]
-                    : firmware ? `This device will restart and open its firmware settings in ${time}.` : descriptions[type]);
+                    : firmware ? `This device will restart and open its firmware settings in ${time}.` : descriptions[type]));
         }
         // Keep the usual 16px content gaps.
         // Apply them as CSS margins so theme restyles preserve each gap.
@@ -395,7 +402,7 @@ export class EndSessionDialogFeature {
         const buttons = dialog.buttonLayout.get_children();
         for (const [i, button] of buttons.entries()) {
             if (i > 0 && button !== dialog._rebootButtonAlt && CONFIRM[type])
-                this._set(button, 'label', busy ? `${CONFIRM[Math.min(type, 2)]} anyway` : CONFIRM[type]);
+                this._set(button, 'label', update?.button ?? (busy ? `${CONFIRM[Math.min(type, 2)]} anyway` : CONFIRM[type]));
         }
         if (buttons[1])
             dialog.dialogLayout._setInitialKeyFocus(buttons[1]);
@@ -573,8 +580,7 @@ export class EndSessionDialogFeature {
                 state.inhibitors.set(row, app ?? null);
             }
             const app = state.inhibitors.get(row);
-            if (!/^org\.gnome\.(Shell\.Extensions\.)?Andromeda(\.|$)/.test(app?.get_id() ?? '') &&
-                (!app || !hasOnlyHiddenPlayerWindows(app))) {
+            if (!/^org\.gnome\.(Shell\.Extensions\.)?Andromeda(\.|$)/.test(app?.get_id() ?? '')) {
                 const group = groupFor(app, row, row.title);
                 group.reason ??= row.description;
             }
@@ -619,13 +625,13 @@ export class EndSessionDialogFeature {
                         const {prompt, windows, app} = row.group;
                         dialog.cancel();
                         const managed = new Set(global.display.list_all_windows());
-                        const available = window => managed.has(window) && !isHiddenPlayerWindow(window);
+                        const available = window => managed.has(window);
                         const target = available(prompt) ? prompt : windows.find(available);
                         if (target?.get_workspace())
                             Main.activateWindow(target);
                         else if (target)
                             target.activate(global.get_current_time());
-                        else if (!windows.length && app && !hasOnlyHiddenPlayerWindows(app))
+                        else if (!windows.length && app)
                             app.activate();
                     }, 'destroy', () => state.rows.delete(key), this);
                     dialog._applicationSection.list.add_child(button);

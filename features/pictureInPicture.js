@@ -7,7 +7,6 @@ import St from 'gi://St';
 import {ExtensionState} from 'resource:///org/gnome/shell/misc/extensionUtils.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
-import {isHiddenPlayerWindow} from '../lib/hiddenWindows.js';
 import {easeActor} from '../lib/motion.js';
 import {isPictureInPictureWindow, pinch, pinchLimits, pinchTransform, placeWindow, resizeTransform, savePlacement,
     settledRect} from '../lib/pictureInPicture.js';
@@ -126,7 +125,7 @@ export class PictureInPictureFeature {
             return;
         if (!this.hasWindow(window)) {
             if (!isPictureInPictureWindow(window, () => global.display.list_all_windows()) ||
-                window.get_window_type() !== Meta.WindowType.NORMAL || isHiddenPlayerWindow(window))
+                window.get_window_type() !== Meta.WindowType.NORMAL)
                 return;
             state.primary = !this._matched.size;
             this._matched.set(window, state);

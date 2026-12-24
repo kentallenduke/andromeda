@@ -23,7 +23,6 @@ import {easeActor, easeAdjustment, EMPHASIZED_DECELERATE, motionTime} from '../l
 import {RevealBounds, RoundedBoxClip} from '../lib/roundedClip.js';
 import {addSoftShadow} from '../lib/softShadow.js';
 import {subtractBar, taskbarEdge, taskbarTable} from '../lib/taskbarGeometry.js';
-import {isHiddenPlayerWindow, WindowParentWatch} from '../lib/hiddenWindows.js';
 
 const PREFIX = 'andromeda-desk-switcher';
 const SPACING = 12;
@@ -270,7 +269,7 @@ function deskPageTarget({value, lower, upper, page_size}, {width, spacing, inset
 const DeskWindowClone = GObject.registerClass(
 class DeskWindowClone extends WindowClone {
     _doAddAttachedDialog(window, actor) {
-        if (!isHiddenPlayerWindow(window) && !window.minimized && !window.skip_taskbar && !window.is_on_all_workspaces())
+        if (!window.minimized && !window.skip_taskbar && !window.is_on_all_workspaces())
             super._doAddAttachedDialog(window, actor);
     }
 });
@@ -297,8 +296,7 @@ class DeskThumbnail extends WorkspaceThumbnail {
     }
 
     _isMyWindow(actor) {
-        const window = actor.meta_window;
-        return !isHiddenPlayerWindow(window) && !window.is_on_all_workspaces() && super._isMyWindow(actor);
+        return !actor.meta_window.is_on_all_workspaces() && super._isMyWindow(actor);
     }
 
     _isOverviewWindow(actor) {
@@ -317,7 +315,7 @@ class DeskThumbnail extends WorkspaceThumbnail {
     }
 
     _doAddWindow(window) {
-        if (this._removed || isHiddenPlayerWindow(window) || window.skip_taskbar || window.is_on_all_workspaces())
+        if (this._removed || window.skip_taskbar || window.is_on_all_workspaces())
             return;
         if (window.get_compositor_private()) {
             super._doAddWindow(window);
@@ -360,19 +358,11 @@ export class DeskSheet {
         this._scrollIdle = 0;
         this._frozen = false;
         this._added = null;
-        this._changedParents = new Set();
-        this._windowParents = new WindowParentWatch(window => {
-            this._changedParents.add(window);
-            this._queueUpdate();
-        });
-        for (const window of global.display.list_all_windows())
-            this._windowParents.watch(window);
         this._names = new Gio.Settings({schema_id: 'org.gnome.desktop.wm.preferences'});
         this._names.connectObject('changed::workspace-names', () => this._queueUpdate(), this);
         global.workspace_manager.connectObject('workspaces-reordered', () => this._queueUpdate(), this);
         global.display.connectObject('restacked', () => this._queueUpdate(),
-            'workareas-changed', () => this._queueGeometryUpdate(),
-            'window-created', (_display, window) => this._windowParents.watch(window), this);
+            'workareas-changed', () => this._queueGeometryUpdate(), this);
         popup.connectObject('destroy', () => this.destroy(true), this);
         if (menu) {
             this.viewport = accessible(new St.ScrollView({
@@ -701,17 +691,6 @@ export class DeskSheet {
             return;
         this._idle = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
             this._idle = 0;
-            for (const window of this._changedParents) {
-                if (!this._windowParents.has(window))
-                    continue;
-                for (const {thumbnail, workspace} of this.items) {
-                    if (isHiddenPlayerWindow(window))
-                        thumbnail._windowRemoved(workspace, window);
-                    else if (window.located_on_workspace(workspace))
-                        thumbnail._doAddWindow(window);
-                }
-            }
-            this._changedParents.clear();
             this.update(this.menu ? global.workspace_manager.get_active_workspace_index() : this.active);
             return GLib.SOURCE_REMOVE;
         });
@@ -1264,7 +1243,7 @@ export class DeskSheet {
             !this._exits.has(item) && !this._destroyed;
         for (const kind of ['close', 'merge']) {
             const visible = Boolean(shown && (kind === 'close' || item.workspace.list_windows().some(window =>
-                !isHiddenPlayerWindow(window) && !window.is_on_all_workspaces())));
+                !window.is_on_all_workspaces())));
             const button = item[kind];
             button.reactive = visible;
             if (item[`${kind}Shown`] === visible)
@@ -1737,8 +1716,7 @@ export class DeskSheet {
     _stack() {
         const indices = {};
         global.get_window_actors().forEach((actor, i) => {
-            if (!isHiddenPlayerWindow(actor.meta_window))
-                indices[actor.meta_window.get_stable_sequence()] = i;
+            indices[actor.meta_window.get_stable_sequence()] = i;
         });
         for (const item of this.items)
             item.thumbnail.syncStacking(indices);
@@ -1810,8 +1788,6 @@ export class DeskSheet {
                     actor.disconnectObject(this);
             }
         }
-        this._windowParents.destroy();
-        this._changedParents.clear();
         global.workspace_manager.disconnectObject(this);
         global.display.disconnectObject(this);
         this.popup.disconnectObject(this);

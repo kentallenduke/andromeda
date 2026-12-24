@@ -40,7 +40,7 @@ headless Shell without Andromeda, 2560x1600, Radeon 8060S.
 ## Which windows
 Decide by the window's pixels, not by app or toolkit. A window is a candidate while all of these hold:
 - type `NORMAL`, `DIALOG`, `MODAL_DIALOG` or `UTILITY`, at least 100 px wide and high; never menus, tooltips, popups, docks or the desktop;
-- not `isHiddenPlayerWindow()` and not one of Andromeda's own helper windows (Stash drag surface, desktop drop);
+- not one of Andromeda's own helper windows (Stash drag surface, desktop drop);
 - not fullscreen and no maximize flag set. Andromeda's half and quarter tiles count (Rev 4).
 
 Corner check, once per candidate: for each corner, `actor.paint_to_content()` with a 64x64 logical px clip around the frame corner, then
@@ -165,10 +165,38 @@ since browsers draw none.
   it. `keepCornersInnermost()` moves both inside a later effect such as the lamp. It is disabled with the corner effect (covered windows are
   culled), and paints only on a view where the corners may. It grows the paint volume; `invalidate_paint_volume()` follows every change. It paints only when the corner effect is enabled
   and in copy mode, so the corner check, window screenshots and offscreen paints never contain it.
-- **Known limits:** no shadow in overview previews and while the magic lamp runs (transparent mode). A browser in another language names the
+- **Known limits:** no shadow while the magic lamp runs (transparent mode). A browser in another language names the
   window differently and gets no shadow. A PiP window at a monitor seam whose frame is covered by a fullscreen window loses its shadow on the
   other monitor too. An XWayland PiP window that turns opaque in place, so that Mutter starts shadowing it, keeps ours as well (Codex review 2).
 - Checks: `windowCornersLook: Picture in picture shadow` (darker on all four sides, rise at most 0.03 around each curve) and `... removed`.
+
+**Rev 9 (2026-12-24, user approved; bug fix under the freeze):** window previews stay sharp. The overview previews, desk thumbnails, taskbar previews
+and Quick Switch cards were rounded with `RoundedClip` / `RoundedBoxClip`, offscreen effects. Mutter draws those at the next whole scale and
+shrinks them back, and the windows inside lose their mipmaps.
+- **Measured** (nested, small monospace text, clip on vs off, mean pixel gradient): overview -10% at 1, -5% at 1.667, +16 to +37% at 2 (strokes missing);
+  taskbar previews +27% at 1.667 and +43% at 2, Quick Switch +9 to +18% and +40 to +47% (text becomes random dots; more gradient is aliasing here).
+  The "Overview sharpness" numbers above were measured without Andromeda's own overview, so they missed it.
+- The old radius was in physical px, so at 1.667 and 2 the corners were smaller than the CSS radius around them, and a maximized window's
+  preview was nearly square. The radius is now logical: 10 overview, 8 desk thumbnail, 12 taskbar preview, 16 Quick Switch.
+- **Effect:** `PreviewCornersEffect` in `lib/windowCorners.js`, a `WindowCornersEffect` for a preview's host actor: the frame and the buffer are both the
+  host's own box, there is no shade and no edge line, and it always copies. It keeps the old effect names, and the overview keeps its rule
+  that these effects are off during motion and return in batches (spec 12 Rev 10, Rev 62).
+- **Overview previews** round the bottom two corners, and only when the window's buffer equals its frame (maximized, fullscreen, frameless). A window
+  with a margin draws its own shadow and corners there, which the copy would cut; the old clip rounded only its transparent margin.
+  This is checked on every paint, so a window that gains or loses its margin while the overview is open is followed.
+- **Inside a `plain` host** (thumbnails, taskbar, Quick Switch) the window's own corner effect stays off as before, now also without an offscreen.
+- **Fallback:** on a rotated or HDR monitor, where the copy isn't allowed, these places keep the old offscreen clip. So does Quick Switch with frosted
+  glass: glass flattens its panel, and copying from that buffer wraps it in JS, which can keep its texture until the next collection
+  (`st-gjs-gotchas.md`). Measured growth was too noisy to size it: medians of 93 and 95 MB per 10 openings with the copy and without, highest 199 and 98 MB.
+  Its text is as soft there as before Rev 9. The clip is a `RoundedBoxClip` in local units, so the radius is logical.
+- A resting overview preview has no offscreen now, so a window's own corners and a Picture-in-Picture window's shadow are drawn there in copy mode, as they already were in motion.
+- **Cost** (nested at 1.667, 14 maximized windows, busy laptop): a repainting window redraws only its own preview and thumbnail, 0.3 to 0.7 ms of
+  CPU each, with frames as regular as before. Redrawing the whole resting overview takes about 9 ms of CPU instead of 5. Opening and closing are
+  unchanged, because the effects are off during motion. GPU time wasn't measured.
+- **Known limit:** Quick Switch picks its clip when it opens. If glass turns on or off while it is open (Power Saver changes with Alt+Tab held), its cards
+  keep the first clip until the next opening.
+- **Known limit** (also before Rev 9): while the overview moves, the thumbnail's effect is off, so a floating window's own corners show in its thumbnail.
+- Checks: probe step `previewCorners` at 1, 1.667 and 2.
 
 ## The effect (`lib/windowCorners.js`)
 - Radius: `appWindowRadius(settings)` (16, or 15 without Googlebook windows), in logical px, times the paint scale.
@@ -211,7 +239,7 @@ for a capture or for an offscreen effect's buffer (up to 36 MB per overview prev
 | Stage screenshot, screen cast | copy |
 | `paint_to_content()`: resize snapshots, Glint, window screenshots | transparent |
 | Lamp and other offscreen effects on the window | transparent |
-| Overview `preview` and `window_container` hosts | transparent |
+| Overview `preview` and `window_container` hosts, when one is redirected (a fade, the fallback clip) | transparent |
 | Quick Switch, taskbar preview, desk thumbnail hosts (they round it themselves) | plain |
 
 - Transparent mode: same quads and shader with the copy as 0, so only the shadow and edge line are added. Placement uses

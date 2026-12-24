@@ -413,22 +413,12 @@ async function clipboardSuperV(ext, check) {
     try {
         await probeDesktop(ext, check, 'clipboard Super+V');
         check('clipboard Super+V: enable moves the tray shortcut to Super+C', taken(), shell.get_strv(key));
-        // Right after liveLockscreen closes its fixture, Shell can drop the first shortcut press for
-        // about a second (no binding fires at all; spec 75 known limit). Only then press again, up to
-        // three times; on its own the step needs the first press to work.
-        const maxPresses = globalThis._probeLiveLockscreenRan ? 3 : 1;
-        let presses = 0;
-        do {
-            presses++;
-            keyboard.notify_keyval(GLib.get_monotonic_time(), Clutter.KEY_Super_L, Clutter.KeyState.PRESSED);
-            try {
-                pressKey(keyboard, Clutter.KEY_v);
-            } finally {
-                keyboard.notify_keyval(GLib.get_monotonic_time(), Clutter.KEY_Super_L, Clutter.KeyState.RELEASED);
-            }
-        } while (!await poll(() => feature._popup.isOpen, 1000) && presses < maxPresses);
-        if (presses > 1 && feature._popup.isOpen)
-            log(`clipboard Super+V: popup opened on press ${presses}`);
+        keyboard.notify_keyval(GLib.get_monotonic_time(), Clutter.KEY_Super_L, Clutter.KeyState.PRESSED);
+        try {
+            pressKey(keyboard, Clutter.KEY_v);
+        } finally {
+            keyboard.notify_keyval(GLib.get_monotonic_time(), Clutter.KEY_Super_L, Clutter.KeyState.RELEASED);
+        }
         await until('virtual Super+V opens the clipboard popup', () => feature._popup.isOpen);
         feature._popup.close({animate: false});
 
