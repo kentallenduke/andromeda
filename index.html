@@ -103,9 +103,11 @@ h1 { max-width: 920px; font-family: Sora, sans-serif; font-size: clamp(44px, 7vw
 #glass .seg { background: #1F2450; }
 #glass .seg button { color: var(--on-dark); }
 #glass .seg button[aria-pressed=true] { background: #FFF; color: var(--ink); }
-#glass .walls button { color: var(--on-dark); }
-#glass .walls button[aria-pressed=true] { border-color: var(--amber); }
+.dark .walls button { color: var(--on-dark); }
+.dark .walls button[aria-pressed=true] { border-color: var(--amber); }
 #desktop { background: var(--lilac); }
+#saver { border-radius: 24px; background: #161B3D; }
+#screensaver .note { color: var(--on-dark); }
 .feature { display: flex; flex-wrap: wrap; align-items: center; gap: 48px 64px; }
 .feature.rev { flex-wrap: wrap-reverse; }
 .feature .txt { flex: 1 1 340px; min-width: 0; display: flex; flex-direction: column; gap: 14px; }
@@ -187,6 +189,7 @@ footer nav a { padding: 10px 0; }
 <a href="#colors">Colors</a>
 <a href="#glass">Glass</a>
 <a href="#desktop">Desktop</a>
+<a href="#screensaver">Screen saver</a>
 <a href="#phone">Phone</a>
 <a href="#updates">Updates</a>
 <a class="cta" href="#install">Install</a>
@@ -360,6 +363,35 @@ footer nav a { padding: 10px 0; }
 </div>
 </section>
 
+<section id="screensaver" class="dark">
+<div class="wrap" style="gap: 36px">
+<div class="split">
+<div class="head">
+<p class="eyebrow">Screen saver</p>
+<h2>Something to look at when you step away</h2>
+</div>
+<p class="lede">Thirteen moving pictures, with the time, the weather and your music on top. Come back within 5 seconds and you don't need your password.</p>
+</div>
+<div class="view"><video class="wide" id="saver" src="media/saver-dunes.mp4" poster="media/saver-dunes.webp" width="1440" height="900" muted loop playsinline preload="none" data-auto></video></div>
+<p class="small note" id="savernote"></p>
+<div class="walls" id="savers" role="group" aria-label="Choose a screen saver">
+<button type="button" data-id="dunes" aria-pressed="true"><img src="media/thumb-saver-dunes.webp" alt="" loading="lazy"><span>Dunes</span></button>
+<button type="button" data-id="hills" aria-pressed="false"><img src="media/thumb-saver-hills.webp" alt="" loading="lazy"><span>Hills</span></button>
+<button type="button" data-id="mountains" aria-pressed="false"><img src="media/thumb-saver-mountains.webp" alt="" loading="lazy"><span>Mountains</span></button>
+<button type="button" data-id="seashore" aria-pressed="false"><img src="media/thumb-saver-seashore.webp" alt="" loading="lazy"><span>Seashore</span></button>
+<button type="button" data-id="sky" aria-pressed="false"><img src="media/thumb-saver-sky.webp" alt="" loading="lazy"><span>Sky</span></button>
+<button type="button" data-id="galaxy" aria-pressed="false"><img src="media/thumb-saver-galaxy.webp" alt="" loading="lazy"><span>Andromeda</span></button>
+<button type="button" data-id="earth" aria-pressed="false"><img src="media/thumb-saver-earth.webp" alt="" loading="lazy"><span>Earth</span></button>
+<button type="button" data-id="jupiter" aria-pressed="false"><img src="media/thumb-saver-jupiter.webp" alt="" loading="lazy"><span>Jupiter</span></button>
+<button type="button" data-id="prism" aria-pressed="false"><img src="media/thumb-saver-prism.webp" alt="" loading="lazy"><span>Prism &amp; Ember</span></button>
+<button type="button" data-id="overlap" aria-pressed="false"><img src="media/thumb-saver-overlap.webp" alt="" loading="lazy"><span>Overlap</span></button>
+<button type="button" data-id="photos" aria-pressed="false"><img src="media/thumb-saver-photos.webp" alt="" loading="lazy"><span>Photos</span></button>
+<button type="button" data-id="drift" aria-pressed="false"><img src="media/thumb-saver-drift.webp" alt="" loading="lazy"><span>Drift</span></button>
+<button type="button" data-id="clothesline" aria-pressed="false"><img src="media/thumb-saver-clothesline.webp" alt="" loading="lazy"><span>Clothesline</span></button>
+</div>
+</div>
+</section>
+
 <section id="phone">
 <div class="wrap" style="gap: 40px">
 <div class="head">
@@ -412,7 +444,7 @@ footer nav a { padding: 10px 0; }
 </div>
 </div>
 <dl>
-<dt>Version</dt><dd id="version">Public Beta (71)</dd>
+<dt>Version</dt><dd id="version">Public Beta (74)</dd>
 <dt>Needs</dt><dd>GNOME Shell 51 and GDM</dd>
 <dt>Best on</dt><dd>Fedora 45</dd>
 <dt>Also works on</dt><dd>Fedora Silverblue, Ubuntu 26.10, CachyOS and Arch</dd>
@@ -433,7 +465,7 @@ footer nav a { padding: 10px 0; }
 <a href="https://github.com/kentallenduke/andromeda#keyboard-shortcuts">Shortcuts</a>
 <a href="https://github.com/kentallenduke/andromeda#privacy">Privacy</a>
 </nav>
-<p class="credits">Photos: Palouse hills by <a href="https://commons.wikimedia.org/wiki/File:PalouseHillsFromSteptoeButteMay2017-10.jpg">Caleb Riston</a> (<a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>), the Andromeda galaxy by <a href="https://commons.wikimedia.org/wiki/File:Andromeda_Galaxy_2025.png">Brody Wesner</a> (CC0), Earth by <a href="https://images.nasa.gov/details/art002e023506">NASA / Artemis II</a>, the <a href="https://commons.wikimedia.org/wiki/File:Pillars_of_Creation_(NIRCam_Image).jpg">Pillars of Creation</a>, <a href="https://commons.wikimedia.org/wiki/File:Rho_Ophiuchi_(NIRCam_Image)_(2023-128).png">Rho Ophiuchi</a> and the <a href="https://commons.wikimedia.org/wiki/File:NASA%E2%80%99s_Webb_Reveals_Cosmic_Cliffs,_Glittering_Landscape_of_Star_Birth.jpg">Cosmic Cliffs</a> by NASA, ESA, CSA and STScI (Rho Ophiuchi: K. Pontoppidan).</p>
+<p class="credits">Photos: Palouse hills by <a href="https://commons.wikimedia.org/wiki/File:PalouseHillsFromSteptoeButteMay2017-10.jpg">Caleb Riston</a> (<a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>), the Andromeda galaxy by <a href="https://commons.wikimedia.org/wiki/File:Andromeda_Galaxy_2025.png">Brody Wesner</a> (CC0), Earth by <a href="https://images.nasa.gov/details/art002e023506">NASA / Artemis II</a>, the <a href="https://commons.wikimedia.org/wiki/File:Pillars_of_Creation_(NIRCam_Image).jpg">Pillars of Creation</a>, <a href="https://commons.wikimedia.org/wiki/File:Rho_Ophiuchi_(NIRCam_Image)_(2023-128).png">Rho Ophiuchi</a> and the <a href="https://commons.wikimedia.org/wiki/File:NASA%E2%80%99s_Webb_Reveals_Cosmic_Cliffs,_Glittering_Landscape_of_Star_Birth.jpg">Cosmic Cliffs</a> by NASA, ESA, CSA and STScI (Rho Ophiuchi: K. Pontoppidan). Screen savers, made from changed versions of <a href="https://commons.wikimedia.org/wiki/File:Libya_5230_Wan_Caza_Dunes_Luca_Galuzzi_2007.jpg">Wan Caza dunes</a> by Luca Galuzzi, www.galuzzi.it (<a href="https://creativecommons.org/licenses/by-sa/2.5/">CC BY-SA 2.5</a>), <a href="https://commons.wikimedia.org/wiki/File:Rolling_Tuscan_Hills.jpg">Rolling Tuscan Hills</a> by Eric Kilby (<a href="https://creativecommons.org/licenses/by-sa/2.0/">CC BY-SA 2.0</a>), <a href="https://commons.wikimedia.org/wiki/File:Arc_of_the_Galaxy_-_Flickr_-_snowpeak.jpg">Arc of the Galaxy</a> by John Fowler (<a href="https://creativecommons.org/licenses/by/2.0/">CC BY 2.0</a>), <a href="https://commons.wikimedia.org/wiki/File:Seaside_Beach_-_October_2022_-_Sarah_Stierch_05.webm">Seaside Beach</a> by Sarah Stierch (CC BY 4.0), a <a href="https://commons.wikimedia.org/wiki/File:Jupiter_map_by_Askaniy.jpg">Jupiter map</a> by Askaniy Anpilogov and Björn Jónsson and the <a href="https://commons.wikimedia.org/wiki/File:FullMoon2010.jpg">full Moon</a> by Gregory H. Revera (both <a href="https://creativecommons.org/licenses/by-sa/3.0/">CC BY-SA 3.0</a>), clouds by <a href="https://www.solarsystemscope.com/textures/">Solar System Scope</a> (CC BY 4.0) and Earth by NASA; the clips made from CC BY-SA works are <a href="https://creativecommons.org/licenses/by-sa/4.0/">CC BY-SA 4.0</a>. Photos shown in them: <a href="https://commons.wikimedia.org/wiki/File:Lady_fern_at_Myrstigen_trail_1.jpg">Lady fern</a> by W.carter (CC0) and the <a href="https://images.nasa.gov/details/art002e009281">Moon</a> by NASA / Artemis II.</p>
 </div>
 </footer>
 
@@ -664,6 +696,33 @@ function showGlance(id) {
 showGlance('event');
 choose('glances', showGlance, {view: 'glance', src: id => `media/glance-${id}.webp`});
 
+const savers = {
+  dunes: ['sand dunes under a blue sky', 'The shadows move with the sun, and the wind blows sand off the ridges.'],
+  hills: ['green hills under drifting clouds', 'The grass moves with the wind where you are.'],
+  mountains: ['badlands rock towers under the moon and stars', 'The light follows the time of day, from sunrise to a starry night.'],
+  seashore: ['waves rolling in beside a tall rock at sunset', 'Real waves, lit for the time of day.'],
+  sky: ['clouds drifting past the sun', 'Clear, cloudy, rain, snow or fog: the sky follows your weather.'],
+  galaxy: ['the Andromeda galaxy', 'The galaxy next door, and where the name comes from.'],
+  earth: ['Earth, half in daylight', 'See where it\u2019s day and night right now, with city lights on the dark side.'],
+  jupiter: ['Jupiter with a glowing aurora', 'Jupiter\u2019s clouds, with an aurora over the pole.'],
+  prism: ['glass triangles on violet', 'The default, in Andromeda\u2019s own colors.'],
+  overlap: ['a big clock with overlapping digits', 'A clock you can read from across the room.'],
+  photos: ['a photo of the Moon filling the screen', 'Your own photos, one at a time.'],
+  drift: ['photos and glass shapes drifting past', 'Your own photos, drifting by.'],
+  clothesline: ['photos pinned to a clothesline', 'Your own photos on a clothesline, swinging in the wind.'],
+};
+function showSaver(id) {
+  const video = $('saver');
+  if (video.getAttribute('src') !== `media/saver-${id}.mp4`) {
+    showClip(video, `saver-${id}`);
+    if (!still) video.play().catch(() => {});
+  }
+  video.setAttribute('aria-label', `The screen saver: ${savers[id][0]}, with the time and the weather`);
+  $('savernote').textContent = savers[id][1];
+}
+showSaver('dunes');
+choose('savers', showSaver, {view: 'saver'});
+
 const labels = {
   glint: 'Glint demo: pressing Super and G, dragging across the Up next widget, then typing a question about it',
   dropin: 'Drop-in demo: typing a packing list and inserting a sun emoji by searching for it',
@@ -689,12 +748,12 @@ $('copy').addEventListener('click', async () => {
   setTimeout(() => { $('copy').textContent = 'Copy'; }, 2000);
 });
 
-// Version: read from the newest GitHub release, titled "Andromeda <name> (version <number>)".
+// Version: read from the newest GitHub release, titled "Andromeda <name> (version <number>)" or "(version <number>, update 2)".
 // The number typed in the page stays when GitHub can't be reached or the title looks different.
 fetch('https://api.github.com/repos/kentallenduke/andromeda/releases/latest')
   .then(r => r.ok ? r.json() : null)
   .then(release => {
-    const m = /^Andromeda (.+) \(version (\d+)\)$/.exec(release?.name ?? '');
+    const m = /^Andromeda (.+) \(version (\d+)[^)]*\)$/.exec(release?.name ?? '');
     if (m) document.getElementById('version').textContent = `${m[1]} (${m[2]})`;
   })
   .catch(() => {});
