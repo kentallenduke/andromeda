@@ -173,7 +173,7 @@ export async function screenSaverProbe(ext, verify, helpers) {
         feature = await featureReady(ext, 'screen-saver');
         feature.disable();
         feature._test = {power, host: Host, download: Download, delay: 30000, suspendDelay: 30000, lockDelay: 30000,
-            intro: 240, exit: 160, firstFrame: 80, blankTimeout: 450, pluggedInTime: 10000, batteryTime: 0,
+            lockGrace: 0, intro: 240, exit: 160, firstFrame: 80, blankTimeout: 450, pluggedInTime: 10000, batteryTime: 0,
             ...overrides};
         feature.enable();
     };
@@ -293,6 +293,23 @@ export async function screenSaverProbe(ext, verify, helpers) {
         const settling = now();
         await start();
         check('the session locks once the scene has settled', shield.locked && now() - settling >= 3_300_000);
+        await unlock();
+
+        await configure({lockGrace: 900});
+        await start();
+        check('the session is unlocked when the grace period starts', !shield.locked);
+        key(Clutter.KEY_a);
+        await idle();
+        await held(0);
+        check('a key during the grace period returns to the desktop without typing',
+            !shield.locked && !shield._grab && input()[0] === '');
+
+        await start();
+        const running = now();
+        check('the second start is still unlocked', !shield.locked);
+        await until('locked after the grace period', () => shield.locked);
+        check('the second start gets a full grace period under the opaque cover',
+            now() - running >= 850_000 && feature._cover.opacity === 255);
         await unlock();
 
         // An unlock from outside (loginctl, a phone) has no password prompt, so stock's slide ends it.

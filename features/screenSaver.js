@@ -27,6 +27,8 @@ const KEY = 'screen-saver-';
 const ENABLED = KEY + 'enabled';
 const TIMING_KEYS = ['delay', 'lock-screen-delay', 'lock', 'plugged-in-time', 'battery-time'];
 const MINUTE = 60000;
+// The same grace period as Windows.
+const LOCK_GRACE = 5000;
 const PREVIEW = KEY + 'preview-requested';
 const DOWNLOAD = KEY + 'download-requested';
 const WEATHER = KEY + 'weather-now';
@@ -59,6 +61,7 @@ export class ScreenSaverFeature {
         this._extension = extension;
         this._settings = settings;
         this._test = {};
+        this._lockWaiting = false;
     }
 
     enable() {
@@ -176,6 +179,7 @@ export class ScreenSaverFeature {
             enabled: true,
             startsAlone: startsAlone(this._session.get_uint('idle-delay'), this._settings.get_user_value(ENABLED)),
             lock: this._settings.get_boolean(KEY + 'lock'),
+            lockGrace: this._test.lockGrace ?? LOCK_GRACE,
             lockAllowed: this._shield._settings.get_boolean('lock-enabled') &&
                 !this._shield._lockSettings.get_boolean('disable-lock-screen'),
             pluggedInTime: this._test.pluggedInTime ?? read('plugged-in-time') * MINUTE,
@@ -371,6 +375,10 @@ export class ScreenSaverFeature {
         else
             this._unwatchActivity();
         this._inhibitors.sync(p.suspend, p.showing || p.phase === 'exiting');
+        if (p.lockWaiting !== this._lockWaiting) {
+            this._lockWaiting = p.lockWaiting;
+            this._timer('lock', p.lockWaiting ? p.settings.lockGrace : 0, () => this._event('lock-due'));
+        }
         const deadline = p.deadline;
         if (deadline !== this._deadline) {
             this._deadline = deadline;
@@ -523,7 +531,7 @@ export class ScreenSaverFeature {
 
     _startIntro({coverDuration, wallpaperDuration, scene}, backdrop = null) {
         this._loadScene(scene);
-        // The session locks only once the cover is opaque and the scene has settled.
+        // The lock grace starts once the cover is opaque and the scene has settled.
         let waiting = scene ? 2 : 1;
         const done = () => {
             if (!--waiting)
@@ -770,6 +778,7 @@ export class ScreenSaverFeature {
         for (const name of this._timers.keys())
             this._cancelTimer(name);
         this._deadline = 0;
+        this._lockWaiting = false;
         this._blank.setSaver(null);
         if (!carry) {
             this._blank.refresh();

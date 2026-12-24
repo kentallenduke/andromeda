@@ -50,7 +50,7 @@ New page "Screen Saver" in Andromeda Settings, between Lock & Login and Hot corn
 | **When to start.** "Waits while a video plays or an app keeps the screen on" | | |
 | Not in use for | `screen-saver-delay` (min) | 15, 30, 45, 60 |
 | From the lock screen. "After you lock the computer yourself" | `screen-saver-lock-screen-delay` (s) | 5, 15, 30, 60, 0 = Same as above |
-| Lock when it starts. "Ask for your password when you come back" | `screen-saver-lock` | true |
+| Lock after 5 seconds. "Ask for your password when you come back later than that" | `screen-saver-lock` | true |
 | **When to turn off the screen** | | |
 | Plugged in. "How long the screen saver runs first" | `screen-saver-plugged-in-time` (min) | 60, 30, 120, 240, 0 = Never |
 | On battery. "The screen turns off as usual" / "How long the screen saver runs first" | `screen-saver-battery-time` (min) | 0 = No screen saver, 5, 15 |
@@ -71,7 +71,7 @@ The row disappears and the power summary returns. Both follow changes to Screen 
 Tiles: `data/screen-saver/<scene>.jpg` (480x300), shipped in the extension. Only for a scene that needs downloaded pictures, the page
 shows progress or an error with Try again (section Files).
 
-The subtitle of "Lock when it starts" is as in the table. The page also says, as a caption under the group: "With this off, the computer locks when the screen turns off."
+The subtitle of "Lock after 5 seconds" is as in the table. The page also says, as a caption under the group: "With this off, the computer locks when the screen turns off."
 
 ## A. When it starts and stops
 
@@ -92,9 +92,12 @@ or `activate()` while a scene shows.
   `add_user_active_watch`, inhibit flag **8** (idle; this also ends the dim), and drop flag 4 once 8's cookie is there. On an empty desktop, copies of the wallpaper cover the
   bars, icons and widgets over 1300 ms, then after 500 ms the wallpaper turns into the scene over 2600 ms. With windows open, everything fades together
   (2800 ms), so no window is moved. The scene settles from scale 1.05 over 3600 ms (3400 with windows open), and the clock, weather and song come in over 1200 ms,
-  about 2 s after the scene starts to show (`lib/screenSaver/intro.js`). The session locks only at the end, when the cover is opaque and the scene has settled
+  about 2 s after the scene starts to show (`lib/screenSaver/intro.js`). The start ends when the cover is opaque and the scene has settled
   (5400 ms, 3400 with windows open). A scene that loads late fades in over 600 ms. Activity during this: `shield.deactivate(false)`, session not locked.
-- **Lock**: once that start is over, if `screen-saver-lock` and GNOME's `lock-enabled` lockdown state allow it, `shield.lock(false)` synchronously, under the cover.
+- **Lock**: user, 2026-12-24: "yes but follow windows where it locks after 5 seconds of the lock screen". As on Windows, the session locks 5 s after the start is over
+  (cover opaque, scene settled). The timer is monotonic. Earlier activity fades the saver out and returns to the desktop without a password.
+  Suspend, the time limit and unplugging during those 5 s follow GNOME's own lock settings. If `screen-saver-lock` is on and GNOME allows locking,
+  `shield.lock(false)` runs synchronously under the cover when the timer fires.
   LockBlank must not arm its own watch then. If `lock()` leaves the shield unlocked (no password, lockdown), go on unlocked.
 - **From the lock screen**: while pending, LockBlank's watch fires after `screen-saver-lock-screen-delay` (0 = the desktop delay) and starts the saver
   instead of the 15 s blank. Only while locked and not active. Once the display has been off, stock rules apply until unlock. Not pending: today's 15 s blank.
@@ -121,7 +124,7 @@ or `activate()` while a scene shows.
   from the original start time and fades the reloaded scene in from black over 600 ms when animations are enabled.
   Input in the gap dismisses the saver and opens the empty password prompt.
 - Known limits: apps that lock on `ActiveChanged` instead of logind's `LockedHint` lock only when the screen turns off. Between the usual idle time and the
-  saver's start the computer isn't locked; the settings page's times say so.
+  end of the saver's 5 s grace period the computer isn't locked; the settings page's times say so.
 
 `lib/screenSaver/policy.js` is the pure state machine (events in, actions out, injected clock) with unit tests for every arrow above. LockBlank becomes shared and
 refcounted (`acquireLockBlank()`), because the lock-screen feature can be off. `features/screenSaver.js` runs the actions.
@@ -220,11 +223,13 @@ Also `seashore.webm`, `preview-<scene>.webm` for all 13, and `CREDITS.md`. Earth
 ## Checks
 
 `gjs -m tools/screen-saver-test.js` (policy, wind, sun position, palette, fallback chain), and probe step `screenSaver`:
-first key and click reach neither the password nor a window; `GetActive` stays false; both inhibitors are gone after every way out, including `disable()` in the middle and a late reply; activity in the intro leaves the session unlocked;
+first key and click reach neither the password nor a window; `GetActive` stays false; both inhibitors are gone after every way out, including `disable()` in the middle and a late reply;
+activity in the intro or the grace period leaves the session unlocked; the next start gets the full grace period;
 no desktop pixel in any frame around `lock()`; a throwing scene still locks and still blanks; unplugging before and during; the time limit locked and unlocked; a blank during the unlock slide; sleep locked and unlocked; a monitor change; scale 1, 1.667 and 2 with Large Text.
 
 ## Known limits
-- GNOME's lock-delay isn't followed: with the saver on, the computer locks when the saver starts.
+- With "Lock after 5 seconds" on, the saver uses its own 5 s timer instead of GNOME's lock-delay.
+- Turning the lock off and on again by command while the saver runs starts the 5 s again. Settings can't do it, since using it ends the saver.
 - Turning the feature off by command while the saver runs (Settings can't, since using it ends the saver) shows the lit desktop or lock screen instead of turning the screen off.
 - With the Lock screen feature off, turning the saver off by command right after locking can leave the lock screen lit until the next idle event.
 - A photo scene, Drift or Overlap that throws while painting (not while loading) isn't replaced by the next scene in the chain. Input, locking and the time limit still work.

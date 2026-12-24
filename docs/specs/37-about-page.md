@@ -1211,3 +1211,9 @@ Dev: `"version": 74` stays, `"version-name": "nightly-12242026-2"`. Public: a qu
 pictures download only for scenes that need them, a steady Seashore, Forest removed). Pictures now come from the release `screen-saver-scenes-2`;
 `screen-saver-scenes-1` stays up for installed versions. `docs/privacy.md` follows the new default and download rule.
 Dev's What's New drops its oldest entry (cap 10). Checked with unit tests, lint and targeted probes; no full sweep (user's choice).
+
+## *Rev 91* silent update, still version 74 nightly-12242026-2 (2026-12-24)
+User: "do a silent update to public and dev so that it's not in what's new". Dev keeps its version name and What's New as they are.
+Public: `tools/release-stable.sh --quiet --version-name "Public Beta"`, without `--add-items`.
+**In:** 162 (the screen saver locks 5 s after it is fully showing, as Windows does; the row is now "Lock after 5 seconds").
+Checked with unit tests, lint and targeted probes; no full sweep (user's choice).

@@ -18,7 +18,8 @@ for (const kind of ['desktop', 'windows', 'lock']) {
     equal(introTiming(kind, 240), {coverDuration: 240, scene: null}, `${kind} with a short test intro`);
 }
 
-const SETTINGS = {enabled: true, startsAlone: true, lock: true, lockAllowed: true, pluggedInTime: 1000, batteryTime: 0};
+const SETTINGS = {enabled: true, startsAlone: true, lock: true, lockAllowed: true, lockGrace: 0,
+    pluggedInTime: 1000, batteryTime: 0};
 
 function fixture(settings = {}) {
     let time = 100;
@@ -144,6 +145,49 @@ for (const delay of [0, 300]) {
     send('lock-result', {locked: true});
     equal(set({lock: false}), [], 'disabling auto lock does not unlock');
     equal(p.locked, true, 'existing lock remains');
+}
+
+{
+    const {p, send, intro} = fixture({lockGrace: 5000, pluggedInTime: 10000});
+    intro();
+    equal(send('cover-opaque'), [], 'the settled saver stays unlocked during the grace period');
+    equal(p.lockWaiting, true, 'the grace period starts at full opacity');
+    equal(send('user-active'), ['exit'], 'activity during the grace period starts the exit fade');
+    equal(p.lockWaiting, false, 'the exit cancels the pending lock');
+    equal(send('exit-finished'), ['desktop'], 'the fade returns to the unlocked desktop');
+    equal(send('lock-due'), [], 'a late timer cannot lock the desktop');
+
+    intro();
+    equal(send('cover-opaque'), [], 'the second start also stays unlocked');
+    equal(p.lockWaiting, true, 'the second start gets a fresh grace period');
+    equal(send('lock-due'), ['lock'], 'the timer locks the session');
+    equal(p.lockWaiting, false, 'the lock request ends the wait');
+}
+
+for (const [type, settings] of [['preview', {}], ['desktop-idle', {lock: false}], ['desktop-idle', {lockAllowed: false}]]) {
+    const {p, send, start, modal} = fixture({lockGrace: 5000, ...settings});
+    start(type);
+    modal();
+    equal(send('cover-opaque'), [], 'the saver runs without a lock request');
+    equal(p.lockWaiting, false, 'no timer for a preview or when locking is off');
+    equal(send('lock-due'), [], 'a timer cannot override the lock settings or preview');
+}
+
+for (const [type, fields, action] of [
+    ['sleep', {preparing: true}, 'desktop'],
+    ['limit', {}, 'blank-desktop'],
+    ['power', {onBattery: true}, 'blank-desktop'],
+    ['shield', {locked: true, active: false}, null],
+]) {
+    const {p, send, intro, advance} = fixture({lockGrace: 5000, batteryTime: 0});
+    intro();
+    send('cover-opaque');
+    equal(p.lockWaiting, true, `waiting for the lock before ${type}`);
+    if (type === 'limit')
+        advance(1000);
+    equal(send(type, fields), action ? [action] : [], `${type} during the grace period`);
+    equal(p.lockWaiting, false, `${type} cancels the pending lock`);
+    equal(send('lock-due'), [], `a late timer cannot lock after ${type}`);
 }
 
 for (const lock of [false, true]) {

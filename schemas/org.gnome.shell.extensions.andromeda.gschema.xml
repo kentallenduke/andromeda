@@ -699,7 +699,7 @@
     </key>
     <key name="screen-saver-lock" type="b">
       <default>true</default>
-      <summary>Lock the computer when the screen saver starts</summary>
+      <summary>Lock the computer 5 seconds after the screen saver is fully showing</summary>
     </key>
     <key name="screen-saver-plugged-in-time" type="i">
       <range min="0" max="240"/>
