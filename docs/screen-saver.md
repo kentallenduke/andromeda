@@ -17,7 +17,7 @@ playing. It's on by default, with Prism & Ember. To change it, open Andromeda Se
 
 | Andromeda | | |
 |:---:|:---:|:---:|
-| ![Glass triangles on violet](../data/screen-saver/prism.jpg)<br>**Prism & Ember** (default) | ![A big clock with overlapping digits](../data/screen-saver/overlap.jpg)<br>**Overlap** | |
+| ![A glass betta swimming among glass triangles on violet](../data/screen-saver/prism.jpg)<br>**Prism & Ember** (default) | ![A big clock with overlapping digits](../data/screen-saver/overlap.jpg)<br>**Overlap** | |
 
 | Your photos | | |
 |:---:|:---:|:---:|

@@ -1242,3 +1242,8 @@ The user asked for the new Prism & Ember look on Dev and the public beta as a si
 ## *Rev 96* silent update, still version 74 nightly-12242026-3 (2026-12-25)
 The user picked a new sign-in and sign-out sound. Dev keeps its version name and What's New; public as in Rev 93.
 **In:** 58 Rev 31. Checked with unit tests and lint.
+
+## *Rev 97* silent update, still version 74 nightly-12242026-3 (2026-12-25)
+The user approved the betta screen saver and the redrawn Outline wallpapers, and asked for both as one silent update. Dev keeps its version name and What's New; public as in Rev 93.
+**In:** 162 Rev 4 (Prism & Ember has a 3D betta among glass triangles; still the default), 93 Rev 18 (the Outline wallpapers and picker tile with the same betta).
+Checked with unit tests, lint and targeted probes; no full sweep.

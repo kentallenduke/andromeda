@@ -296,3 +296,33 @@ to the glass pane's center, enlarging the backdrop a little. This takes no extra
 
 The Settings preview plays `data/screen-saver/prism.webm`, which ships with the extension: the published set's `preview-prism.webm` shows the old look, and
 this scene moves there without a download now. The clip swings 1.8 s of scene time back and forth over 10 s, so it loops without a jump.
+
+## *Rev 4* Prism & Ember has a betta (user, 2026-12-25)
+
+User: "what if we instead used the betta fish variant? How would that look like with the fish floating by?", then after eight mockup rounds "Else everything else is good",
+and "this screensaver should be the default one". It replaces the Prism & Ember scene in place, so the key value, the name and the default (`prism`) don't change.
+Where this section and Rev 3 disagree, this one wins; the four looks and their one-minute fades stay.
+
+- **Scene:** Andromeda Outline's look. Seven lit triangle outlines on the look's own colors, and a glass betta that swims freely in depth.
+- **Fish:** a 3D mesh built in code (`lib/screenSaver/bettaMesh.js`), drawn with a depth test to its own picture, then laid over the scene. No picture file.
+- **Motion** (`lib/screenSaver/betta.js`, pure and seeded): it cruises, hovers, looks around, comes to look at the viewer, and turns in tail strokes. Rules that always hold:
+  - It never leaves the screen, fin tips included.
+  - The five sharp triangles are solid glass at one depth. It gets behind them only by swimming round through the open water on the left or right, never through them.
+  - Nearer is larger, from .40 to .77 of the mesh's size.
+  - Its bubbles have depth, and are behind it whenever it faces away.
+- **Refraction:** seen through a sharp triangle, the fish is squeezed at the edge and stretched just inside it, with a slight color split. No part of it is ever hidden or doubled:
+  the bend ends before the inner corners, and where triangles overlap the picture goes through one after another.
+- **Clock:** the triangles and the fish share one clock, the fish's own time, because the motion rules depend on where the glass is.
+- **Shape of the screen:** the scene is composed on 1280x800 units. A screen narrower than 16:10 zooms out until all 1280 fit; a wider one shows more at the sides.
+- **Speed:** 30 fps, on battery too (15 fps makes swimming stutter). The adaptive size applies to the scene; the fish's picture keeps its size.
+- **Animations off:** one still, as for the other scenes.
+- **Building the mesh** yields to the main loop, so starting the saver never blocks the Shell for more than a few ms at a time.
+- **Settings:** the clip and still in `data/screen-saver/` show the new scene. In the clip the fish swims one circle in depth in 12 s, so it loops without a jump.
+- **Shader programs:** Cogl finds a built program by its snippet objects, so the snippets are made once and shared by every start of a scene.
+
+Measured on the user's laptop at 2560x1600 (scene 1918x1198), finished on the GPU: 6.6 ms a frame, 5.5 ms before; at the smallest adaptive size 2.5 ms, 1.4 ms before.
+The first start in a session compiles the shaders and stops the Shell once for 200 to 270 ms on a slow core (105 to 115 ms before); later starts 15 to 18 ms.
+
+Known limits:
+- A graphics chip more than about 13 times slower than that laptop's can't reach 30 fps even at the smallest size; the rate then halves, as for the other scenes.
+- On a portrait screen the whole scene shrinks to the width, so the fish is small.

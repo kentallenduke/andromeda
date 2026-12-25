@@ -44,22 +44,33 @@ equal(pal(6.02), pal(10.99), 'morning holds');
 equal(pal(11.02), pal(16.99), 'day holds');
 equal(pal(17.02), pal(20.99), 'evening holds');
 equal(pal(24), pal(0), 'palette wraps at midnight');
+for (const [hour, colors, look] of [
+    [7, [143, 216, 255, 255, 176, 112], [.22, .95, .22]],
+    [12, [127, 233, 255, 255, 138, 216], [.20, .95, .22]],
+    [18, [58, 138, 216, 224, 106, 64], [.24, .8, .16]],
+    [22, [47, 184, 224, 192, 74, 176], [.22, .8, .16]],
+]) {
+    const {f, v} = pal(hour);
+    equal(f, colors.map(channel => (channel / 255) ** 2.2), `linear fin colors at ${hour}:00`);
+    equal(v, look, `fin strength, rim and sheen at ${hour}:00`);
+}
 for (const hour of [6, 11, 17, 21]) {
     const before = pal(hour - .01);
     const after = pal(hour + .02);
     const halfway = pal(hour + 1 / 120);
     equal(pal(hour), before, `fade starts at ${hour}:00`);
     equal(pal(hour + 1 / 60), after, `fade ends after one minute at ${hour}:00`);
-    for (const key of ['c', 'g', 'w']) {
+    for (const key of ['c', 'g', 'w', 'f', 'v']) {
         for (let i = 0; i < halfway[key].length; i++)
             close(halfway[key][i], (before[key][i] + after[key][i]) / 2, `halfway at ${hour}:00, ${key}[${i}]`);
     }
 }
 const palette = pal(12);
-const {c, g, w} = palette;
-equal([c.length, g.length, w.length], [24, 4, 4], 'palette uniform sizes');
+const {c, g, w, f, v} = palette;
+equal([c.length, g.length, w.length, f.length, v.length], [24, 4, 4, 6, 3], 'palette uniform sizes');
 assert(pal(22, palette) === palette, 'reuse the palette object');
-assert(palette.c === c && palette.g === g && palette.w === w, 'reuse the palette arrays');
+assert(palette.c === c && palette.g === g && palette.w === w && palette.f === f && palette.v === v,
+    'reuse the palette arrays');
 equal(palette, night, 'refill the palette arrays');
 
 const now = new Date(2026, 5, 21, 12, 30, 36, 0);
@@ -86,8 +97,8 @@ equal(renderSize(1600, 1000), [1600, 1000], 'native size below the cap');
 equal(renderSize(1600, 1000, .5), [800, 500], 'adaptive size factor');
 const [width, height] = renderSize(2560, 1600);
 assert(width * height <= 2300000 && width * height > 2290000, 'physical size cap');
-equal([sceneRate('dunes', 30, true), sceneRate('seashore', 25, true), sceneRate('dunes', 30, false)],
-    [15, 25, 30], 'animated rates on battery and AC');
+equal([sceneRate('dunes', 30, true), sceneRate('seashore', 25, true), sceneRate('prism', 30, true),
+    sceneRate('dunes', 30, false)], [15, 25, 30, 30], 'animated rates on battery and AC');
 equal([125000, 179999, 180000, 180010].map(nextMinuteDelay), [55010, 11, 60010, 60000],
     'still frames tick just after the next wall-clock minute');
 

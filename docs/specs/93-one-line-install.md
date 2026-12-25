@@ -677,3 +677,8 @@ Install and update add the GNOME Shell allocator drop-in for the next login usin
 1.12.1). So `-Dsystem-malloc-drop-in=false`, new in version 43, broke every update from version 42 or earlier; fresh installs were fine.
 With an existing `build/`, `install.sh` first runs `meson setup build --prefix=/usr --reconfigure`, then the same command with the option.
 Still never `--wipe`. The updater runs the target's own `install.sh`, so no change is needed on the installed side.
+
+## Rev 18 (2026-12-25): Outline has the screen saver's betta and glass
+User: "Update the wallpapers with the updated fish and triangles. Composition should be the same as before". The four `*-beta-outline-*.jxl` and the
+picker tile are drawn again from the Prism & Ember screen saver's scene (162 Rev 4): the 3D betta and the round-cornered glass triangles, in the first
+Outline's composition. File names, size, slideshow and defaults are unchanged. Source: AndromedaOS `generated-source/outline-betta3d/`.

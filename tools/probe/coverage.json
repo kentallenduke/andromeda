@@ -1473,7 +1473,8 @@
     },
     "screen-saver": {
       "globs": ["extension.js", "features/screenSaver.js", "lib/screenSaver/*.js", "lib/lockBlank.js",
-        "tools/screen-saver-test.js", "tools/screen-saver-scenes-test.js", "tools/lock-blank-test.js",
+        "tools/screen-saver-test.js", "tools/screen-saver-scenes-test.js", "tools/screen-saver-betta-test.js",
+        "tools/lock-blank-test.js",
         "tools/probe/screenSaver.js", "docs/specs/162-screen-saver.md"],
       "css": [],
       "steps": ["screenSaver"],
