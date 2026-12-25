@@ -793,3 +793,15 @@ renumbered here. The sign-out in that commit is Rev 27's file.
 User: "Let's add the dip back, but don't make it as aggressive as it was before. It should be a small dip." At 1.3 s the sign-in now
 sinks 3 dB before the second breath: Rev 26 sank 8 dB there, Rev 28 not at all. `stereo/desktop-login.oga` only, still 3.0 s and as loud
 as before, md5 8e6bbb7f190c222147a58ba5c61c650d, by the same script (Rev 28's four quiet notes of air, 6 dB softer).
+
+## *Rev 30* "Low to high" and "Crisp ring" (user, 2026-12-25)
+New pair, picked on the user's work computer from the board "Andromeda OS setup sounds" (r82 and h11, listed there as the sounds to keep).
+Files only, no code changes; they replace Rev 29's sign-in and Rev 27's sign-out.
+- `stereo/desktop-login.oga`, "Low to high": two close beats, a tiny dip, then the high note. 2.5 s (was 3.0 s), loudest moment -12.2 LUFS,
+  md5 a2d5782d2fd197c559fd5ae10a81b6c1.
+- `stereo/desktop-logout.oga`, "Crisp ring": crisp first notes, then a last note that rings and fades like a bell. 1.5 s (was 1.55 s),
+  loudest moment -13.9 LUFS, md5 23e4ff930584208f67966719e667c03c.
+
+Source: the work computer hadn't pushed its originals or scripts, so both files are encoded from the board's MP3 previews (48 kHz, about
+70 kbit/s). The same board's preview of Rev 28's sign-in differs from its original by -45.6 dB, so the loss isn't audible.
+Swap in the originals when AndromedaOS gets them. The board's setup sound ("Ripple") is for Andromeda OS and isn't part of this.

@@ -1224,3 +1224,8 @@ Dev: `"version": 74` stays, `"version-name": "nightly-12242026-3"`. Public: a qu
 **In:** 163 (weather warnings, on by default, and rain strength), 146 Rev 3 (yellow dot and update rows instead of the Fedora pill), 145 Rev 9 (sharp window previews),
 162 (Tea Hills replaces Hills, picture set 3), 165 (Live Lock Screen turns off), 58 Rev 29 (sign-in sound), forecast rain at the right hour, 12 Rev 79 (a desk switch ends once with animations off), 161 (Wellbeing icon in the picker)
 and the feature request form. Dev's What's New drops its oldest entry (cap 10). Checked with unit tests, lint and targeted probes; no full sweep (user's choice).
+
+## *Rev 93* silent update, still version 74 nightly-12242026-3 (2026-12-25)
+The user asked for the new sign-in and sign-out sounds on Dev and the public beta "silently", so Dev keeps its version name and What's New as they are.
+Public: `tools/release-stable.sh --quiet --version-name "Public Beta"`, without `--add-items`.
+**In:** 58 Rev 30. Checked with unit tests and lint.
