@@ -1,6 +1,7 @@
+import GLib from 'gi://GLib';
 import Meta from 'gi://Meta';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
-import {poll, wait} from '../common.js';
+import {featureReady, poll, wait} from '../common.js';
 
 // PROBE_MODE=lock-blank checks the real shield and core idle monitor.
 async function lockBlank(ext, check) {
@@ -15,6 +16,11 @@ async function lockBlank(ext, check) {
     if (!shield || !feature)
         return;
 
+    if (!['keyfile', 'memory'].includes(GLib.getenv('GSETTINGS_BACKEND')))
+        throw new Error('lock-blank requires isolated settings');
+    const settings = ext.stateObj._settings;
+    const saverKey = 'screen-saver-enabled';
+    const savedSaver = settings.get_user_value(saverKey);
     const monitor = shield.idleMonitor;
     const watches = new Map();
     shield.idleMonitor = {
@@ -35,6 +41,8 @@ async function lockBlank(ext, check) {
     };
     const short = shield._shortLightbox;
     try {
+        settings.set_boolean(saverKey, false);
+        await featureReady(ext);
         shield.lock(true);
         await wait(1000);
         check('lock-blank: display stays lit one second after locking',
@@ -59,6 +67,11 @@ async function lockBlank(ext, check) {
                 await unlock();
         } finally {
             shield.idleMonitor = monitor;
+            if (savedSaver)
+                settings.set_value(saverKey, savedSaver);
+            else
+                settings.reset(saverKey);
+            await featureReady(ext);
         }
     }
 }

@@ -148,7 +148,7 @@ async function testWindow(schemaDir) {
         settings.set_string('prefs-initial-page', 'screen-saver');
         const saver = window._contentStack.visible_child;
         const saverRow = name => find(saver, widget => widget instanceof Adw.PreferencesRow && widget.name === `screen-saver-${name}`);
-        const idle = find(saverRow('delay'), widget => widget instanceof Adw.ToggleGroup);
+        const idle = saverRow('delay');
         const pluggedIn = saverRow('plugged-in-time');
         const session = new Gio.Settings({schema_id: 'org.gnome.desktop.session'});
         const previewButton = find(saverRow('preview'), widget => widget instanceof Gtk.Button && widget.label === 'Preview');
@@ -164,7 +164,7 @@ async function testWindow(schemaDir) {
         const saverSwitch = find(saver, widget => widget instanceof Adw.SwitchRow && widget.title === 'Screen saver');
         saverSwitch.active = false;
         assert(saver.name === 'screen-saver' && !pluggedIn.is_sensitive() &&
-            idle.active === Gtk.INVALID_LIST_POSITION && pluggedIn.selected_item.string === 'After 90 minutes' &&
+            idle instanceof Adw.ComboRow && idle.selected_item.string === '17 minutes' && pluggedIn.selected_item.string === 'After 90 minutes' &&
             settings.get_int('screen-saver-delay') === 17 && settings.get_int('screen-saver-plugged-in-time') === 90,
         'Turning the saver off keeps custom times and disables the dependent controls');
         assert(!previewButton.sensitive, 'Preview waits until the saver is on');
@@ -173,12 +173,15 @@ async function testWindow(schemaDir) {
         previewButton.emit('clicked');
         assert(settings.get_boolean('screen-saver-preview-requested'), 'Preview asks the Shell to start the saver');
         assert(!settings.get_boolean('screen-saver-download-requested'), 'Turning Prism on needs no download');
-        idle.active = 3;
+        idle.selected = 9;
+        assert(settings.get_int('screen-saver-delay') === 0 && idle.selected_item.string === 'Forever',
+            'Forever replaces a custom delay');
+        idle.selected = 5;
         pluggedIn.selected = 4;
         assert(settings.get_int('screen-saver-delay') === 60 && settings.get_int('screen-saver-plugged-in-time') === 0 &&
             !!find(saver, widget => widget instanceof Gtk.Label &&
-                widget.label === 'Plugged in, the screen saver starts after 1 hour and keeps running until you come back. On battery, it doesn’t start, which saves power.'),
-        'The segmented control and dropdown write integers and update the power caption');
+                widget.label === 'Plugged in, the screen saver starts after 1 hour and keeps running until you come back. On battery, the screen saver starts after 1 hour or when GNOME would blank the screen, whichever comes first. The screen turns off 5 minutes later unless the computer suspends sooner.'),
+        'The dropdowns write integers and update the power caption');
         assert(!saverRow('photo-folder').visible, 'Prism has no folder row');
         settings.set_string('screen-saver-photo-folder', 'file:///nonexistent/andromeda-saver-test');
         settings.set_string('screen-saver-scene', 'drift');

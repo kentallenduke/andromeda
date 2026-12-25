@@ -13,6 +13,7 @@ const NAME = 'org.gnome.SessionManager';
 const PATH = '/org/gnome/SessionManager';
 const KEY = 'screen-saver-enabled';
 const LOCK = 'screen-saver-lock';
+const CUSTOM_LOCK = 'lock-screen-enabled';
 const PREVIEW = 'screen-saver-preview-requested';
 const SCENE = 'screen-saver-scene';
 const now = () => GLib.get_monotonic_time();
@@ -127,7 +128,8 @@ export async function screenSaverProbe(ext, verify, helpers) {
     const desktop = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
     const a11y = new Gio.Settings({schema_id: 'org.gnome.desktop.a11y.interface'});
     const stockLock = shield._settings;
-    const saved = [[settings, KEY], [settings, LOCK], [settings, PREVIEW], [settings, SCENE], [stockLock, 'lock-enabled'],
+    const saved = [[settings, KEY], [settings, LOCK], [settings, CUSTOM_LOCK], [settings, PREVIEW], [settings, SCENE],
+        [stockLock, 'lock-enabled'],
         [desktop, 'enable-animations'], [desktop, 'text-scaling-factor'], [a11y, 'reduced-motion']]
         .map(([obj, key]) => [obj, key, obj.get_user_value(key)]);
     const dir = GLib.dir_make_tmp('andromeda-probe-saver-XXXXXX');
@@ -160,6 +162,7 @@ export async function screenSaverProbe(ext, verify, helpers) {
         introduce() {}
         cancelIntro() {}
         start() { this.started = true; }
+        fadeOut() { this.stop(); }
         stop() {}
         destroy() { live.delete(this); }
     }
@@ -334,6 +337,15 @@ export async function screenSaverProbe(ext, verify, helpers) {
             shield._shortLightbox.lightOff();
         }
 
+        await configure({delay: 0, suspendDelay: 100});
+        await wait(200);
+        check('Forever leaves the desktop idle to GNOME', !feature._policy.pending &&
+            !feature._idle.size && !cookies.size && !feature._cover);
+        shield._onStatusChanged(PresenceStatus.IDLE);
+        await until('stock fade with Forever', () => shield._longLightbox.visible);
+        check('Forever lets stock idle through', !feature._swallowedIdle && !feature._cover && !cookies.size);
+        await unlock();
+
         await configure();
         settings.set_boolean(PREVIEW, true);
         await until('preview running', () => phase('running'));
@@ -343,6 +355,79 @@ export async function screenSaverProbe(ext, verify, helpers) {
         await idle();
         await held(0);
         check('first click does not reach the client', input()[1] === 0 && !shield._grab);
+
+        const lockedExit = async () => {
+            await configure({exit: undefined});
+            await start();
+            await until('locked before exit', () => shield.locked && shield._dialog);
+            const dialog = shield._dialog;
+            key(Clutter.KEY_a);
+            await until('locked exit begins', () => phase('exiting'));
+            await idle();
+            const picture = feature._remainder;
+            check('the picture still fades at the input handoff', picture?.mapped && !picture.reactive &&
+                picture.opacity > 0 && picture.opacity < 255 && dialog._adjustment.value < 1);
+            return {dialog, picture};
+        };
+        const {dialog, picture} = await lockedExit();
+        const password = dialog._authPrompt._entry;
+        const typedInFade = feature._remainder === picture;
+        key(Clutter.KEY_b);
+        await until('typing during the fade', () => password.get_text() === 'b');
+        // A slow frame can deliver the key after the picture ends, so only the press is timed.
+        check('only the second key, pressed while the picture fades, reaches the password',
+            typedInFade && password.get_text() === 'b', {typedInFade, fading: feature._remainder === picture});
+        await held(0);
+        await until('picture finished', () => !feature._remainder);
+        check('the fade leaves the final password page and frees the scene', dialog._adjustment.value === 1 &&
+            !Main.uiGroup.get_children().includes(picture) && !live.size);
+        await unlock();
+
+        // Stock's 300 ms return fits inside the remaining fade and uses the
+        // stack's progress setter to lay out the clock.
+        settings.set_boolean(CUSTOM_LOCK, false);
+        await featureReady(ext);
+        const {dialog: stock, picture: fadingClock} = await lockedExit();
+        key(Clutter.KEY_b);
+        await until('typing on the stock lock screen', () => stock._authPrompt._entry.get_text() === 'b');
+        stock._showClock();
+        check('return to the clock releases the stock layout during the fade',
+            feature._remainder === fadingClock && !Object.hasOwn(stock._stack, 'progress'));
+        await until('picture finished over the clock', () => !feature._remainder);
+        const clockState = () => ({clock: stock._activePage === stock._clock, value: stock._adjustment.value,
+            moving: !!stock._adjustment.get_transition('value'), prompt: !!stock._authPrompt,
+            held: Object.hasOwn(stock._stack, 'progress')});
+        const pictureGone = clockState();
+        check('the end of the picture leaves the clock transition alone', pictureGone.clock && !pictureGone.held &&
+            (pictureGone.moving || pictureGone.value === 0), pictureGone);
+        await poll(() => !stock._adjustment.get_transition('value'), 2000, 10);
+        const clockDone = clockState();
+        check('the clock finishes its own transition and destroys the prompt', clockDone.clock &&
+            clockDone.value === 0 && !clockDone.prompt && !clockDone.held, {pictureGone, clockDone});
+        await unlock();
+        settings.set_boolean(CUSTOM_LOCK, true);
+        await featureReady(ext, 'lock-screen');
+
+        for (const action of ['sleep', 'unlock', 'restart', 'disable', 'rebase']) {
+            const {dialog: prompt, picture: fading} = await lockedExit();
+            if (action === 'sleep')
+                sleep(true);
+            else if (action === 'unlock')
+                await unlock();
+            else if (action === 'restart')
+                feature._start('lock-idle');
+            else if (action === 'disable')
+                settings.set_boolean(KEY, false);
+            else
+                rebase()();
+            check(`${action} removes the fading picture and its host`, !feature._remainder &&
+                !Main.uiGroup.get_children().includes(fading) && (action === 'restart' ? live.size === 1 : !live.size) &&
+                (action === 'unlock' || prompt._adjustment.value === 1));
+            if (action === 'sleep')
+                sleep(false);
+            await unlock();
+            await held(0);
+        }
 
         const pixels = await readback(ext, dir);
         const allBlack = view => {

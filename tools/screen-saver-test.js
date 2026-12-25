@@ -19,7 +19,8 @@ for (const kind of ['desktop', 'windows', 'lock']) {
 }
 
 const SETTINGS = {enabled: true, startsAlone: true, lock: true, lockAllowed: true, lockGrace: 0,
-    pluggedInTime: 1000, batteryTime: 0};
+    pluggedInTime: 1000, batteryTime: 0, delay: 900, lockDelay: 50, idleDelay: 300,
+    batterySuspendType: 'nothing', batterySuspendTimeout: 0};
 
 function fixture(settings = {}) {
     let time = 100;
@@ -31,12 +32,66 @@ function fixture(settings = {}) {
     send('power', {onBattery: false});
     const locked = (active = false, black = active) => send('shield', {locked: true, active, black});
     const start = (type = 'desktop-idle', scene = 'prism') => send(type, {scene});
-    const modal = (acquired = true) => send('modal', {acquired});
+    const modal = (acquired = true, idleTime = 0) => send('modal', {acquired, idleTime});
     const intro = scene => {
         equal(start('desktop-idle', scene), ['modal'], 'idle requests modal');
         equal(modal(), ['intro'], 'modal starts intro');
     };
     return {p, send, set, start, modal, intro, locked, advance: ms => { time += ms; }};
+}
+
+{
+    const {p, send, start, set, locked, modal} = fixture({delay: 0});
+    send('suspend-idle');
+    equal([p.pending, p.suspend, start()], [false, false, []], 'Forever leaves desktop idle to GNOME');
+    equal(start('preview'), ['modal'], 'Forever allows a preview');
+    modal();
+    equal(p.showing, true, 'Forever allows a running preview');
+    send('user-active');
+    send('exit-finished');
+    locked();
+    equal(p.pending, true, 'A separate lock delay still applies');
+    set({lockDelay: 0});
+    equal([p.pending, start('lock-idle')], [false, []], 'Same as above follows Forever');
+    set({delay: 900});
+    equal(p.lockDelay, 900, 'Same as above uses the chosen delay');
+    start('lock-idle');
+    modal();
+    equal(set({delay: 0}), [], 'Forever does not interrupt the saver');
+    equal(p.showing, true, 'The locked saver continues');
+}
+
+{
+    const {p, send, set, locked} = fixture({batteryTime: 600});
+    send('suspend-idle');
+    equal([p.desktopDelay, p.suspend], [900, true], 'AC overrides Screen Blank and holds suspend');
+    send('power', {onBattery: true});
+    equal([p.pending, p.desktopDelay, p.suspend], [true, 300, false], 'Unplugging shortens the wait and releases suspend');
+    send('suspend-idle');
+    equal(p.suspend, false, 'No suspend hold on battery');
+    set({idleDelay: 1200});
+    equal(p.desktopDelay, 900, 'The shorter chosen time wins');
+    set({idleDelay: 0});
+    equal(p.desktopDelay, 900, 'Screen Blank disabled with explicit opt-in');
+    locked();
+    send('suspend-idle');
+    equal(p.suspend, false, 'No suspend hold on the lock screen on battery');
+}
+
+{
+    const {p, send, set, start, modal, advance} = fixture({batteryTime: 600, batterySuspendTimeout: 500});
+    start();
+    modal(true, 300);
+    advance(50);
+    send('power', {onBattery: true});
+    equal(p.deadline, 700, 'Nothing ignores the suspend timeout');
+    set({batterySuspendType: 'suspend'});
+    equal(p.remaining, 150, 'Suspend counts from the last input before startup');
+    set({batterySuspendTimeout: 0});
+    equal(p.deadline, 700, 'Zero disables the cap');
+    set({batterySuspendTimeout: 500});
+    advance(150);
+    equal(send('limit'), ['blank-desktop'], 'Suspend uses the normal blank handoff');
 }
 
 for (const delay of [0, 300]) {
@@ -64,6 +119,14 @@ for (const delay of [0, 300]) {
     equal(send('cover-opaque'), [], 'GNOME lock-enabled off prevents locking with the saver defaults');
     equal(set({startsAlone: false}), [], 'Never keeps the running saver unlocked');
     equal([p.phase, p.locked, p.scene], ['running', false, 'prism'], 'The running saver continues');
+}
+
+{
+    const {p, send, start, modal} = fixture({batteryTime: 600, batterySuspendType: 'suspend', batterySuspendTimeout: 500});
+    send('power', {onBattery: true});
+    start();
+    equal(modal(true, 500), ['intro', 'blank-desktop'], 'An expired suspend timeout ends the saver immediately');
+    equal(p.phase, 'blanking', 'No idle inhibition after the suspend deadline');
 }
 
 {
@@ -256,7 +319,14 @@ for (const lock of [false, true]) {
     unplugged.send('power', {onBattery: true});
     equal(unplugged.send('resume', snapshot), ['blank-locked'], 'unplugging during the gap goes straight to screen off');
 
-    const battery = fixture({batteryTime: 500});
+    const capped = fixture({batteryTime: 500, batterySuspendType: 'suspend', batterySuspendTimeout: 450});
+    capped.locked();
+    capped.advance(300);
+    capped.send('power', {onBattery: true});
+    equal(capped.send('resume', {...snapshot, lastInput: 0}), ['scene'], 'The battery saver resumes after rebase');
+    equal(capped.p.remaining, 50, 'The suspend cap survives rebase and includes idle time before the saver');
+
+    const battery = fixture({batteryTime: 500, delay: 0, lockDelay: 0});
     battery.locked();
     battery.advance(300);
     battery.send('power', {onBattery: true});

@@ -1229,3 +1229,12 @@ and the feature request form. Dev's What's New drops its oldest entry (cap 10). 
 The user asked for the new sign-in and sign-out sounds on Dev and the public beta "silently", so Dev keeps its version name and What's New as they are.
 Public: `tools/release-stable.sh --quiet --version-name "Public Beta"`, without `--add-items`.
 **In:** 58 Rev 30. Checked with unit tests and lint.
+
+## *Rev 94* silent update, still version 74 nightly-12242026-3 (2026-12-25)
+The user asked for the screen saver changes as "a silent push". Dev keeps its version name and What's New; public as in Rev 93.
+**In:** 162 Rev 2 (more start times and Forever, on battery by default under GNOME's rules, a smooth way back to the lock screen).
+Checked with unit tests, lint and targeted probes; no full sweep.
+
+## *Rev 95* silent update, still version 74 nightly-12242026-3 (2026-12-25)
+The user asked for the new Prism & Ember look on Dev and the public beta as a silent update, released together with Rev 94.
+**In:** 162 Rev 3. Checked with unit tests, lint and the `screenSaver` probe step.

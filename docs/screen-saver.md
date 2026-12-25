@@ -34,13 +34,22 @@ playing. It's on by default, with Prism & Ember. To change it, open Andromeda Se
 
 | | By default | You can choose |
 |---|---|---|
-| On the desktop | After 15 minutes without use | 15, 30 or 45 minutes, or 1 hour |
+| On the desktop | After 15 minutes without use | 1, 5, 10, 15 or 30 minutes, 1, 2, 4 or 8 hours, or Forever |
 | After you lock the computer yourself | After 5 seconds | Up to 1 minute, or the same as on the desktop |
 | Turns the screen off, plugged in | 1 hour after it starts | 30 minutes to 4 hours, or never |
-| On battery | It doesn't start, and the screen turns off as usual | Run it for 5 or 15 minutes first |
+| On battery | Runs for 5 minutes before the screen turns off | 5 or 15 minutes, or No screen saver |
 
 It waits while a video plays or an app keeps the screen on. If **Screen Blank** is set to **Never** in GNOME
 Settings, it doesn't start by itself until you choose **Start anyway**.
+
+With **Forever**, the screen saver never starts by itself on the desktop. GNOME handles dimming, blanking, locking
+and suspend as usual. You can still use **Preview** or choose a separate delay for the lock screen. With **Same as
+above**, the lock screen goes dark after 15 seconds instead.
+
+On battery, the screen saver starts at the time you choose or when GNOME would blank the screen, whichever comes
+first. If **Screen Blank** is set to **Never** and you choose **Start anyway**, only your chosen time applies.
+The screen saver stops in time for GNOME's **Automatic Suspend**, measured from your last input. Plugged in, your
+chosen time takes the place of **Screen Blank**, and the computer stays awake while it waits.
 
 ## Your password
 

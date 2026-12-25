@@ -37,11 +37,31 @@ equal(WX.Rain, [.93, 1, 0, 0], 'rain uniforms');
 equal(WX['Heavy rain'], [1, 2, 0, 0], 'heavy rain uniforms');
 equal(WX.Fog, [.45, 0, 0, 1], 'fog uniforms');
 
-const palette = pal(16.6);
-equal(palette.g, [1200, 330, 740, .6], 'glow at the palette stop');
-assert(pal(18, palette) === palette, 'reuse the palette arrays');
-equal(palette.g, [1190, 800, 700, .75], 'spring evening palette');
+const night = pal(22);
+equal(pal(3), night, 'night holds at 3 AM');
+equal(pal(5.99), night, 'night holds until dawn');
+equal(pal(6.02), pal(10.99), 'morning holds');
+equal(pal(11.02), pal(16.99), 'day holds');
+equal(pal(17.02), pal(20.99), 'evening holds');
 equal(pal(24), pal(0), 'palette wraps at midnight');
+for (const hour of [6, 11, 17, 21]) {
+    const before = pal(hour - .01);
+    const after = pal(hour + .02);
+    const halfway = pal(hour + 1 / 120);
+    equal(pal(hour), before, `fade starts at ${hour}:00`);
+    equal(pal(hour + 1 / 60), after, `fade ends after one minute at ${hour}:00`);
+    for (const key of ['c', 'g', 'w']) {
+        for (let i = 0; i < halfway[key].length; i++)
+            close(halfway[key][i], (before[key][i] + after[key][i]) / 2, `halfway at ${hour}:00, ${key}[${i}]`);
+    }
+}
+const palette = pal(12);
+const {c, g, w} = palette;
+equal([c.length, g.length, w.length], [24, 4, 4], 'palette uniform sizes');
+assert(pal(22, palette) === palette, 'reuse the palette object');
+assert(palette.c === c && palette.g === g && palette.w === w, 'reuse the palette arrays');
+equal(palette, night, 'refill the palette arrays');
+
 const now = new Date(2026, 5, 21, 12, 30, 36, 0);
 close(clockHour(now), 12.51, 'clock hour includes seconds');
 const sun = sunOver(12 - now.getTimezoneOffset() / 60, now);

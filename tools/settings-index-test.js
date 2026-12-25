@@ -1154,6 +1154,8 @@ try {
         saverEntries.every(entry => entry.pageTitle === 'Screen Saver' && (!entry.key || schema.has_key(entry.key))),
     'Screen Saver search includes every choice with its schema key');
     const saverEntry = name => saverEntries.find(entry => entry.id === `screen-saver-${name}`);
+    assert(['forever', 'never'].every(word => saverEntry('delay').keywords.includes(word)),
+        'Search finds the desktop delay by its Forever choice');
     settings.set_boolean('screen-saver-enabled', false);
     assert(!saverEntry('preview').key && !saverEntry('retry').key &&
         !requirementsMet(saverEntry('preview'), settings) && !requirementsMet(saverEntry('delay'), settings),

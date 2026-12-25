@@ -9,7 +9,12 @@ const equal = (actual, expected, message) => {
         throw new Error(`${message}: got ${JSON.stringify(actual)}, expected ${JSON.stringify(expected)}`);
 };
 
-equal(DELAY_CHOICES, [[15, '15 min'], [30, '30 min'], [45, '45 min'], [60, '1 hour']], 'Idle segments');
+equal(DELAY_CHOICES, [[1, '1 minute'], [5, '5 minutes'], [10, '10 minutes'], [15, '15 minutes'],
+    [30, '30 minutes'], [60, '1 hour'], [120, '2 hours'], [240, '4 hours'], [480, '8 hours'], [0, 'Forever']], 'Idle choices');
+equal(customTimeLabel(45, false, true), '45 minutes', 'Legacy desktop delay');
+equal(screenOffSummary(0, 60, 5),
+    'The screen saver never starts by itself on the desktop. You can still preview it or set a separate time for the lock screen.',
+    'Forever explains the desktop rule');
 equal(LOCK_DELAY_CHOICES, [[5, 'After 5 seconds'], [15, 'After 15 seconds'], [30, 'After 30 seconds'],
     [60, 'After 1 minute'], [0, 'Same as above']], 'Lock screen choices');
 equal(PLUGGED_IN_CHOICES, [[30, 'After 30 minutes'], [60, 'After 1 hour'], [120, 'After 2 hours'],
@@ -25,13 +30,13 @@ equal(screenOffSummary(15, 60, 0),
     'Plugged in, the screen saver starts after 15 minutes and the screen turns off 1 hour later. On battery, it doesn’t start, which saves power.',
     'Default summary');
 equal(screenOffSummary(60, 0, 5),
-    'Plugged in, the screen saver starts after 1 hour and keeps running until you come back. On battery, the screen turns off 5 minutes after it starts.',
+    'Plugged in, the screen saver starts after 1 hour and keeps running until you come back. On battery, the screen saver starts after 1 hour or when GNOME would blank the screen, whichever comes first. The screen turns off 5 minutes later unless the computer suspends sooner.',
     'Never on AC with a battery time');
 equal(screenOffSummary(45, 120, 15),
-    'Plugged in, the screen saver starts after 45 minutes and the screen turns off 2 hours later. On battery, the screen turns off 15 minutes after it starts.',
+    'Plugged in, the screen saver starts after 45 minutes and the screen turns off 2 hours later. On battery, the screen saver starts after 45 minutes or when GNOME would blank the screen, whichever comes first. The screen turns off 15 minutes later unless the computer suspends sooner.',
     'Summary follows both running times');
 equal(screenOffSummary(17, 1, 1),
-    'Plugged in, the screen saver starts after 17 minutes and the screen turns off 1 minute later. On battery, the screen turns off 1 minute after it starts.',
+    'Plugged in, the screen saver starts after 17 minutes and the screen turns off 1 minute later. On battery, the screen saver starts after 17 minutes or when GNOME would blank the screen, whichever comes first. The screen turns off 1 minute later unless the computer suspends sooner.',
     'Summary describes values outside the choices');
 equal(batterySubtitle(0), 'The screen turns off as usual', 'Battery subtitle with saver bypassed');
 equal(batterySubtitle(5), 'How long the screen saver runs first', 'Battery subtitle when the saver runs');

@@ -250,3 +250,49 @@ Not planned. The user asked for it on 2026-12-24 and canceled it the same day, b
 - The helper would need `uridecodebin` in place of its fixed VP9 chain, scaling to 1920x1200 with the edges cropped, no sound, and a loop with a short cross-fade.
 - The scene is the film as it is, with no day and night grading. A file that is missing or can't be played falls back like any other scene.
 - To settle first: codecs Fedora doesn't ship, HDR video, and battery use (a hardware decoder where there is one).
+
+## *Rev 2* More start times, on battery by default, a smooth way back to the lock screen (user, 2026-12-25)
+User: "'Not in use for' should have way more options and be a dropdown (1, 5, 10, 15, 30, 1 hour, 2, 4, 8, forever). On battery, screensaver should be
+enabled by default. These should follow the GNOME rules", and "There are also no effects when coming from the screen saver to the lock screen. It should be a lot smoother".
+Where this section and the ones above disagree, this one wins.
+
+**Not in use for** is an `Adw.ComboRow` like the rows below it: 1, 5, 10, 15 (default), 30 minutes, 1, 2, 4, 8 hours, Forever.
+`screen-saver-delay` has range 0 to 480, 0 = Forever. An older or custom value such as 45 stays and shows as its own entry, as the other rows do.
+- Forever: the saver never starts by itself on the desktop. It isn't pending there, so GNOME's own dim, blank, lock and suspend run as usual and nothing is inhibited or swallowed.
+  After the user locks the computer it still starts after `screen-saver-lock-screen-delay`; with that on "Same as above" it doesn't, and the stock 15 s blank applies. Preview works.
+
+**On battery**: `screen-saver-battery-time` defaults to 5. GNOME's rules win there:
+- The desktop timer is the shorter of the chosen time and GNOME's Screen Blank (`idle-delay`, when not 0).
+- Flag 4 (suspend) is never taken on battery, and is released on unplugging.
+- While the saver runs on battery, it ends no later than GNOME's Automatic Suspend would come (`sleep-inactive-battery-type` other than `nothing`, `sleep-inactive-battery-timeout`
+  above 0, counted from the last input, not from the start of the saver). It ends like the time limit, which releases flag 8 so GNOME suspends.
+- We only read these GNOME settings and never write them.
+
+**Plugged in**: as before. The chosen time replaces Screen Blank, and suspend is held while waiting.
+
+**Back to the lock screen** (locked exit, animations on): one movement of 700 ms, the start in reverse.
+- The scene fades out over the lock screen's wallpaper with `INTRO_EASE` while it scales from 1 to 1.04 about its center. Its small clock, weather and song fade out in the first 200 ms.
+- The dialog's own change from clock to password plays where it can be seen: it starts at the clock page and runs 500 ms after a 100 ms delay, so the clock lifts away as the password box comes in.
+- The password entry has focus and the input filter ends after 250 ms, as before: the exit's look must never delay or swallow typing. What is left of the cover then is a
+  non-reactive picture that finishes by itself. Locking, unlocking, sleep, a new start, `disable()` and an extension rebase remove it at once and leave the dialog on its final page state.
+- If the login service hasn't asked its question yet, the handoff uses GNOME's preemptive input to keep keys typed while the password entry is hidden.
+  A return to the clock or a swipe restores the stock stack's progress setter at the current position and lets the dialog finish the movement itself.
+- Known limit: when a verification fails within the 250 ms before the handoff (a rejected fingerprint, say), keys typed before the retry asks its question can be lost.
+  Stock GNOME also keeps the entry insensitive then.
+- Back to an unlocked desktop, and with animations off: unchanged.
+
+## *Rev 3* Prism & Ember follows the wallpaper (user, 2026-12-25)
+
+"the prism and ember screensaver doesn't follow the time of day. Also the blurring is wrong"
+
+`pal()` blended between stops all day and night, so 3 AM already looked like dawn. The shader never blurred what was behind the glass.
+
+The user chose mockup B, "Like the wallpaper". This section wins over the older mockup for Prism & Ember.
+As in spec 81, the four looks start at 06:00, 11:00, 17:00 and 21:00 local time. Each starts with a one-minute
+smoothstep fade from the previous look, then holds until the next fade. The 21:00 look lasts through midnight to 06:00.
+
+The glass blurs its backdrop analytically. It evaluates the panes behind it with wider edges at a point slightly closer
+to the glass pane's center, enlarging the backdrop a little. This takes no extra pass or texture.
+
+The Settings preview plays `data/screen-saver/prism.webm`, which ships with the extension: the published set's `preview-prism.webm` shows the old look, and
+this scene moves there without a download now. The clip swings 1.8 s of scene time back and forth over 10 s, so it loops without a jump.

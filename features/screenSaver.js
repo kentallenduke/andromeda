@@ -3,18 +3,21 @@ import Cogl from 'gi://Cogl';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import Meta from 'gi://Meta';
+import Shell from 'gi://Shell';
 import St from 'gi://St';
 
 import {InjectionManager} from 'resource:///org/gnome/shell/extensions/extension.js';
+import {AuthPromptStatus} from 'resource:///org/gnome/shell/gdm/authPrompt.js';
 import {PresenceStatus} from 'resource:///org/gnome/shell/misc/gnomeSession.js';
 import {TransientSignalHolder} from 'resource:///org/gnome/shell/misc/signalTracker.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {State} from 'resource:///org/gnome/shell/ui/messageTray.js';
 
+import {isDisposed} from '../lib/a11y.js';
 import {batteryModel} from '../lib/batteryModel.js';
 import {isHelperWindow} from '../lib/hiddenWindows.js';
 import {acquireLockBlank} from '../lib/lockBlank.js';
-import {easeActor} from '../lib/motion.js';
+import {easeActor, easeAdjustment} from '../lib/motion.js';
 import {SaverHost} from '../lib/screenSaver/host.js';
 import {SaverInhibitors} from '../lib/screenSaver/inhibitors.js';
 import {INTRO_EASE, introTiming} from '../lib/screenSaver/intro.js';
@@ -78,6 +81,9 @@ export class ScreenSaverFeature {
         this._osds = new Set();
         this._cover = null;
         this._coverSignals = null;
+        this._exitDialog = null;
+        this._failedPrompt = null;
+        this._remainder = null;
         this._input = null;
         this._attempt = null;
         this._lockIntro = null;
@@ -97,7 +103,7 @@ export class ScreenSaverFeature {
         this._releaseBlank = release;
         blank.setSaver({
             blocksBlank: () => this._policy.showing || this._policy.phase === 'exiting',
-            lockDelay: () => this._policy.pending && !this._modalFailed ? this._lockDelay : null,
+            lockDelay: () => this._policy.pending && !this._modalFailed ? this._policy.lockDelay : null,
             start: () => {
                 this._start('lock-idle');
                 return this._policy.phase !== 'waiting';
@@ -118,6 +124,9 @@ export class ScreenSaverFeature {
         this._releasePower = this._power.ref(() => this._syncPower());
         this._session = new Gio.Settings({schema_id: 'org.gnome.desktop.session'});
         this._session.connectObject('changed::idle-delay', () => this._syncSettings(), this);
+        this._powerSettings = new Gio.Settings({schema_id: 'org.gnome.settings-daemon.plugins.power'});
+        this._powerSettings.connectObject('changed::sleep-inactive-battery-type', () => this._syncSettings(),
+            'changed::sleep-inactive-battery-timeout', () => this._syncSettings(), this);
         this._settings.connectObject(`changed::${ENABLED}`, () => this._syncSettings(), ...TIMING_KEYS.flatMap(key =>
             [`changed::${KEY}${key}`, () => this._syncSettings()]), `changed::${PREVIEW}`, () => this._preview(),
             `changed::${DOWNLOAD}`, () => this._requestDownload(), `changed::${KEY}scene`, () => {
@@ -131,6 +140,7 @@ export class ScreenSaverFeature {
                 this._rememberLock();
                 this._syncShield();
             },
+            'lock-screen-shown', () => this._finishRemainder(),
             'wake-up-screen', () => this._event('stock-wake'), this);
         for (const lightbox of this._lightboxes) {
             lightbox.connectObject('notify::active', () => this._syncShield(),
@@ -172,12 +182,15 @@ export class ScreenSaverFeature {
 
     _syncSettings() {
         const read = name => this._settings.get_int(KEY + name);
-        const delay = this._test.delay ?? read('delay') * MINUTE;
-        this._desktopDelay = delay;
-        this._lockDelay = this._test.lockDelay ?? (read('lock-screen-delay') * 1000 || delay);
+        const idleDelay = this._session.get_uint('idle-delay');
         this._event('settings', {settings: {
             enabled: true,
-            startsAlone: startsAlone(this._session.get_uint('idle-delay'), this._settings.get_user_value(ENABLED)),
+            startsAlone: startsAlone(idleDelay, this._settings.get_user_value(ENABLED)),
+            delay: this._test.delay ?? read('delay') * MINUTE,
+            lockDelay: this._test.lockDelay ?? read('lock-screen-delay') * 1000,
+            idleDelay: idleDelay * 1000,
+            batterySuspendType: this._powerSettings.get_string('sleep-inactive-battery-type'),
+            batterySuspendTimeout: this._powerSettings.get_int('sleep-inactive-battery-timeout') * 1000,
             lock: this._settings.get_boolean(KEY + 'lock'),
             lockGrace: this._test.lockGrace ?? LOCK_GRACE,
             lockAllowed: this._shield._settings.get_boolean('lock-enabled') &&
@@ -259,6 +272,8 @@ export class ScreenSaverFeature {
     _event(type, detail = {}) {
         if (!this._enabled && type !== 'disable')
             return;
+        if (this._remainder && ['shield', 'stock-wake', 'sleep', 'mode', 'monitors', 'disable'].includes(type))
+            this._finishRemainder();
         for (const action of this._policy.dispatch({type, ...detail}))
             this._action(action);
         if (this._enabled)
@@ -269,6 +284,7 @@ export class ScreenSaverFeature {
         const shield = this._shield;
         switch (action) {
         case 'modal': {
+            this._finishRemainder();
             let acquired = false;
             try {
                 shield._becomeModal();
@@ -276,7 +292,7 @@ export class ScreenSaverFeature {
             } catch (error) {
                 console.warn(`Andromeda screen saver grab: ${error}`);
             }
-            this._event('modal', {acquired});
+            this._event('modal', {acquired, idleTime: this._monitor.get_idletime()});
             break;
         }
         case 'modal-failed':
@@ -345,10 +361,25 @@ export class ScreenSaverFeature {
             this._hideCover();
             this._popShield();
             break;
-        case 'prompt':
-            this._hideCover();
-            showPrompt(shield);
+        case 'prompt': {
+            const failedPrompt = this._failedPrompt;
+            if (this._exitDialog) {
+                const cover = this._remainder = this._cover;
+                this._cover = null;
+                cover.reactive = false;
+                Shell.util_set_hidden_from_pick(cover, true);
+                cover.queue_relayout();
+                this._input.finish(true);
+                this._raiseCover();
+                if (!cover.get_transition('opacity'))
+                    this._finishRemainder();
+            } else {
+                this._hideCover();
+            }
+            showPrompt(shield, failedPrompt);
+            this._failedPrompt = null;
             break;
+        }
         case 'locked':
             this._hideCover();
             restoreLockScreen(shield);
@@ -366,9 +397,9 @@ export class ScreenSaverFeature {
 
     _syncResources() {
         const p = this._policy;
-        const pending = p.pending && !this._modalFailed;
-        this._idleWatch('desktop', pending && !p.locked ? this._desktopDelay : 0, () => this._start('desktop-idle'));
-        this._idleWatch('suspend', pending ? this._test.suspendDelay ?? 2 * MINUTE : 0,
+        const desktop = !this._modalFailed && p.pending && !p.locked;
+        this._idleWatch('desktop', desktop ? p.desktopDelay : 0, () => this._start('desktop-idle'));
+        this._idleWatch('suspend', !this._modalFailed && p.waitingForSuspendHold ? this._test.suspendDelay ?? 2 * MINUTE : 0,
             () => this._event('suspend-idle'));
         if (p.suspend || this._modalFailed || this._swallowedIdle || this._cover)
             this._watchActivity();
@@ -558,7 +589,7 @@ export class ScreenSaverFeature {
     }
 
     _queueRaise() {
-        if (!this._cover || this._raising || this._raiseLater)
+        if ((!this._cover && !this._remainder) || this._raising || this._raiseLater)
             return;
         this._raiseLater = global.compositor.get_laters().add(Meta.LaterType.BEFORE_REDRAW, () => {
             this._raiseLater = 0;
@@ -568,7 +599,7 @@ export class ScreenSaverFeature {
     }
 
     _raiseCover() {
-        const cover = this._cover;
+        const cover = this._cover ?? this._remainder;
         if (!cover)
             return;
         const group = Main.uiGroup;
@@ -592,7 +623,7 @@ export class ScreenSaverFeature {
                 const permitted = osd
                     ? ['volume', 'brightness', 'keyboard'].includes(window.kind) || allowedOsd(window._requestIcon)
                     : allowedOsd(window._icon.gicon);
-                if (actor.visible && permitted)
+                if (actor.visible && (permitted || this._exitDialog))
                     visible.push(actor);
             }
             group.set_child_above_sibling(cover, null);
@@ -682,12 +713,18 @@ export class ScreenSaverFeature {
             for (const actor of [this._lockIntro, ...this._lockIntro.get_children()])
                 actor.remove_all_transitions();
         }
-        this._attempt?.host?.cancelIntro?.();
-        if (this._shield.locked) {
-            activatePrompt(this._shield);
+        // Activation resets a failed verification before the input handoff.
+        const prompt = this._shield._dialog?._authPrompt;
+        this._failedPrompt = prompt?.verificationStatus === AuthPromptStatus.VERIFICATION_FAILED ? prompt : null;
+        const dialog = this._shield.locked ? activatePrompt(this._shield) : null;
+        if (dialog)
             Main.uiGroup.grab_key_focus();
-        }
         try {
+            if (dialog && animationsEnabled() && dialog._activePage === dialog._promptBox) {
+                this._fadeToPrompt(dialog);
+                return;
+            }
+            this._attempt?.host?.cancelIntro?.();
             cover.ease({
                 opacity: 0, duration: this._test.exit ?? 250, mode: Clutter.AnimationMode.EASE_OUT_QUAD,
                 onComplete: () => this._event('exit-finished'),
@@ -695,6 +732,76 @@ export class ScreenSaverFeature {
         } catch (error) {
             console.warn(`Andromeda screen saver exit: ${error}`);
             this._event('exit-finished');
+        }
+    }
+
+    _fadeToPrompt(dialog) {
+        const cover = this._cover;
+        const lock = this._extension._features.get('lock-screen')?._locks.get(dialog);
+        lock?.cancelPromptPaint();
+        const adjustment = dialog._adjustment;
+        adjustment.remove_transition('value');
+        const exit = this._exitDialog = {dialog, transition: null, holdStack: !lock};
+        dialog.connectObject('destroy', () => this._finishRemainder(), this._coverSignals);
+        // Stock interpolates the stack's preferred height on every tick. Hold the
+        // prompt allocation steady, as the custom lock layout already does.
+        if (!lock) {
+            const stack = dialog._stack;
+            stack.progress = 1;
+            Object.defineProperty(stack, 'progress', {
+                configurable: true,
+                get: () => stack._progress,
+                set: () => {},
+            });
+        }
+        // Keep the prompt page visible while the clock is still fully visible.
+        adjustment.value = 1 / 255;
+        easeAdjustment(adjustment, 1, {delay: 100, duration: 500, onStopped: finished => {
+            // Both a new page animation and swipe begin stop this transition
+            // before they take their first sample of the stack.
+            if (this._exitDialog === exit)
+                this._finishDialog(finished);
+        }}, INTRO_EASE);
+        exit.transition = adjustment.get_transition('value');
+        this._cancelTimer('scene');
+        if (this._attempt) {
+            this._attempt.loaded = this._attempt.failed = null;
+            this._attempt.layer.remove_all_transitions();
+            this._attempt.host.fadeOut();
+        }
+        this._raiseCover();
+        this._timer('exit', this._test.exit ?? 250, () => this._event('exit-finished'));
+        easeActor(cover, {opacity: 0, duration: 700, onStopped: () => {
+            if (this._remainder === cover)
+                this._finishRemainder();
+        }}, INTRO_EASE);
+    }
+
+    _finishRemainder() {
+        const cover = this._remainder;
+        if (!cover)
+            return;
+        this._remainder = null;
+        this._detachCover(cover);
+        cover.destroy();
+    }
+
+    _finishDialog(finalize = true) {
+        const exit = this._exitDialog;
+        this._exitDialog = null;
+        if (!exit || isDisposed(exit.dialog))
+            return;
+        const {dialog, transition, holdStack} = exit;
+        const {_adjustment: adjustment, _stack: stack} = dialog;
+        const running = adjustment.get_transition('value');
+        if (finalize && (!running || running === transition)) {
+            if (running)
+                adjustment.remove_transition('value');
+            adjustment.value = 1;
+        }
+        if (holdStack) {
+            delete stack.progress;
+            stack.progress = adjustment.value;
         }
     }
 
@@ -707,8 +814,10 @@ export class ScreenSaverFeature {
         cover.destroy();
     }
 
-    _detachCover() {
-        const cover = this._cover;
+    _detachCover(cover = this._cover) {
+        this._cancelTimer('exit');
+        this._finishDialog();
+        this._failedPrompt = null;
         this._cover = null;
         this._swallowedIdle = false;
         this._rebaseFade = false;
@@ -760,6 +869,7 @@ export class ScreenSaverFeature {
         }
         this._settings.disconnectObject(this);
         this._session.disconnectObject(this);
+        this._powerSettings.disconnectObject(this);
         this._shield._settings.disconnectObject(this);
         this._shield._lockSettings.disconnectObject(this);
         this._shield.disconnectObject(this);
@@ -948,15 +1058,26 @@ function activatePrompt(shield) {
     return dialog;
 }
 
-function showPrompt(shield) {
+function showPrompt(shield, failedPrompt = null) {
     shield._showPointer();
+    const previous = shield._dialog?._authPrompt;
+    if (previous?.verificationStatus === AuthPromptStatus.VERIFICATION_FAILED)
+        failedPrompt = previous;
     const dialog = activatePrompt(shield);
     if (dialog) {
-        const entry = dialog._authPrompt?._entry;
+        const prompt = dialog._authPrompt;
+        const entry = prompt?._entry;
+        if (prompt && prompt._mainContent !== prompt._inputWell)
+            return;
         if (entry?.mapped && entry.reactive)
             entry.grab_key_focus();
-        else
+        else if (entry && !entry.mapped && prompt._queryingService === null) {
+            // A fresh verification can already have disabled the hidden entry.
+            if (entry.reactive || (prompt !== failedPrompt && prompt.verificationStatus === AuthPromptStatus.VERIFYING))
+                prompt.startPreemptiveInput();
+        } else {
             dialog.navigate_focus(null, St.DirectionType.TAB_FORWARD, false);
+        }
     }
 }
 

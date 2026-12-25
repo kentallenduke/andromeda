@@ -114,7 +114,7 @@ try {
     settings.set_strv(DISABLED_EXTENSIONS, ['ubuntu-dock@ubuntu.com']);
     const motionJournal = JSON.stringify({before: null, temporary: 'reduce'});
     settings.set_string('app-reload-motion', motionJournal);
-    const saverValues = [false, 45, 0, false, 120, 5, 'drift', 'file:///tmp/photos', false, false, false];
+    const saverValues = [false, 480, 0, false, 120, 0, 'drift', 'file:///tmp/photos', false, false, false];
     for (const [index, key] of SAVER_CHOICES.entries())
         settings.set_value(key, new GLib.Variant(schema.get_key(key).get_value_type().dup_string(), saverValues[index]));
     settings.set_boolean('screen-saver-preview-requested', true);
@@ -133,7 +133,8 @@ try {
     for (const key of SAVER_CHOICES)
         assert(settings.get_user_value(key) === null, `${key} is back to its default`);
     assert(settings.get_boolean('screen-saver-enabled') && settings.get_string('screen-saver-scene') === 'prism' &&
-        settings.get_int('screen-saver-battery-time') === 0, 'Reset restores Prism & Ember on mains power');
+        settings.get_int('screen-saver-delay') === 15 && settings.get_int('screen-saver-battery-time') === 5,
+        'Reset restores Prism & Ember with a 15-minute wait and 5 minutes on battery');
     assert(settings.get_boolean('screen-saver-preview-requested') && settings.get_boolean('screen-saver-download-requested') &&
         settings.get_string('screen-saver-download') === 'downloading 45', 'Screen Saver request and download state stay');
     assert(settings.get_string('screen-saver-weather-now') === 'weather-clear-symbolic|72°', 'Screen Saver weather state stays');
