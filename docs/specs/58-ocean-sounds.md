@@ -805,3 +805,13 @@ Files only, no code changes; they replace Rev 29's sign-in and Rev 27's sign-out
 Source: the work computer hadn't pushed its originals or scripts, so both files are encoded from the board's MP3 previews (48 kHz, about
 70 kbit/s). The same board's preview of Rev 28's sign-in differs from its original by -45.6 dB, so the loss isn't audible.
 Swap in the originals when AndromedaOS gets them. The board's setup sound ("Ripple") is for Andromeda OS and isn't part of this.
+
+## *Rev 31* "Flicker" and "Drift" (user, 2026-12-25)
+User: "For sign on, let's pick Flicker; for sign off, lets do Drift." New pair in a new voice: hand chimes and bowed bars from the
+Versilian Community Sample Library (CC0), few notes and a lot of space. Files only, no code changes; they replace Rev 30's pair.
+- `stereo/desktop-login.oga`, "Flicker" (number 30 on the board): four quick rising notes, A3 E4 B4 F#5, each lighting its own hum.
+  2.7 s (was 2.5 s), loudest moment -12.5 LUFS, md5 385cf2523a6ffb0af02615885d5bc39b.
+- `stereo/desktop-logout.oga`, "Drift" (number 20): three falling notes, B4 E4 A3. 1.9 s (was 1.5 s), so signing out waits 0.4 s longer;
+  loudest moment -13.5 LUFS, md5 c22bc6af7c1da2f75e8ac1317e7c91d3.
+
+These are the originals, not previews, so Rev 30's note about swapping in originals no longer applies. The rest of the theme stays as it is.

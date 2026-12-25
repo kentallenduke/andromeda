@@ -1238,3 +1238,7 @@ Checked with unit tests, lint and targeted probes; no full sweep.
 ## *Rev 95* silent update, still version 74 nightly-12242026-3 (2026-12-25)
 The user asked for the new Prism & Ember look on Dev and the public beta as a silent update, released together with Rev 94.
 **In:** 162 Rev 3. Checked with unit tests, lint and the `screenSaver` probe step.
+
+## *Rev 96* silent update, still version 74 nightly-12242026-3 (2026-12-25)
+The user picked a new sign-in and sign-out sound. Dev keeps its version name and What's New; public as in Rev 93.
+**In:** 58 Rev 31. Checked with unit tests and lint.
