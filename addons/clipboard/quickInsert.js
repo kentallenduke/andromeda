@@ -603,11 +603,12 @@ export class QuickInsertFeature {
             : Math.min(this._scroll.get_preferred_height(INNER_WIDTH * scale)[1], cap);
         const strip = this._tabs ? 0 : EMOJI_TABS_HEIGHT * scale;
         const tallest = Math.min(chrome + strip + RESULTS_MAX_HEIGHT * scale, area.height - 32 * scale);
-        const height = Math.max(0, steadyHeight(this._placement, scale, chrome + results, tallest) - chrome);
+        const total = steadyHeight(this._placement, scale, chrome + results);
+        const height = Math.max(0, total - chrome);
         this._scroll.height = height;
         this._listCap = cap;
         this._characterViewport = height;
-        this._positionSheet(chrome + height, tallest);
+        this._positionSheet(total, tallest);
     }
 
     _registerGlass(update) {

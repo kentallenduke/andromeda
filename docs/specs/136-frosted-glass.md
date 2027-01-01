@@ -172,8 +172,8 @@ Draw order inside one masked draw: blurred backdrop, luminance curve, tint, edge
     They are fills, never glass on glass (Rev 18 has one exception). Keyboard focus rings stay.
     In the taskbar, app, desktop and window menus the highlight floats 4px inside its card with corners that follow the card's; rows
     keep their size.
-  - Glass with text right on it is blurred to sigma 15 or more and tinted 56% (`readableParams()`), on every surface but Quick Settings
-    (which has its own calm area), the taskbar, the overview's desks and the screenshot frame. This replaces Rev 10's "no extra blur or tint".
+  - **Replaced by Rev 27:** glass with text right on it was blurred to sigma 15 or more and tinted 56%, on every surface but Quick Settings,
+    the taskbar, the overview's desks and the screenshot frame.
   - Text on the taskbar uses the full text color. The overflow button's icons sit apart, without rings.
   - Dictation's pill is a glass surface, with Frosted glass too.
 - The soft shadow keeps its values and becomes a ring (`hasBlur()` in `lib/softShadow.js`), so it doesn't show through.
@@ -251,7 +251,7 @@ grays (#D6D6D6 dark, #323232 light). Thumbnails, the checked microphone and the 
     sheet and for one a widget draws itself: battery, calendar, disk space, system monitor and network. The plate takes the card's color.
   - Clocks, weather, photos and toys have a shape or a picture instead of a card and stay as they are. So do a colored note, a note pinned above
     windows, which has more than the wallpaper behind it, and a widget while it's dragged.
-  - The glass uses a blurred wallpaper of its own (`WallpaperGlass` with `surfaces`), since text needs more blur than an icon's lens. A
+  - The glass uses a blurred wallpaper of its own (`WallpaperGlass` with `surfaces`), at a surface's blur and not an icon lens's. A
     `GlassEffect` takes it through `backdrop` instead of copying the screen. Gray text is stronger, as everywhere on glass.
   - `PROBE_STEPS=widgetGlass` checks it.
 - *Rev 23 (2026-12-31, user: "The 'Update andromeda' does not have frosted glass/liquid glass support"):* the card of the Update Andromeda pill
@@ -277,6 +277,52 @@ grays (#D6D6D6 dark, #323232 light). Thumbnails, the checked microphone and the 
     the light style, and keeps the white lens at 62% in the dark one.
   - The lens is drawn 1/8 larger than the mask on every side for the shadow, and the effect grows its paint volume to match.
     The map per shape is 72 px instead of 64, so the mask in it keeps its resolution.
+- *Rev 27 (2026-12-31, user: "For the frosted widgets, I can't tell if it's liquid glass", "There are also additional surfaces (app drawer, tiling
+  asisstant, alt tab, etc) that are incongruent", "why can't we add a little blurring underneath text and then keep the surface clear"):*
+  every Liquid glass surface is as clear as Quick Settings, and only the glass right behind text is blurred more. This replaces the 56% tint
+  of Rev 16 and Quick Settings' calm area. Strength 0 and Frosted glass
+  keep their glass: they never had two levels. Only their text color changed (see the neutral ink below).
+  - Rules at strength 50: sigma 5, tint 30% dark and 34% light, bend 45 px. They all come from `liquidParams()`; no surface has values of its own.
+  - Behind text: 24 more samples of the same blur within 26 px, full over the text and fading out over 26 px at its ends and 18 px above
+    and below. No extra tint, so no edge shows. The glass finds the texts itself (`_findTexts()`), cut to the scrolled view they are in, and
+    joins them line by line until there are at most 48 areas (`textAreas()`). Widgets that draw their text report it from `text()` in
+    `lib/widgets/clock.js`. `text` in a provider's config names the actor with the text when it isn't inside the host.
+  - Where the texts are is kept until a layout, a new text or a repaint changes it. A frame costs the same as with Rev 26 (glassCost at 1.667,
+    app drawer: 2.3 ms against 2.5).
+  - Bright spots under dark glass and dark ones under light glass are held back only as far as gray text needs for 4.5:1
+    (`backdropRange()`), instead of by a fixed amount that the 56% tint made up for.
+    Computed from the shader's formula, gray text has 4.6:1 or more over every backdrop color at 50, and 4.5:1 from 25 up. Glint's light hint
+    text is `#2b2b2b`, as gray text is elsewhere.
+  - Text on glass is the neutral ink on every surface (`popupInk()`, gray mixed 70% toward the text: `#dadada` dark, `#2b2b2b` light). Widgets, the
+    widget picker, the app drawer, Glint and the lock screen's cards used the dynamic roles, which are too soft: a gray widget label had
+    4.4:1 in dark and 3.4:1 in light, and in light style even `onSurface` only reaches 4.2:1. Every gray label on a glass widget has it now, also
+    "No events today" and the Note widget's hint, which had no glass color at all. With Dynamic Color off it's #DED8E2 and #2A282E.
+  - Lines closer than 24 px above each other share one area, so the blur behind a calendar has one edge instead of a comb.
+  - Known limit: below strength 25, text over pure green with Dynamic Color off can drop just under 4.5:1 (4.47:1 at 10).
+  - Known limit: in dark, a slim sharper band shows at the top of the calendar, between the blur of the date grid and that of the day's heading.
+  - Fable approved the pictures for Dev while the user was away. The user put it in the public beta on 2027-01-01 ("add the clear glass to beta too").
+  - `PROBE_STEPS=liquidGlass,widgetGlass` checks it; `PROBE_LIQUID=50 PROBE_STEPS=frostedGlass` logs `glass surface:` lines with each surface's values.
+  - Every surface, from the `registerGlassProvider()` calls:
+
+    | Surface | Result |
+    |---|---|
+    | Quick Settings, its edit and detail pages | same values; its calm area is gone |
+    | Calendar, Focus, clipboard, Stash, desks, keyboard, notifications and other top bar menus | was 56%, now the same |
+    | System tray and panel overflow | was 56%, now the same; icons only |
+    | App drawer and its search results | was 56%, now the same |
+    | App, taskbar, desktop, drawer and window menus | was 56%, now the same |
+    | Layout picker (tiling assistant), Alt+Tab, desk switcher, window previews | was 56%, now the same |
+    | Notification banner, notification history, lock screen notifications | was 56%, now the same |
+    | Swoop Share panels, Update card, Phone Link, Dictation, Drop-in | was 56%, now the same |
+    | Glint's hint, card, chips, form and setup | was 56%, now the same |
+    | Volume and brightness | was 56%, now the same; no text |
+    | Desktop widgets, widget picker | was 56%, now the same |
+    | Taskbar, also auto-hidden, and its corner pieces | already clear; now with blur behind its labels |
+    | Overview desks and the screenshot's window frame | already clear. The desks need no blur behind text: their names are on solid chips |
+
+  - Kept different on purpose: the screenshot picker's whole-screen backdrop is always Frosted glass, since it covers the desktop instead of
+    floating over it; icon lenses are set into glass and follow Rev 18, 25 and 26; clocks, weather, photos, toys, colored and pinned notes
+    have no glass (Rev 22). The lock and login screens' wallpaper blur is not glass (spec 30).
 - *Rev 28 (2026-12-31, user: "do you think it looks weird that app icons on the taskbar lose its shine when an app is maximized?", then "I like it"
   to the mockups):* on a bar that is solid for a window, an icon's mask is an opaque disk that keeps the lens's light: the rim in the dark
   style, the sheen, line and shadow of Rev 26 in the light one. Before, it went flat, and a color icon's dark disk turned white.
@@ -324,6 +370,41 @@ grays (#D6D6D6 dark, #323232 light). Thumbnails, the checked microphone and the 
   - Where the glass has no picture yet, or can't blend on that view, its solid fallback has the faint line too.
   - No setting, and the same with Dynamic Color off. Known limit: while desks slide over a solid bar, the straight line can show across the base
     of a sliding corner piece.
+- *Rev 34 (2027-01-01, user: "I'm a little iffy on light theme liquid glass. It looks good on dark mode but weird on light"; to two milkier versions: "it
+  looks more frosted glass than liquid glass"; then "Lets do D2" to the desktop mockup):* light Liquid glass is clear instead of gray, and on a dark
+  wallpaper the widgets and the taskbar are dark glass in the light style too. Mockup: https://claude.ai/artifact/Ap3jqAtUNBHVGZxopBbovB (D2).
+  - Why it was gray: `glass_backdrop()` pressed everything darker than 140 into one narrow band and 34% tint went over it, so the picture behind was gone,
+    and the white rim had nothing to stand out from.
+  - **Clear light glass**, on every light Liquid glass surface, with one set of values as in Rev 27. Values at strength 50, 0-255, sRGB-encoded:
+    - Blur sigma 2.2 (was 5), bend 85 logical px (was 45, still held to the shape by `liquidLens()`), no tint.
+    - The backdrop is lifted, not squeezed: with its luma `l`, `n = lo + (251 - lo) * (l / 255)^0.8`, and the color is `n + 0.72 * (rgb - l)`. `lo` is 165,
+      so dark parts stay darker than bright ones and gray text has 5.7:1 or more over every color. Glass that was lighter behind text showed as pale boxes over black.
+    - The last 13 px inside the edge get lighter like a thick rounded edge, most where they face the top left. The shape's outermost
+      pixel is a black line of 22%, which shows the shape on white, and just inside it runs a sharp white line. The taskbar has both on the side that faces the screen.
+    - Strength 0 is still exactly Frosted glass. From 0 to 50 one look goes over to the other with `shine`; above 50 only blur and bend change.
+    - Dark glass, Frosted glass, icon lenses and the screenshot picker's backdrop are unchanged.
+  - **Dark glass in the light style.** One choice for a monitor's whole wallpaper: it is dark when its mean luma is under 105 (`lib/wallpaperTone.js`, from the
+    decode the status bar shares; the background color shows through a transparent picture). Then, with Liquid glass on above strength 0:
+    - Glass widgets and the taskbar have exactly the dark style's glass, text, fills and, in the taskbar, icon masks. Everything else stays light: menus, previews,
+      tooltips, Quick Settings, the app drawer, desktop icons, and widgets without glass.
+    - The class `andromeda-dark-glass` on a widget or a bar selects it. The light sheet ends with the dark scheme's color rules for those two, scoped
+      to that class (`darkGlassRules()` in `features/dynamicColor.js`).
+    - A bar that turns solid for a window is the usual light one. The dark glass stays under it while it fades in and out.
+    - A taskbar that hides automatically stays light: it slides over windows, not only the wallpaper.
+    - While a new wallpaper loads, the last answer stays. Without an answer the glass is light.
+  - Known limits: with Dynamic Color off everything stays light, since only the generated sheet has the dark rules. A wallpaper that is half black and half white gets
+    one answer. Accent-colored text on light glass over a black window can be under 4.5:1, as before. At strength 0 with Liquid glass on, the launcher buttons and the Screen time bars keep
+    their Liquid glass fills (since Rev 16), though the glass itself is Frosted.
+  - No shadow under light glass, though the mockup had one (decided by Fable from the built pictures while the user slept): on a white wallpaper it would
+    be a gray haze around every card, and the dark glass has none. If the user wants it: outside the card only, 4 px down, blur 12, 18% black.
+  - `PROBE_STEPS=darkGlass` checks the switch and compares every color with the real dark style; `PROBE_STEPS=liquidGlass` the light look.
+- *Rev 35 (2027-01-01, user: "When application is in fullscreen, OSDs should still be frosted glass/liquid glass"):* the OSDs (volume, brightness,
+  keyboard, and the icon and text ones, `features/osd.js`) are glass over a fullscreen app too, frosted or liquid as set.
+  - A surface asks for it with `fullscreen: true` in its glass config. Only the OSDs do: they already hold `disable_unredirect()` while they
+    show, so the app is composited then anyway and the glass adds only its own capture and blur. Nothing is held longer than before, and with no
+    OSD up the app keeps direct scanout.
+  - Every other surface on a fullscreen monitor stays solid (Alt+Tab, the desk pop-up, menus). So do OSDs on a view the glass can't blend in,
+    such as an HDR game.
 - The small corner pieces between a tiled window and the taskbar always look like the bar. They copied its own fill, which is transparent on
   glass, so bare wallpaper showed. The taskbar's glass now draws them too (`notches`, from the same capture and in the same tint), reaching
   one logical px under the bar so no seam shows. When the bar turns solid, or glass again, they fade with it.
@@ -449,7 +530,8 @@ texture when only something below it changed, which is why a video behind the No
   the next texture bucket. The pool now keeps four recent size and filter combinations. A chain goes back when a resize finishes refilling
   or the host unmaps, so the menu can reuse both sizes with the same capture rectangles and blur settings.
 - Screenshots and clone paints don't capture. They draw the last blurred result, or solid when there is none.
-- It never calls `disable_unredirect()` and never captures on a monitor in fullscreen. An effect on a hidden surface there costs nothing.
+- It never calls `disable_unredirect()`. On a monitor in fullscreen it captures only for the OSDs, which hold it themselves (Rev 35). An effect
+  on a hidden surface there costs nothing.
 
 ### Switching
 `features/frostedGlass.js` listens for its key. With the key off it has only that one handler, and features register a closure that names their
@@ -493,6 +575,8 @@ Probe steps `frostedGlass*`, in `tools/probe/coverage.json` with the feature fil
    slide, every frame of a real desk switch has it, and it leaves nothing behind. The log shows the glass paint time with and without it.
 16. `glassScheme`: after each light/dark switch the taskbar has the same pixels in the view's framebuffer as with new pipelines, frosted and
    liquid.
+17. `osdFullscreen`: over a fullscreen window the volume, brightness and text OSDs are glass and follow the window's color, frosted and liquid, while
+   the other surfaces' rule stays solid. After the OSD hides, its unredirect hold is released and nothing captures.
 
 ## Known limits
 - Widget picker (Rev 9): until its first capture, or on a view the glass can't blend in (native wide-gamut), the card paints its solid

@@ -26,6 +26,7 @@ import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import {subtractBar, taskbarEdge} from '../lib/taskbarGeometry.js';
 import {destroyFromStockParent} from '../lib/a11y.js';
 import {DeskIcon, deferIconScales} from '../lib/deskIcon.js';
+import {deskStripOffset} from '../lib/deskLayout.js';
 import {DeskNameContents, watchDeskName} from '../lib/deskNameContents.js';
 import {DESK_NAME_PENCIL_SIZE, deskNameWidth} from '../lib/deskNameGeometry.js';
 import {defaultDeskName, DESK_NAME_MAX_LENGTH, isDefaultDeskName, limitDeskName} from '../lib/desksSettings.js';
@@ -40,11 +41,13 @@ import {glassFor, registerGlassProvider, unregisterGlassProvider} from '../lib/g
 import {addWallpaperBlur, DESKS_SIGMA} from '../lib/wallpaperBlur.js';
 import {PowerSaverWatch} from '../lib/powerSaver.js';
 import {routeSwipe} from '../lib/pullDownMenu.js';
+import {TouchDeskSwipe} from '../lib/touchSwipe.js';
 import {DESK_SCROLL_TIME, motionTime, easeAdjustment, easeActor, EMPHASIZED_DECELERATE, STANDARD_DECELERATE, STANDARD_ACCELERATE} from '../lib/motion.js';
 import {MotionTrace} from '../lib/motionTrace.js';
 import {halfPackBounds, halfSessionRegion, halfSetupPosition, oppositeSide, snapAssistCandidates, snapZoneAt, snapZoneRects, visibleTiles} from '../lib/overviewSnap.js';
 import {SNAP_OUTLINE_TIME, SnapZoneLayer} from '../lib/overviewSnapLayer.js';
 import {addSoftShadow} from '../lib/softShadow.js';
+import {topBarHighlightHeight} from '../lib/topBarHeight.js';
 import {markUsed} from '../lib/tipsUsage.js';
 import {landingTransform, matches} from '../lib/windowResize.js';
 import {previewCorners, watchCloneHosts} from '../lib/windowCorners.js';
@@ -83,9 +86,7 @@ const ARROW_GAP = 8;
 // New desk pill's width plus a gap on both ends, without restyling during allocation.
 const STRIP_SPACING = 16;
 const STRIP_PADDING = 6;
-const THUMBNAIL_EXTRA_RAISE = 3;
-// Primary thumbnails sit this much higher again, with the names left where they were.
-const THUMBNAIL_LIFT = 4;
+const CARD_STRIP_RAISE = 7;
 // Shell 51 SwipeTracker's VELOCITY_THRESHOLD_TOUCHPAD (unaccelerated px/ms).
 const SWIPE_FLING_THRESHOLD = 0.6;
 // SwipeTracker's State.SCROLLING.
@@ -1501,6 +1502,8 @@ export class DesksOverview {
             this._ensureThumbnails();
         this._settleChrome();
         this._enablePrebuild(display);
+        this._touchDeskSwipe = new TouchDeskSwipe();
+        this._touchDeskSwipe.enable();
     }
 
     _canKeepViews() {
@@ -2834,9 +2837,7 @@ export class DesksOverview {
     _thumbnailRaise(index) {
         if (index !== Main.layoutManager.primaryIndex || !Main.layoutManager.monitors[index])
             return 0;
-        const monitor = Main.layoutManager.monitors[index];
-        const area = this._workArea(index);
-        return Math.round(Math.round((monitor.height - (area.y - monitor.y)) * 0.02) * 0.6) + (THUMBNAIL_EXTRA_RAISE + THUMBNAIL_LIFT) * unit();
+        return this.cardGeometry(index).thumbnailRaise;
     }
 
     cardGeometry(index) {
@@ -2861,9 +2862,8 @@ export class DesksOverview {
         const availableHeight = Math.min(area.height, monitor.y + monitor.height - (side ? 0 : bar?._stashDistance ?? 0) - area.y);
         const thumbnailHeight = this._thumbnailHeight(index);
         const ringClearance = (CARD_RING_OUTSET + CARD_CLEARANCE) * s;
-        // The primary strip's translation cancels stock's top spacing and
-        // raises the thumbnails another 7px. Secondary strips start at 10%.
-        const stripTop = secondary ? Math.round(area.height * 0.1) : -(THUMBNAIL_EXTRA_RAISE + THUMBNAIL_LIFT) * s;
+        // Keep the old raise for the card's tightest fit. Center the strip once the card is placed.
+        const stripTop = secondary ? Math.round(area.height * 0.1) : -CARD_STRIP_RAISE * s;
         const top = thumbnailHeight > 0
             ? stripTop + Math.ceil(thumbnailHeight) + NAME_GAP * s + this._nameHeight + ringClearance
             : (secondary ? Math.round(area.height * 0.1) : Math.round((monitor.height - (area.y - monitor.y)) * 0.02) * 0.6) + 8 * s;
@@ -2873,10 +2873,28 @@ export class DesksOverview {
             maxHeight / monitor.height);
         const height = Math.round(monitor.height * scale);
         const y = Math.min(Math.max(Math.round((availableHeight - height) / 2), top), bottom - height);
+        let thumbnailRaise = 0;
+        if (!secondary) {
+            thumbnailRaise = Math.round(Math.round((monitor.height - (area.y - monitor.y)) * 0.02) * 0.6);
+            if (thumbnailHeight > 0) {
+                // All edges are relative to the work area's top, the bottom of the panel.
+                const highlightHeight = topBarHighlightHeight(Main.panel.get_theme_node(), s);
+                const barBottom = (highlightHeight - Main.panel.height) / 2;
+                const box = this._controls._thumbnailsBox;
+                const node = box.get_theme_node();
+                const ringTop = node.get_padding(St.Side.TOP) + node.get_border_width(St.Side.TOP) -
+                    box._indicator.get_theme_node().get_border_width(St.Side.TOP);
+                const namesBottom = Math.round(thumbnailHeight) - node.get_padding(St.Side.BOTTOM) -
+                    node.get_border_width(St.Side.BOTTOM) + NAME_GAP * s + this._nameHeight;
+                thumbnailRaise -= deskStripOffset(barBottom, ringTop, namesBottom, y - CARD_RING_OUTSET * s, CARD_CLEARANCE * s);
+            } else {
+                thumbnailRaise += CARD_STRIP_RAISE * s;
+            }
+        }
         // Shell.WorkspaceBackground reserves 12px on each edge. Compensate in
         // its endpoint box so its painted card, not the outer workspace, is 0.7.
         const outerHeight = height + 24 * s;
-        return {scale, width: monitor.width * scale, height,
+        return {scale, width: monitor.width * scale, height, thumbnailRaise,
             outerWidth: outerHeight * monitor.width / monitor.height, outerHeight, availableBottom: area.y + availableHeight,
             box: boxAt(side ? area.x - originalX : 0, (secondary ? 0 : area.y - monitor.y) + y - 12 * s, area.width, outerHeight)};
     }
@@ -6179,6 +6197,8 @@ export class DesksOverview {
         this._thumbnailScales.clear();
         for (const actor of this._thumbnailClips)
             actor.get_effect(`${PREFIX}-thumbnail-clip`).setRadius(8 * unit());
+        if (Main.overview.visibleTarget && this._controls._thumbnailsBox.visible)
+            this._controls._updateThumbnailsBox();
         this._controls.queue_relayout();
         for (const layout of this._feature._windows?._layouts ?? [])
             this._feature._windows._invalidate(layout);
@@ -6307,6 +6327,7 @@ export class DesksOverview {
     }
 
     disable() {
+        this._touchDeskSwipe.disable();
         this._cancelDeskDrag(true);
         this._removeDeskDragFilter();
         this._stopPrebuild();

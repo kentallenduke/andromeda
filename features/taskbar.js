@@ -59,6 +59,7 @@ import {appMenuRunning, appWindows as menuAppWindows, canFavoriteApp, canOpenApp
 import {addGroupedMenuShadow, GroupedMenu, menuItemHasIcon, setMenuItemIcon} from '../lib/groupedMenu.js';
 import {MenuTray} from '../lib/menuTray.js';
 import {addSoftShadow} from '../lib/softShadow.js';
+import * as darkGlass from '../lib/darkGlass.js';
 import {registerGlassProvider, unregisterGlassProvider} from '../lib/glassRegistration.js';
 import {setOffscreenRedirect} from '../lib/offscreenRedirect.js';
 import {queueMappedDeferredWork} from '../lib/desktopStartup.js';
@@ -893,7 +894,7 @@ class TaskbarAppButton extends St.Button {
         this._launchLine = null;
         this._launchLineTimeline = null;
         this._iconPlate = new IconPlate(app, sizes.iconPlate, {themable: true,
-            edgeStyleClass: 'andromeda-icon-plate-edge'});
+            edgeStyleClass: 'andromeda-icon-plate-edge', bar: inOverflow ? null : bar});
         if (!inOverflow) {
             const {x, y} = bar._plateOffset;
             this._iconPlate.set_translation(x, y, 0);
@@ -1904,7 +1905,7 @@ class TaskbarOverflowButton extends St.Button {
                 mini.ring = new St.DrawingArea({width: iconBox, height: iconBox});
                 mini.ring.add_accessible_state(this._bar._orientation);
                 mini.ring.connect('repaint', () => this._paintCircle(mini.ring, mini));
-                mini.icon = new IconPlate(mini.app, miniSize, {themable: true});
+                mini.icon = new IconPlate(mini.app, miniSize, {themable: true, bar: this._bar});
                 mini.icon.set_pivot_point(0.5, 0.5);
                 mini.tint = new OverflowTint();
                 mini.tint.set_uniform_float('overflowTint', 4, [0, 0, 0, 0]);
@@ -4025,7 +4026,7 @@ class Taskbar extends St.Widget {
         });
         this._glass = registerGlassProvider(update => update(this._background, () => ({
             // The rim faces the screen and continues around the corner pieces.
-            anchor: this, clear: true, sources: [{actor: this._surface, edge: 'faint', notches: () => this._glassFillets(),
+            anchor: this, text: this, sources: [{actor: this._surface, edge: 'faint', notches: () => this._glassFillets(),
                 side: {left: [1, 0], right: [-1, 0], bottom: [0, -1]}[this._edgeName]}],
             solid: this._screenFilled(global.display.list_all_windows()),
             onAttach: effect => this._trackGlassWindows(effect),
@@ -5214,11 +5215,19 @@ class Taskbar extends St.Widget {
 
     _trackGlassWindows(effect) {
         this._glassEffect = effect;
-        if (this._alwaysShow)
+        if (this._alwaysShow) {
             this._trackWindows();
-        else
+            darkGlass.subscribe(this, this.feature._settings, () => this._syncDarkGlass(effect._solid));
+        } else
             for (const window of this._windows)
                 this._watchGlassWindow(window);
+    }
+
+    _syncDarkGlass(solid) {
+        const dark = !solid && darkGlass.isDark(this.monitorIndex);
+        const name = darkGlass.DARK_GLASS_CLASS;
+        if (this.has_style_class_name(name) !== dark)
+            this[dark ? 'add_style_class_name' : 'remove_style_class_name'](name);
     }
 
     _watchGlassWindow(window) {
@@ -5231,6 +5240,9 @@ class Taskbar extends St.Widget {
             window.disconnectObject(this._glassEffect);
         this._glassEffect = null;
         if (this._alwaysShow) {
+            darkGlass.unsubscribe(this);
+            if (!this._destroying)
+                this._syncDarkGlass(true);
             global.display.disconnectObject(this);
             global.workspace_manager.disconnectObject(this);
             Main.overview.disconnectObject(this);
@@ -5317,8 +5329,13 @@ class Taskbar extends St.Widget {
             return;
         this._overlapId = global.compositor.get_laters().add(Meta.LaterType.BEFORE_REDRAW, () => {
             this._overlapId = 0;
-            if (this._glassEffect)
-                this._glassEffect.setSolid(this._screenFilled(this._windows));
+            if (this._glassEffect) {
+                const solid = this._screenFilled(this._windows);
+                // The glass keeps its look under the fill's fade only when it turns solid before its colors change.
+                this._glassEffect.setSolid(solid);
+                if (this._alwaysShow)
+                    this._syncDarkGlass(solid);
+            }
             if (!this._alwaysShow)
                 this.syncVisibility();
             return GLib.SOURCE_REMOVE;

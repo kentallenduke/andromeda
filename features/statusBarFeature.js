@@ -1,5 +1,4 @@
 import Clutter from 'gi://Clutter';
-import GdkPixbuf from 'gi://GdkPixbuf';
 import Cairo from 'cairo';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
@@ -12,7 +11,7 @@ import * as LoginManager from 'resource:///org/gnome/shell/misc/loginManager.js'
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {MonitorGroup} from 'resource:///org/gnome/shell/ui/workspaceAnimation.js';
 
-import {loadWallpaper, resolveWallpaper, wallpaperSize, wallpaperSlideTimeout} from '../lib/wallpaper.js';
+import {wallpaperSample, wallpaperSlideTimeout} from '../lib/wallpaper.js';
 import {watchStockSlideshow, unwatchStockSlideshow, isStockWallpaperUri} from '../lib/wallpaperSlides.js';
 import {subtractBar} from '../lib/taskbarGeometry.js';
 import {topBarRect, topBarSurface} from '../lib/topBars.js';
@@ -420,39 +419,26 @@ export class StatusBarFeature {
         this._slideSource = 0;
         this._cancellable?.cancel();
         const cancellable = this._cancellable = new Gio.Cancellable();
-        const dark = this._interface.get_string('color-scheme') === 'prefer-dark';
-        const uri = this._background.get_string(dark ? 'picture-uri-dark' : 'picture-uri');
-        const options = this._background.get_string('picture-options');
-        if (options === 'none' || !uri) {
-            const color = /^#([0-9a-f]{6})$/i.exec(this._background.get_string('primary-color'));
-            let darkText = false;
-            if (options === 'none' && color) {
-                const pixbuf = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, false, 8, 1, 1);
-                pixbuf.fill(parseInt(`${color[1]}ff`, 16) >>> 0);
-                darkText = wallpaperHints(pixbuf).darkText;
-            }
-            this._applyWallpaper(() => ({darkText}));
-            return;
-        }
         try {
-            const file = await resolveWallpaper(Gio.File.new_for_uri(uri), cancellable, boundary => {
+            const result = wallpaperSample(this._background, this._interface, cancellable, boundary => {
                 this._slideSource = wallpaperSlideTimeout(boundary, () => {
                     this._slideSource = 0;
                     this._loadWallpaper();
                 });
             });
+            // A solid color updates the hint before the bar syncs.
+            const sample = result instanceof Promise ? await result : result;
             if (cancellable.is_cancelled())
                 return;
-            if (!file) {
+            if (!sample) {
                 this._applyWallpaper(() => ({darkText: false}));
                 return;
             }
-            // The shared decode is resized; native dimensions matter for unscaled placement.
-            const size = options === 'centered' || options === 'wallpaper'
-                ? wallpaperSize(file, cancellable) : null;
-            const [pixbuf, image] = await Promise.all([loadWallpaper(file.get_uri(), cancellable), size]);
-            if (!cancellable.is_cancelled()) {
-                const imageSize = image?.width > 0 && image.height > 0 ? image : pixbuf;
+            const {pixbuf, options, imageSize} = sample;
+            if (options === 'none') {
+                const {darkText} = wallpaperHints(pixbuf);
+                this._applyWallpaper(() => ({darkText}));
+            } else {
                 this._applyWallpaper(monitor => wallpaperHints(this._barRegion(monitor, pixbuf, options, imageSize)));
             }
         } catch (e) {

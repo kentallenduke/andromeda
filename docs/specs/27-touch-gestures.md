@@ -69,3 +69,22 @@ Checks: `tools/touch-swipe-test.js` (pure logic) and probe step `taskbar-swipe` 
 ## *Rev 4* An icon's menu opens when the finger lifts (2026-12-31)
 Replaces "a long press calls `this.popupMenu()`" for taskbar app icons: the hold grows the icon, and lifting the finger opens the menu, so the same hold can
 become a drag. Empty space on the bar still opens its menu during the hold. See spec 63 Rev 3.
+
+## *Rev 5* One finger sideways switches desks in the overview (user request 2027-01-01, freeze exception)
+"One finger swipe doesn't move the virtual desk" and "One finger sideways swipe feels more natural." Stock needs three fingers on the touchscreen (`allowDrag: false`). Overview window picker only: on the desktop, apps, widgets and icons own one-finger swipes.
+
+Touch only. Unchanged: three fingers anywhere, the touchpad, the mouse, one finger up or down, and the row of desk previews (spec 12).
+
+- **Reuse stock's gesture.** `WorkspacesDisplay._swipeTracker._panGesture` already drives the desks, with the edge stretch from `workspaceWall.js`. `TouchDeskSwipe` in `lib/touchSwipe.js` only decides, in `should-handle-sequence` at the first finger of a gesture, whether one finger is enough: then `min_n_points` is 1 and `begin_threshold` is `DRAG_THRESHOLD`; otherwise both go back to stock's values. It always returns true, so three fingers that start on a window still work. A second finger before the swipe starts puts stock's values back, so two fingers do nothing and three behave as stock. `may-recognize` refuses a mostly vertical one-finger drag, because the pan measures only sideways movement.
+- **One finger is enough** when the event is `TOUCH_BEGIN`, desks are laid out horizontally, the picker is fully open (`visibleTarget`, state exactly 1, no overview animation or gesture), there is no search or app grid, and the finger lands on empty space: the actor is inside `overviewGroup`, and neither it nor a parent is a window preview, a button, an entry, the desk preview row, or anything else with its own drag or pan gesture.
+- **The desk stays under the finger.** Stock counts a whole screen width per desk, but the cards sit closer. After a one-finger `begin` is confirmed, `tracker.distance` becomes the distance between two neighboring desks in that monitor's view. With a single desk, stock's distance stays.
+- `desksOverview.js` owns it: made in `enable()`, and `disable()` cancels a one-finger swipe in progress, settles on the active desk at once (the rest of the teardown can drop stock's ease) and restores both stock values.
+
+### Cases
+- **On a window card**: nothing new, a drag still moves the window. A maximized window leaves only the space around it for the swipe.
+- **Tap on empty space**: still leaves the overview; under 16 px is a tap.
+- **Diagonal**: mostly vertical (1.5 times the sideways distance) still exits the overview. Only one of the two can win.
+- **First or last desk**: the same stretch and spring back as three fingers. Right-to-left is mirrored by stock.
+- **Release**: stock's rule, the nearest desk, or the next one on a flick.
+
+Checks: probe step `touchDesks` (virtual touchscreen), at all three scales.

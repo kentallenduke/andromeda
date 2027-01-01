@@ -200,3 +200,4 @@ Mutter or GJS code. Linked from AGENTS.md.
   centers its child at its natural width until the child itself has `x_expand`.
 - A horizontal `St.BoxLayout` requests width-for-height. With `y_align: CENTER` (or any other than `FILL`) it is allocated the height of its
   *unwrapped* text, so wrapped lines spill over the next row. Set `request_mode = Clutter.RequestMode.HEIGHT_FOR_WIDTH` on it.
+- St CSS has no sibling combinator: `a + b` only logs a warning and never matches. Put a class on the parent and use `>`.

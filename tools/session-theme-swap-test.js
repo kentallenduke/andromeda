@@ -360,7 +360,7 @@ async function run() {
         const extension = changed.extension ?? contents('andromeda', '#993322');
         const id = GLib.compute_checksum_for_string(GLib.ChecksumType.SHA256, JSON.stringify([shell, extension]), -1);
         const set = shellSet({...inputs, version: SHELL_SNAPSHOT_VERSION, id, seed: n,
-            stock: [stockIdentity(stock[inputs.variant]), null], dots: []});
+            stock: [stockIdentity(stock[inputs.variant]), isLight ? stockIdentity(stock.dark) : null], dots: []});
         put(set.shell.get_basename(), shell);
         put(set.extension.get_basename(), extension);
         return set;

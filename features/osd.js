@@ -996,7 +996,7 @@ export class OsdFeature {
 
     _registerGlass(update) {
         for (const {actor} of this._windows)
-            update(actor, () => ({sources: [{actor}]}));
+            update(actor, () => ({sources: [{actor}], fullscreen: true}));
     }
 
     hideAll() {

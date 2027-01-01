@@ -10,6 +10,8 @@ const CARDS = ['volume-mixer', 'quick-toggles', 'clipboard', 'note'];
 const DRAWN = ['system-monitor', 'disk-space', 'network-monitor', 'battery', 'calendar-schedule'];
 const PLAIN = ['clock-digital', 'clock-analog', 'eyes'];
 
+const GRAY_LABEL = /andromeda-widget-(detail|description|local-detail|media-artist|event-time|note-excerpt|toggle-title|up-next-heading)\b/;
+
 async function switchGlass(ext, check, {featureReady, log, poll, shot}, desktop, effect, glassFor) {
     const {_settings: settings} = ext.stateObj;
     const mutter = new Gio.Settings({schema_id: 'org.gnome.mutter'});
@@ -156,12 +158,15 @@ export async function widgetGlassProbe(ext, check, {featureReady, log, poll, pro
     const saved = keys.map(key => [settings, key, settings.get_user_value(key)]);
     const iface = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
     const background = new Gio.Settings({schema_id: 'org.gnome.desktop.background'});
-    saved.push([iface, 'color-scheme', iface.get_user_value('color-scheme')],
+    // A banner would cover the cards in the pictures.
+    const notifications = new Gio.Settings({schema_id: 'org.gnome.desktop.notifications'});
+    saved.push([notifications, 'show-banners', notifications.get_user_value('show-banners')], [iface, 'color-scheme', iface.get_user_value('color-scheme')],
         ...['picture-uri', 'picture-uri-dark'].map(key => [background, key, background.get_user_value(key)]));
     let restoreScale, desktop, savedItems;
     try {
         await probeDesktop(ext, check, 'widget glass');
         restoreScale = await probeScale(check);
+        notifications.set_boolean('show-banners', false);
         settings.set_boolean('desktop-icons-enabled', true);
         settings.set_boolean('desktop-widgets-enabled', true);
         settings.set_boolean('frosted-glass-enabled', true);
@@ -191,6 +196,7 @@ export async function widgetGlassProbe(ext, check, {featureReady, log, poll, pro
         const bare = actor => !actor.has_style_class_name('andromeda-widget-on-glass');
         check('widget glass: off by default, with nothing extra', cards().length >= 5 && cards().every(bare) && !plates().size &&
             !desktop._widgetGlass._wallpaper.get_children().length, {cards: cards().length, plates: plates().size});
+        const hexColor = ({red, green, blue}) => `#${[red, green, blue].map(value => value.toString(16).padStart(2, '0')).join('')}`;
         const names = list => list.map(actor => actor.item.kind).join();
         settings.set_boolean('widget-glass-enabled', true);
         check('widget glass: the switch adds the glass at once', plates().size === cards().length, {plates: plates().size});
@@ -232,6 +238,30 @@ export async function widgetGlassProbe(ext, check, {featureReady, log, poll, pro
                     {solid: names(cards().filter(actor => !clear(actor) || ink(actor)))});
                     const missing = await painted();
                     check(`widget glass: ${name} glass is drawn behind every card`, !missing.length, {missing: names(missing)});
+                    if (name.startsWith('liquid')) {
+                        const found = actor => glassFor(plates().get(actor))._texts?.flatMap(({rects}) => rects).length ?? 0;
+                        const blind = widgets(DRAWN).filter(actor => !found(actor));
+                        check(`widget glass: ${name} finds the text widgets draw themselves`, !blind.length, {blind: names(blind)});
+                    }
+                    // Gray text against the brightest (dark) or darkest (light) glass the brightness curve allows (backdropRange()).
+                    const gray = [];
+                    const collect = actor => {
+                        if (actor instanceof St.Label && actor.text && (actor.has_style_class_name('hint-text') || GRAY_LABEL.test(actor.style_class ?? '')))
+                            gray.push(actor);
+                        actor.get_children().forEach(collect);
+                    };
+                    cards().forEach(actor => collect(actor._content));
+                    const linear = value => (value /= 255) <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+                    const light = !glassFor(plates().get(cards()[0]))._sources[0].style.dark;
+                    const contrast = actor => {
+                        const {red, green, blue, alpha} = actor.get_theme_node().get_foreground_color();
+                        const ink = 0.2126 * linear(red) + 0.7152 * linear(green) + 0.0722 * linear(blue);
+                        const glass = linear(light ? 147 : 94);
+                        return alpha < 255 ? 0 : (Math.max(ink, glass) + 0.05) / (Math.min(ink, glass) + 0.05);
+                    };
+                    const inks = gray.map(actor => `${actor.text.slice(0, 20)}: ${hexColor(actor.get_theme_node().get_foreground_color())} ${contrast(actor).toFixed(2)}`);
+                    console.log(`widget glass gray: ${name} ${JSON.stringify(inks)}`);
+                    check(`widget glass: ${name} gray text is 4.5:1 or more`, gray.length >= 2 && gray.every(actor => contrast(actor) >= 4.5), inks);
                     await shot(`widget-glass-${name.replaceAll(' ', '-')}`, desktop._layer, 0);
                 }
             }
@@ -255,7 +285,6 @@ export async function widgetGlassProbe(ext, check, {featureReady, log, poll, pro
         const {NOTE_COLORS} = await import(`file://${ext.path}/lib/noteColors.js`);
         const tint = NOTE_COLORS.find(entry => entry.dark);
         await setNote({color: tint.id});
-        const hexColor = ({red, green, blue}) => `#${[red, green, blue].map(value => value.toString(16).padStart(2, '0')).join('')}`;
         check('widget glass: a colored note keeps its color', cardColor().alpha === 255 && hexColor(cardColor()) === tint.dark.toLowerCase(),
             {card: hexColor(cardColor()), alpha: cardColor().alpha, wanted: tint.dark});
         await shot('widget-glass-colored-note', desktop._layer, 0);

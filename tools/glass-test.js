@@ -1,9 +1,9 @@
 // Run with gjs -m tools/glass-test.js. No Shell or GPU is required.
 import GLib from 'gi://GLib';
 
-import {GLASS_SIGMA, GlassChainPool, captureRectangle, damageRectangle,
+import {GLASS_SIGMA, GlassChainPool, backdropRange, captureRectangle, clearLight, damageRectangle, glassLuminance,
     kawaseMargin, kawaseParams, liquidKawase, liquidLens, liquidParams, reserveCaptureHeight, roamingBounds, roundCaptureSize,
-    sameValues} from '../lib/glassMath.js';
+    sameValues, textAreas} from '../lib/glassMath.js';
 import {registerGlassProvider, setGlassRegistry, unregisterGlassProvider} from '../lib/glassRegistration.js';
 import {getOffscreenRedirect, redirectGlassHost, setOffscreenRedirect} from '../lib/offscreenRedirect.js';
 
@@ -32,6 +32,28 @@ for (const [dark, tint] of [[true, 0.52], [false, 0.58]]) {
 }
 near(liquidParams(0.5, true).sigma, 5, 'the default strength keeps shapes behind the glass visible');
 near(liquidParams(0.5, true).tint, 0.3, 'the default strength tints lightly');
+const light = liquidParams(0.5, false);
+near(light.sigma, 2.2, 'light glass at the default strength');
+equal([light.bend, light.rim, light.shine], [85, 22, 1], 'clear light lens');
+equal(liquidParams(1, false).sigma, 1.5, 'light blur floor');
+equal(liquidKawase(light.sigma, false).levels, 2, 'light glass keeps two passes');
+
+const luminance = rgb => glassLuminance(rgb.map(channel => {
+    const value = channel / 255;
+    return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+}));
+const ink = luminance([43, 43, 43]);
+for (let r = 0; r <= 255; r += 17) {
+    for (let g = 0; g <= 255; g += 17) {
+        for (let b = 0; b <= 255; b += 17) {
+            const behind = luminance(clearLight([r, g, b]));
+            equal((behind + 0.05) / (ink + 0.05) >= 4.5, true, `gray text over ${r},${g},${b}`);
+        }
+    }
+}
+const grays = Array.from({length: 256}, (_, i) => glassLuminance(clearLight([i, i, i])));
+equal(grays.every((value, i) => i === 0 || value > grays[i - 1]), true, 'clear glass preserves the order of grays');
+equal(grays[255] - grays[0] >= 80, true, 'clear glass keeps the range of grays');
 equal(liquidKawase(GLASS_SIGMA), kawaseParams(GLASS_SIGMA), 'heavy blurs keep the frosted passes');
 const lens = {...liquidParams(0.5, true), scale: 1};
 equal(liquidLens(lens, {width: 400, height: 600}, [16, 16, 16, 16], false), {bend: 45, rim: 22, radii: [16, 16, 16, 16]},
@@ -43,6 +65,28 @@ for (let strength = 0; strength <= 1; strength += 0.05) {
     const {sigma, tint} = liquidParams(strength, true);
     equal(sigma >= 3 && tint >= 0.2 && liquidKawase(sigma).levels >= 2, true, `liquid limits at ${strength}`);
 }
+for (const [dark, surfaces, usual, tint] of [[true, [[27, 27, 27], [43, 41, 48]], 60, 0.52], [false, [[243, 237, 247], [255, 255, 255]], 50, 0.58]]) {
+    for (const rgb of surfaces) {
+        equal(backdropRange(rgb, dark, tint), usual, 'liquid glass at zero has the backdrop of frosted glass');
+        for (const strength of [0.1, 0.25, 0.5, 0.75, 1]) {
+            const {tint: clear} = liquidParams(strength, dark);
+            const range = backdropRange(rgb, dark, clear);
+            const worst = rgb[1] * clear + (dark ? 90 + range : 140 - range) * (1 - clear);
+            equal(range >= 8 && (dark ? worst < 97 : worst > 143), true, `gray text stays readable on clear glass at ${strength}`);
+        }
+    }
+}
+const word = (x, y, width = 20) => ({x, y, width, height: 10});
+equal(textAreas([word(0, 0), word(30, 0), word(100, 0), word(0, 20)], 48),
+    [[25, 15, 25, 15], [110, 5, 10, 5]], 'close words and lines share an area');
+equal(textAreas([word(0, 0), word(50, 0), word(0, 20, 70)], 48), [[35, 15, 35, 15]], 'a line under two words joins them');
+equal(textAreas(Array.from({length: 42}, (_, i) => word(i % 7 * 30, Math.floor(i / 7) * 30)), 48).length, 1, 'six weeks are one area too');
+equal(textAreas([word(0, 0), word(0, 40)], 48).length, 2, 'lines further apart have their own');
+equal(textAreas(Array.from({length: 49}, (_, i) => word(i % 7 * 50, Math.floor(i / 7) * 30)), 48).length, 1, 'a calendar is one area');
+const lines = Array.from({length: 60}, (_, i) => word(0, i * 50));
+const shared = textAreas(lines, 48);
+equal(shared.length <= 48 && lines.every(({y}) => shared.some(([, cy, , h]) => cy - h <= y && cy + h >= y + 10)), true,
+    'more lines than areas: none is left out');
 equal([1, 63, 64, 65, 128, 129].map(roundCaptureSize), [64, 64, 64, 128, 128, 192], '64-pixel buckets');
 const view = {x: -200, y: 100, width: 120, height: 90};
 const area = captureRectangle({x: -200.25, y: 108.5, width: 36, height: 35}, view, 5 / 3, 200, 150, 9);

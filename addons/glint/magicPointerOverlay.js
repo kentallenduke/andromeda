@@ -935,7 +935,7 @@ export class MagicPointerOverlay {
     _registerGlass(update) {
         const bounds = () => roamingBounds(GLASS_SLACK * this._scale);
         if (this._hint)
-            update(this._hint, () => ({sources: [{actor: this._hintSurface}], captureBounds: bounds()}));
+            update(this._hint, () => ({sources: [{actor: this._hintSurface}], ink: this._hint, captureBounds: bounds()}));
         // The card is its own host, as on the OSD, so its shadow falls on the chips' backdrop and not on their text.
         if (this._card)
             update(this._card, () => ({sources: [{actor: this._card}], anchor: this._prompt, captureBounds: bounds()}));

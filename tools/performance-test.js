@@ -748,6 +748,7 @@ function colorFixture(holdWrites = false) {
     const system = signals(Object.assign(new GObject.Object(), {
         high_contrast: false, notify(name) { this.emit(`notify::${name}`); },
     }));
+    let lightRead = false;
     const themeParses = [];
     const sliceParses = [];
     class Theme {
@@ -860,19 +861,27 @@ function colorFixture(holdWrites = false) {
             const marker = JSON.stringify([wallpaper, seed, style, contrast, isDark]);
             return {scheme: {isDark, marker}, roles: {primary: marker, onPrimary: marker}};
         },
-        readText: file => main.autoRead || main.ownSheet?.equal(file) ? Promise.resolve(fileText(file)) :
-            new Promise((resolve, reject) => {
+        readText: file => {
+            // A light build also reads GNOME's dark sheet, right after the light one. It is part of the same request.
+            const companion = lightRead && file.get_basename() === 'gnome-shell-dark.css';
+            if (companion)
+                lightRead = false;
+            if (main.autoRead || companion || main.ownSheet?.equal(file))
+                return Promise.resolve(fileText(file));
+            return new Promise((resolve, reject) => {
                 requests.push({file, pending: true, resolve() {
                     if (!this.pending)
                         return;
                     this.pending = false;
                     try {
                         resolve(fileText(file));
+                        lightRead = file.get_basename() === 'gnome-shell-light.css';
                     } catch (error) {
                         reject(error);
                     }
                 }});
-            }),
+            });
+        },
         writeText: async (file, contents) => {
             if (holdWrites) {
                 await new Promise(resolve => writeRequests.push({pending: true, resolve() {
@@ -897,6 +906,10 @@ function colorFixture(holdWrites = false) {
             return `${roles.primary}:${style}`;
         },
         recolorRules: value => value, extensionRoleRules: roles => roles.primary, dashRule: () => '', liquidRules: () => '',
+        *darkGlassRules() {
+            yield;
+            return '';
+        },
     };
     deps.IconThemeReload = new Function('GLib', 'GObject', 'RELOAD_ICON_THEME', 'writeReloadIconTheme', 'restoreReloadIconTheme',
         iconThemeReloadSource.replace('export class', 'return class'))(

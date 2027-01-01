@@ -7,7 +7,7 @@ import {Urgency} from 'resource:///org/gnome/shell/ui/messageTray.js';
 import {FdoNotificationDaemonSource, GtkNotificationDaemonAppSource} from 'resource:///org/gnome/shell/ui/notificationDaemon.js';
 
 import {holdStable} from '../../lib/a11y.js';
-import {findCode, RecentCodes} from '../../lib/copyCode.js';
+import {findCode, phoneCopyCode, RecentCodes} from '../../lib/copyCode.js';
 import {styleNotificationCardAction} from '../../lib/notificationCardContent.js';
 import {addOverflowButton, removeEmptyNotificationButtonRow, wrapNotificationAddAction} from '../../lib/notificationOverflow.js';
 import {HIDDEN_PHONE_CODE_BODY, isHiddenPhoneNotification} from '../../lib/phoneNotificationSections.js';
@@ -105,8 +105,12 @@ export class CopyCodeFeature {
             return;
 
         // Codes that were already in the tray, as after unlocking, are never copied by themselves.
-        const record = {action: null, code: null, idle: 0, adding: false, overflow: false, arrived};
+        const record = {action: null, code: null, idle: 0, adding: false, overflow: false, arrived, overrides: new Map()};
         this._notifications.set(notification, record);
+        if (phone) {
+            for (const action of notification.actions)
+                this._overridePhoneAction(notification, record, action);
+        }
         const queue = () => {
             if (record.idle || !record.action && notification.andromedaContent?.progress != null)
                 return;
@@ -118,10 +122,15 @@ export class CopyCodeFeature {
         };
         notification.connectObject('notify::title', queue, 'notify::body', queue,
             'action-added', (_notification, action) => {
-                if (!record.adding && action !== record.action)
-                    queue();
+                if (record.adding || action === record.action)
+                    return;
+                if (phone)
+                    this._overridePhoneAction(notification, record, action);
+                queue();
             },
             'action-removed', (_notification, action) => {
+                record.overrides.get(action)?.();
+                record.overrides.delete(action);
                 if (!record.action)
                     return;
                 if (record.action === action)
@@ -132,6 +141,37 @@ export class CopyCodeFeature {
         queue();
     }
 
+    _canCopy(notification, phone) {
+        const {body} = notification;
+        return notification.andromedaContent?.progress == null &&
+            !(phone && (body === HIDDEN_PHONE_CODE_BODY || isHiddenPhoneNotification(body)));
+    }
+
+    _overridePhoneAction(notification, record, action) {
+        const feature = this;
+        const original = action.activate;
+        // stock: ui/messageTray.js Action
+        action.activate = function activate(...args) {
+            if (feature._notifications.get(notification) === record && record.overrides.has(action) &&
+                feature._canCopy(notification, true)) {
+                const current = record.idle ? findCode(notification.title, notification.body) : record.code;
+                const code = phoneCopyCode(action.label, current);
+                if (code) {
+                    feature._copy(code);
+                    if (!notification.resident)
+                        notification.destroy();
+                    return;
+                }
+            }
+            return original.apply(this, args);
+        };
+        const override = action.activate;
+        record.overrides.set(action, () => {
+            if (action.activate === override)
+                action.activate = original;
+        });
+    }
+
     _markAction(record, action) {
         record.action = action;
         action.andromedaPrimary = true;
@@ -140,8 +180,7 @@ export class CopyCodeFeature {
 
     _scan(notification, record, phone) {
         const {title, body, actions} = notification;
-        const hidden = phone && (body === HIDDEN_PHONE_CODE_BODY || isHiddenPhoneNotification(body));
-        const code = hidden || notification.andromedaContent?.progress != null ? null : findCode(title, body);
+        const code = this._canCopy(notification, phone) ? findCode(title, body) : null;
         const overflow = actions.length - Number(record.action !== null) >= STOCK_BUTTONS;
         if (record.action && code === record.code && overflow === record.overflow)
             return;
@@ -176,6 +215,9 @@ export class CopyCodeFeature {
     _unwatch(notification, record, removeAction) {
         this._notifications.delete(notification);
         notification.disconnectObject(this);
+        for (const restore of record.overrides.values())
+            restore();
+        record.overrides.clear();
         if (record.idle)
             GLib.source_remove(record.idle);
         if (removeAction && record.action)

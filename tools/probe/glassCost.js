@@ -10,6 +10,7 @@ export async function glassCostProbe(ext, check, {log, poll, probeDesktop, probe
     const saved = ['frosted-glass-enabled', 'liquid-glass-enabled', 'liquid-glass-strength'].map(key => [key, settings.get_user_value(key)]);
     const {menu} = Main.panel.statusArea.quickSettings;
     const now = () => GLib.get_monotonic_time();
+    const frames = [];
     let restoreScale, patch, frameId = 0, tickId = 0;
     const renderer = () => features.get('frosted-glass')._renderer;
     const measure = async (name, gpu, start, each, ms, stop = () => {}) => {
@@ -138,8 +139,52 @@ export async function glassCostProbe(ext, check, {log, poll, probeDesktop, probe
                 await wait(600);
             }
         }
+        // Whole frames on surfaces with a lot of text: from the start of a view's paint until the GPU has finished it.
+        let start = 0, sample = null;
+        frames.push(global.stage.connect('before-paint', (_stage, view) => {
+            if (sample) {
+                view.get_framebuffer().finish();
+                start = now();
+            }
+        }), global.stage.connect('after-paint', (_stage, view) => {
+            if (sample && start) {
+                const cpu = now() - start;
+                view.get_framebuffer().finish();
+                sample.push([cpu, now() - start]);
+                start = 0;
+            }
+        }));
+        const middle = values => Math.round(values.sort((a, b) => a - b)[Math.floor(values.length / 2)] / 10) / 100;
+        const drawer = features.get('app-drawer');
+        const {dateMenu} = Main.panel.statusArea;
+        const bar = features.get('taskbar')._bars[Main.layoutManager.primaryIndex];
+        for (const [name, open, close, target] of [
+            ['drawer', () => drawer.open(), () => drawer.close(), () => drawer._sheetMotion],
+            ['calendar', () => dateMenu.menu.open({animate: false}), () => dateMenu.menu.close({animate: false}), () => dateMenu.menu._boxPointer],
+            ['quick settings', () => menu.open({animate: false}), () => menu.close({animate: false}), () => menu._boxPointer],
+            ['taskbar', () => {}, () => {}, () => bar._background]]) {
+            await open();
+            await wait(1500);
+            for (const [what, each] of [['repaints', () => target().queue_redraw()], ['is laid out again', () => target().queue_relayout()]]) {
+                sample = [];
+                tickId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 16, () => {
+                    each();
+                    return GLib.SOURCE_CONTINUE;
+                });
+                await wait(2000);
+                GLib.source_remove(tickId);
+                tickId = 0;
+                const seen = sample;
+                sample = null;
+                log(`glass cost: whole frame, ${name} ${what} ${JSON.stringify({frames: seen.length,
+                    cpuMs: middle(seen.map(([cpu]) => cpu)), totalMs: middle(seen.map(([, total]) => total))})}`);
+            }
+            await close();
+            await wait(700);
+        }
         check('glass cost: measured', true);
     } finally {
+        frames.forEach(id => global.stage.disconnect(id));
         if (frameId)
             global.stage.disconnect(frameId);
         if (tickId)

@@ -248,3 +248,36 @@ lifts the feature freeze for exactly this.
    notifications are silent on the phone isn't copied either. What was on the clipboard before isn't put back.
 5. **docs/install.md** has the phone steps one by one. The OnePlus, Oppo and Realme setting, and turning USB debugging off afterwards, come
    from Velquo's guide (github.com/vsnthdev/Velquo, docs/sensitive-notifications.md) and weren't tested here.
+
+## Rev 4 (2027-01-01): app-read texts, Indian bank texts, and the phone's own Copy button
+
+GitHub issue #18. jitunayak got a card with a "Copy OTP" button that "didn't copy to the clipboard", and no button at all for
+`<#> 4046  is your One Time Password (OTP) for Lenskart. OTP is valid for 15 mins. kYp4fg8LQfy`.
+
+**Causes.**
+- `<#>` starts a text that an Android app reads by itself (SMS Retriever). Step 3 read its `#` as a reference mark and dropped the code.
+  The code then also didn't count as one for notification history (spec 165).
+- Our button always names the code ("Copy 4046"). "Copy OTP" is most likely the phone app's own button: KDE Connect mirrors those, and a press
+  runs on the phone, so the code is copied there and never here. Google Messages has the same kind of button, `Copy "4046"`.
+- Trying more texts found wrong codes: "OTP for txn of INR 5000 … is 482913" gave 5000, and "OTP to login to A/c XX1234 is 482913" gave XX1234.
+
+**Changes to Behavior:**
+
+1. **App-read texts.** `<#>` and `[#]` are removed before the code is looked for. In a text that had one, the app's 11-character signature
+   (letters, digits, `+`, `/`) at the very end is removed too.
+2. **Money.** `INR`, `GBP`, `Rs` and `Rs.` count like `USD`, before and after a number.
+3. **Masked accounts.** Two or more `X` followed only by digits (`XX1234`) is never a code.
+4. **The phone's own Copy button copies here.** On a mirrored phone notification, pressing an action whose label is `Copy`, `Copy OTP`,
+   `Copy code` or similar copies the code found in the text. A label that holds the code itself (`Copy "4046"`, `Copy OTP 4046`) copies that,
+   also when the text has none. A 9 or 10 digit number in a label is a phone number, unless the text has it as its code.
+   It copies exactly as our button does, then the card goes away as after any button. The press isn't sent to the phone: a phone that shares
+   its clipboard would send the code back as ordinary text, into clipboard history and past the 60 s clear.
+   With no code to copy (`Copy link`, or a hidden text), the press goes to the phone as before.
+5. Our button still shows next to the phone's own.
+6. **Sender numbers.** US companies text from a 5 or 6 digit number, and it's the notification's title. A title that is only such a number
+   is never a code. Before, "Login from a new device" from 72000 gave "Copy 72000". A notification whose title is only the code gets no button,
+   but still counts as one with a code for notification history.
+7. **`ending in`** covers only the number right after it, so "card ending in 1234 is 482913" gives 482913.
+
+**Known limit.** With "Copy button for codes" off, the phone's own button works on the phone only.
+"OTP for order 77331 is 482913" still gets no button: step 3 drops both numbers for the word "order".

@@ -452,3 +452,16 @@ moves. A short list has empty space under it. Below the pointer nothing changes:
 - **Known limit:** the snippet editor and Rewrite still use their own height, so above the pointer they can leave a gap under them.
 - **Known limit:** where the tallest sheet fits on neither side of the pointer (the middle of a small screen, or Large Text on a short one),
   every category covers the pointer, not only the tall ones. It stays inside the work area.
+
+## *Rev 2027-01-01* Above the pointer the sheet grows once (user decision)
+Rev 2026-12-30 gave a sheet above the pointer its tallest height at once, which left about 170 px empty under the short Suggested list. The user
+picked "grow once" instead. This replaces "always takes its tallest height". The side is still chosen once per opening, from the tallest the
+sheet can get, and below the pointer nothing changes.
+- Above the pointer the sheet opens at the height of its results, with its bottom edge 8 px above the pointer.
+- When something taller shows (another category, search results, the snippet editor, Rewrite), the top moves up as far as it needs. The bottom stays.
+- The top never moves back down until it closes: after growing, a short list still fills the sheet down to the pointer, so the tabs stay put.
+  The list then uses all of that space, so after Emoji it can be 38 px over its 420 px cap (the height of the emoji group strip).
+- **Known limit:** the tabs move up each time something taller than before shows. In practice that is once, since Emoji and long lists use the tallest height.
+- **Known limit:** a snippet editor or Rewrite page shorter than the sheet was still uses its own height, so it can leave a gap under it.
+- **Known limit:** where there is no room above the pointer for the height needed, the sheet starts at the top of the work area and covers the
+  pointer. A short list then ends at the pointer again, with the tabs in the same place.

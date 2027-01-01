@@ -914,7 +914,7 @@ export class DesktopFeature {
         this._glass = registerGlassProvider(update => update(this._wallpaperGlass,
             () => this._wallpaperGlass.config(() => this._syncLenses())));
         this._widgetGlass = new WidgetGlass(this._settings, this._group,
-            () => [...this._actors.values()].filter(actor => actor.item.type === 'widget'));
+            () => [...this._actors.values()].filter(actor => actor.item.type === 'widget'), () => this._syncWidgetProviders());
         this._group.set_child_above_sibling(this._layer, null);
         this._outline = accessible(new St.Widget({style_class: 'andromeda-desktop-drop', visible: false}));
         this._layer.add_child(this._outline);
@@ -2128,8 +2128,14 @@ export class DesktopFeature {
         actor.destroy();
     }
 
+    _syncWidgetProviders() {
+        if (!this._enabled)
+            return;
+        providerWidgets.syncInstances(this._store.items, () => this._store.changed(), !isLightShell() || this._widgetGlass.darkGlass);
+    }
+
     _render() {
-        providerWidgets.syncInstances(this._store.items, () => this._store.changed(), !isLightShell());
+        this._syncWidgetProviders();
         if (this._drag)
             this._drag.cellKey = null;
         const folderDrop = this._pendingFolderDrop;
@@ -2233,6 +2239,8 @@ export class DesktopFeature {
             }
             if (!actor) {
                 actor = new DesktopItem(this, item);
+                if (item.kind === 'note')
+                    actor._content.connectObject('notify::style', () => this._widgetGlass.sync(actor), actor);
                 this._watchPixelSnapItem(actor);
                 this._actors.set(item, actor);
                 this._layer.add_child(actor);

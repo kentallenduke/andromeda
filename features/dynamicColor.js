@@ -38,6 +38,7 @@ import {whenStored} from '../lib/dconfStored.js';
 import {parseShellManifest, SHELL_SNAPSHOT_VERSION, EVENT_DOT_NAME} from '../lib/dynamicColorManifest.js';
 
 import {isUserSession} from '../lib/sessionMode.js';
+import {scopeSelector, colorDeclarations} from '../lib/darkGlassRules.js';
 import {Contrast} from '../lib/material-color-utilities/contrast/contrast.js';
 import {Hct} from '../lib/material-color-utilities/hct/hct.js';
 import {TonalPalette} from '../lib/material-color-utilities/palettes/tonal_palette.js';
@@ -71,7 +72,7 @@ const GENERATOR_FILES = [
     'features/dynamicColor.js', 'lib/accentPortal.js', 'lib/adwaitaTint.js', 'lib/adwaitaTintMarker.js',
     'lib/appColorIcons.js', 'lib/appColors.js',
     'lib/appWindowShape.js', 'lib/browserTheme.js', 'lib/buttonLayout.js', 'lib/colorApplyHold.js', 'lib/dconfStored.js', 'lib/dynamicColorManifest.js', 'lib/firefoxGlyphs.js', 'lib/greeterExport.js', 'lib/lockClockGeometry.js', 'lib/motionJournal.js', 'lib/reducedMotionHold.js', 'lib/shellIconTheme.js',
-    'lib/desktopActions.js', 'lib/desktopStore.js', 'lib/noteColors.js', 'lib/notesFormatting.js', 'lib/notesModel.js',
+    'lib/darkGlassRules.js', 'lib/desktopActions.js', 'lib/desktopStore.js', 'lib/noteColors.js', 'lib/notesFormatting.js', 'lib/notesModel.js',
     'lib/greeterScheme.js', 'lib/greeterTheme.js', 'lib/ownedFiles.js', 'lib/retiredWallpapers.js', 'lib/sessionMode.js', 'lib/shellStyle.js', 'lib/slots.js',
     'lib/wallpaper.js', 'lib/wallpaperPreview.js', 'lib/wallpaperSlides.js',
     'lib/widgets/imageData.js', 'lib/widgets/imageDecode.js', 'lib/widgets/imagePalette.js', 'lib/widgets/imagePixbuf.js',
@@ -559,6 +560,10 @@ function popupInk(scheme) {
         ? {text: '#E3E3E3', textVariant: '#C4C4C4', divider: 'rgba(255, 255, 255, 0.16)', outline: '#8F8F8F'}
         : {text: '#1F1F1F', textVariant: '#474747', divider: 'rgba(0, 0, 0, 0.14)', outline: '#757575'};
 }
+
+// Gray text on glass. It is always the neutral ink: the glass holds its backdrop back just enough for that (backdropRange() in
+// lib/glassMath.js), and the dynamic roles are too soft over it, even onSurface in light style (136 Rev 27).
+const glassGray = scheme => layer(popupInk(scheme).textVariant, popupInk(scheme).text, 0.7);
 
 function glassInkRule(selectors, ink) {
     return rule(selectors, {color: layer(ink.textVariant, ink.text, 0.7)});
@@ -1260,14 +1265,25 @@ function widgetRules(c, scheme) {
     css += rule(strong('install-card'), {'background-color': hex(c.surfaceContainer), 'color': hex(c.onSurface)});
     css += rule(strong('local'), {'background-color': hex(c.surfaceContainer), 'color': hex(c.onSurface)});
     css += rule(`${strong('local-detail')}, ${strong('media-artist')}`, {'color': hex(c.onSurfaceVariant)});
+    // Tone 37 clears 3:1 even at the darkest part of clear glass.
+    if (!scheme.isDark) {
+        css += rule('.andromeda-liquid .andromeda-widget-on-glass .andromeda-widget-wellbeing', {
+            '-screen-bar-color': hex(scheme.primaryPalette.tone(37)),
+            '-screen-today-color': hex(scheme.primaryPalette.tone(30)),
+        });
+    }
     css += rule(strong('wellbeing-muted'), {'color': hex(c.onSurfaceVariant)});
-    // On glass, gray text is stronger, as in glassInkRule().
-    const glassGray = layer(hex(c.onSurfaceVariant), hex(c.onSurface), 0.7);
-    css += rule(['local-detail', 'media-artist', 'wellbeing-muted', 'event-time']
-        .map(name => `.andromeda-widget-on-glass ${strong(name)}`).join(', ') +
+    const onGlass = '.andromeda-widget-on-glass';
+    const glassText = popupInk(scheme).text;
+    css += rule(['surface', 'local', 'note-entry', 'calendar-control'].map(name => `${onGlass} ${strong(name)}`).join(', ') +
+        `, ${onGlass} .andromeda-widget.andromeda-declarative`, {'color': glassText});
+    const glassLabels = ['local-detail', 'media-artist', 'wellbeing-muted', 'event-time', 'detail', 'description', 'note-excerpt',
+        'toggle-title', 'up-next-heading', 'up-next-refresh'].map(strong);
+    css += rule([...glassLabels, `${strong('focus')} .andromeda-focus-dial-caption`, `${strong('note-entry')} .hint-text`,
+        `${strong('note-title-entry')} .hint-text`].map(selector => `.andromeda-widget-on-glass ${selector}`).join(', ') +
         ', .andromeda-widget-on-glass .andromeda-widget.andromeda-widget .andromeda-declarative-ink-onSurfaceVariant.andromeda-declarative-ink-onSurfaceVariant.andromeda-declarative-ink-onSurfaceVariant',
-    {'color': glassGray});
-    css += rule('.andromeda-widget-on-glass > .andromeda-widget.andromeda-widget.andromeda-widget', {'-widget-onSurfaceVariant': glassGray});
+    {'color': glassGray(scheme)});
+    css += rule('.andromeda-widget-on-glass > .andromeda-widget.andromeda-widget.andromeda-widget', {'color': glassText, '-widget-onSurface': glassText, '-widget-onSurfaceVariant': glassGray(scheme)});
     css += rule(strong('wellbeing-error') + '.andromeda-widget-wellbeing-muted', {'color': hex(c.error)});
     css += rule(strong('wellbeing-pill'), {'background-color': hex(c.secondaryContainer), 'color': hex(c.onSecondaryContainer)});
     css += rule(strong('wellbeing-break-icon'), {'color': hex(c.primary)});
@@ -1373,11 +1389,13 @@ function widgetRules(c, scheme) {
     // previews vanished into it; a panel tint keeps the pane lighter than the card but under them.
     const pickerPane = scheme.isDark ? iconContainer : layer(panel, scheme.neutralPalette.tone(98), 0.3);
     css += rule(strong('picker-right'), {'background-color': hex(pickerPane)});
-    // On glass the pane is the same step as a translucent layer, and gray text is mixed 70% toward onSurface (136 Rev 9).
+    // On glass the pane is the same step as a translucent layer, (136 Rev 9).
     css += rule(`.andromeda-glass ${strong('picker-right')}`,
         {'background-color': scheme.isDark ? 'rgba(255, 255, 255, 0.04)' : 'rgba(255, 255, 255, 0.3)'});
     // Only the picker's own labels: live previews keep their colors, and the checked row's onSecondaryContainer outranks this.
-    css += rule(`.andromeda-glass ${strong('picker-gray')}`, {'color': layer(c.onSurfaceVariant, c.onSurface, 0.7)});
+    css += rule(`.andromeda-glass ${strong('picker-gray')}`, {'color': glassGray(scheme)});
+    css += rule(`.andromeda-glass ${strong('app-row')}`, {'color': popupInk(scheme).text});
+    css += rule(`${strong('picker-card')}.andromeda-glass`, {'color': popupInk(scheme).text});
     // Neutral tone 27 keeps at least 1.2:1 against the tone 20 dial, including in vivid dark.
     css += rule(strong('face-backdrop'), {'background-color': hex(scheme.isDark ? scheme.neutralPalette.tone(27) : pickerPane)});
     // Bouncy ball's "Reset ball" label sits on the wallpaper, so it gets a tonal chip (48 Rev 5).
@@ -1585,8 +1603,8 @@ function notificationCardRules(c, scheme) {
             '.notification-button']), {'color': text});
     }
     css += glassInkRule(within(lockRows.map(selector => `${selector}.andromeda-glass`), ['.message-header',
-        '.message-header .event-time', '.message-header .message-source-title', '.andromeda-notification-meta']),
-    {text: c.onSurface, textVariant: c.onSurfaceVariant});
+        '.message-header .event-time', '.message-header .message-source-title', '.andromeda-notification-meta']), ink);
+    css += rule(within(lockRows.map(selector => `${selector}.andromeda-glass`), ['.message-title', '.message-body']), {'color': ink.text});
     // The static stylesheet paints the lock screen rows' buttons and icons light.
     css += rule(lockRows.flatMap(selector => [`${selector} StButton`, `${selector} StIcon`]).join(', '),
     {'color': hex(c.onSurface)});
@@ -2104,219 +2122,10 @@ function screenKeyboardRules(c, scheme) {
     return css;
 }
 
-function extensionRoleRules(c, scheme, light, dark, dotFiles = new Map()) {
-    const {panel, tile, iconContainer} = bubbleColors(c, scheme);
+function taskbarRules(c, scheme) {
+    const {panel, tile} = bubbleColors(c, scheme);
     const ink = popupInk(scheme);
-    let css = screenCaptureRules(c, scheme) + screenKeyboardRules(c, scheme);
-    // The view carries its scheme even while detached as a drag visual. Emit both
-    // variants so live scheme changes recolor symbolic icons and cached masks alike.
-    for (const isLight of [false, true]) {
-        // Use the current scheme's palettes: contrast/style must not change these tones.
-        const disc = hex(isLight ? scheme.primaryPalette.tone(90) : scheme.secondaryPalette.tone(20));
-        const glyph = scheme.primaryPalette.tone(isLight ? 30 : 80);
-        const prefix = isLight ? '.andromeda-themed-icons-light ' : '';
-        css += rule(`${prefix}.andromeda-icon-plate.andromeda-themed-icon`,
-            {'background-color': disc, '-andromeda-plate-color': disc});
-        // The lens uses this color while a themed plate waits for a glyph, and for color icons in the light style.
-        css += rule(`${prefix}.andromeda-icon-plate`, {'-andromeda-lens-color': disc});
-        css += rule(`${prefix}.andromeda-themed-icon-glyph`, {'color': hex(glyph)});
-    }
-    // Outrank the light fallbacks on the shared panels.
-    const phone = '.andromeda-phone-panel.andromeda-phone-panel.andromeda-phone-panel';
-    const share = '.andromeda-quick-share-panel.andromeda-quick-share-panel.andromeda-quick-share-panel';
-    const receive = `${share}.andromeda-share-receive-panel`;
-    css += rule(`${phone}, ${share}`, {'background-color': panel, 'color': ink.text});
-    css += rule(receive, {'background-color': hex(tile)});
-    css += rule(`${share} .andromeda-share-secondary`, {'color': ink.textVariant});
-    css += glassInkRule(`${share}.andromeda-glass .andromeda-share-secondary`, ink);
-    css += rule(`${share} .andromeda-share-device, ${share} .andromeda-share-hidden-phone`,
-        {'background-color': hex(tile), 'color': ink.text});
-    const send = `${share}.andromeda-share-send-panel`;
-    const end = `${send} .andromeda-share-end`;
-    css += rule(`${share} .andromeda-share-device-icon, ${send} .andromeda-notification-file-tile, ${end}`,
-        {'background-color': hex(iconContainer), 'color': ink.text});
-    css += rule(`${end}:hover, ${end}:focus`, {'background-color': layer(iconContainer, c.onSurface, 0.08)});
-    css += rule(`${end}:active`, {'background-color': layer(iconContainer, c.onSurface, 0.12)});
-    css += rule(`${send} .andromeda-notification-count-badge`,
-        {'background-color': hex(c.primary), 'color': hex(c.onPrimary), 'border-color': panel});
-    css += rule(`${send} .andromeda-notification-progress`, {'color': hex(c.primary)});
-    css += rule(`${share} .andromeda-share-done`, {'background-color': hex(c.primary), 'color': hex(c.onPrimary)});
-    for (const [state, alpha] of [['hover', 0.08], ['active', 0.12]]) {
-        css += rule(`${share} .andromeda-share-device:${state}`, {'background-color': tileLayer(tile, c.onSurface, scheme, alpha)});
-        css += rule(`${share} .andromeda-share-close:${state}`, {'background-color': rgba(c.onSurface, alpha)});
-        css += rule(`${share} .andromeda-share-done:${state}`, {'background-color': hex(layer(c.primary, c.onPrimary, alpha))});
-    }
-    for (const [prefix, colors] of [['#panel', dark], ['#panel.chromeos-status-bar-light', light]]) {
-        const chip = `${prefix} .andromeda-share-chip .andromeda-share-chip-pill`;
-        css += rule(chip, {'background-color': hex(colors.primary), 'color': hex(colors.onPrimary)});
-    }
-    css += rule(['card', 'avatar', 'tile', 'group-row', 'key'].map(part =>
-        `${phone} .andromeda-phone-${part}`).join(', '),
-        {'background-color': tile, 'color': ink.text});
-    const phoneSecondary = ['subline', 'status', 'searching', 'waiting', 'note', 'section-row .andromeda-phone-spinner']
-        .map(part => `.andromeda-phone-${part}`);
-    css += rule(phoneSecondary.map(selector => `${phone} ${selector}`).join(', '), {'color': ink.textVariant});
-    css += glassInkRule(phoneSecondary.map(selector => `${phone}.andromeda-glass ${selector}`).join(', '), ink);
-    css += rule(`${phone} .andromeda-phone-button, ${phone} .andromeda-phone-icon-button`,
-        {'background-color': hex(c.surfaceContainerHigh), 'color': ink.text});
-    css += rule(`${phone} .andromeda-phone-settings`, {'background-color': 'transparent', 'color': ink.text});
-    css += rule(['primary', 'number'].map(part =>
-        `${phone} .andromeda-phone-${part}`).join(', '),
-        {'background-color': hex(c.primary), 'color': hex(c.onPrimary)});
-    css += rule(`${phone}.keyboard StButton:focus`,
-        {'box-shadow': `inset 0 0 0 2px ${hex(c.primary)}`});
-    css += rule(`${phone} .andromeda-phone-tile:hover`, {'background-color': tileLayer(tile, ink.text, scheme, 0.08)});
-    css += rule(`${phone} .andromeda-phone-tile:active`, {'background-color': tileLayer(tile, ink.text, scheme, 0.12)});
-    for (const [part, base, foreground] of [
-        ['button', hex(c.surfaceContainerHigh), ink.text], ['icon-button', hex(c.surfaceContainerHigh), ink.text],
-        ['primary', hex(c.primary), hex(c.onPrimary)]]) {
-        css += rule(`${phone} .andromeda-phone-${part}:hover`,
-            {'background-color': hover(base, foreground)});
-        css += rule(`${phone} .andromeda-phone-${part}:active`,
-            {'background-color': pressed(base, foreground)});
-    }
-    // Spec 149's Silent tile; after the tile's :hover and :active so the checked fill wins.
-    css += rule(`${phone} .andromeda-phone-tile:checked`, {'background-color': hex(c.primary), 'color': hex(c.onPrimary)});
-    css += rule(`${phone} .andromeda-phone-tile:checked:hover`, {'background-color': hover(hex(c.primary), hex(c.onPrimary))});
-    css += rule(`${phone} .andromeda-phone-tile:checked:active`, {'background-color': pressed(hex(c.primary), hex(c.onPrimary))});
-    for (const part of ['settings', 'chooser']) {
-        css += rule(`${phone} .andromeda-phone-${part}:hover`,
-            {'background-color': rgba(c.onSurface, 0.08)});
-        css += rule(`${phone} .andromeda-phone-${part}:active`,
-            {'background-color': rgba(c.onSurface, 0.12)});
-    }
-    const quickSwitch = '.andromeda-quick-switch.andromeda-quick-switch';
-    css += rule(`${quickSwitch}, ${quickSwitch}.andromeda-quick-switch-light`,
-        {'background-color': panel, 'color': ink.text, 'border-color': ink.divider});
-    const clearPanel = `st-transparentize(${panel}, 1)`;
-    css += rule(`${quickSwitch} .andromeda-quick-switch-fade-left`,
-        {'background-gradient-start': panel, 'background-gradient-end': clearPanel});
-    css += rule(`${quickSwitch} .andromeda-quick-switch-fade-right`,
-        {'background-gradient-start': clearPanel, 'background-gradient-end': panel});
-    css += rule(`${quickSwitch} .andromeda-quick-switch-track`, {'background-color': hex(tile)});
-    css += rule(`${quickSwitch} .andromeda-quick-switch-segment`, {'color': ink.text});
-    css += rule(`${quickSwitch} .andromeda-quick-switch-segment:hover`,
-        {'background-color': rgba(argbOf(ink.text), 0.08)});
-    css += rule(`${quickSwitch} .andromeda-quick-switch-segment:checked`,
-        {'background-color': hex(c.secondary), 'color': hex(c.onSecondary)});
-    css += rule(`${quickSwitch} .andromeda-quick-switch-track-ring:focus`, {'border-color': hex(c.secondary)});
-    css += rule(`${quickSwitch} .andromeda-quick-switch-desk`, {'background-color': panel, 'color': ink.text});
-    css += rule(`${quickSwitch} .andromeda-quick-switch-thumbnail`, {'background-color': hex(tile)});
-    css += rule(`${quickSwitch} .andromeda-quick-switch-title`,
-        {'color': ink.text, 'background-color': rgba(argbOf(panel), 0.9)});
-    css += rule(`${quickSwitch} .andromeda-quick-switch-ring:focus`, {'border-color': hex(c.secondary)});
-    css += rule(`${quickSwitch} .andromeda-quick-switch-ring:hover`, {'border-color': hex(c.primary)});
-    css += rule(`${quickSwitch} .andromeda-quick-switch-scroll`,
-        {'color': ink.text, 'background-color': rgba(argbOf(ink.text), 0.08)});
-    css += rule(`${quickSwitch} .andromeda-quick-switch-scroll:hover, ` +
-        `${quickSwitch} .andromeda-quick-switch-scroll:focus`, {'background-color': rgba(argbOf(ink.text), 0.12)});
-    const drawer = selector => ['.andromeda-app-drawer', '.andromeda-app-drawer.andromeda-drawer-light']
-        .map(root => selector ? `${root} ${selector}` : root).join(', ');
-    const drawerLayerAlpha = scheme.isDark ? 0.4 : 0.48;
-    const drawerAlpha = 1 - (1 - drawerLayerAlpha) ** 2;
-    // Normalize the foreground's weight in the two translucent shade layers.
-    const drawerPanel = layer(scheme.neutralPalette.tone(scheme.isDark ? 4 : 98),
-        scheme.primaryPalette.tone(scheme.isDark ? 20 : 90), drawerLayerAlpha / drawerAlpha);
-    css += rule(drawer(''), {'background-color': hex(drawerPanel), 'color': hex(c.onSurface)});
-    css += rule(drawer('.andromeda-drawer-search') + ', ' + drawer('.andromeda-drawer-result'),
-        {'background-color': rgba(scheme.neutralPalette.tone(scheme.isDark ? 6 : 98), TILE_ALPHA), 'color': hex(c.onSurface)});
-    css += rule(drawer('.andromeda-drawer-recent-divider'), {'background-color': hex(c.outlineVariant)});
-    css += rule(drawer('.andromeda-drawer-app-label') + ', ' + drawer('.andromeda-drawer-section-title'),
-        {'color': hex(c.onSurface)});
-    css += rule(drawer('.andromeda-drawer-scroll-track'), {'background-color': rgba(c.onSurface, 30 / 255)});
-    css += rule('.andromeda-runtime .andromeda-card-scroll StScrollBar > StBin#trough, ' +
-        '.andromeda-runtime.andromeda-menus-light .andromeda-card-scroll StScrollBar > StBin#trough',
-    {'background-color': rgba(c.onSurface, 30 / 255)});
-    css += rule(drawer('.andromeda-drawer-scroll-thumb') + ', ' + drawer('.andromeda-drawer-scroll-letter'),
-        {'background-color': hex(c.primary)});
-    css += rule(drawer('.andromeda-drawer-scroll-letter'), {'color': hex(c.onPrimary)});
-    for (const selector of ['.andromeda-drawer-search StIcon', '.andromeda-drawer-search .hint-text',
-        '.andromeda-drawer-fill-in', '.andromeda-drawer-prompt-button', '.andromeda-drawer-setting-choice',
-        '.andromeda-drawer-subtitle', '.andromeda-drawer-symbolic-icon StIcon', '.andromeda-drawer-section-next',
-        '.andromeda-drawer-dictionary-ipa', '.andromeda-drawer-dictionary-number',
-        '.andromeda-drawer-dictionary-example', '.andromeda-drawer-dictionary-footer']) {
-        css += rule(drawer(selector), {'color': hex(c.onSurfaceVariant)});
-        css += glassInkRule(`.andromeda-app-drawer.andromeda-glass ${selector}, ` +
-            `.andromeda-app-drawer.andromeda-drawer-light.andromeda-glass ${selector}`,
-        {text: hex(c.onSurface), textVariant: hex(c.onSurfaceVariant)});
-    }
-    css += rule(drawer('.andromeda-drawer-dictionary-pos') + ', ' + drawer('.andromeda-drawer-dictionary-more'),
-        {'color': hex(c.primary)});
-    css += rule(drawer('.andromeda-drawer-dictionary-copy') + ', ' + drawer('.andromeda-drawer-window-desk'),
-        {'background-color': hex(c.secondaryContainer), 'color': hex(c.onSecondaryContainer)});
-    for (const [state, alpha] of [['hover', 0.08], ['focus', 0.08], ['active', 0.12]])
-        css += rule(drawer(`.andromeda-drawer-dictionary-copy:${state}`),
-            {'background-color': layer(c.secondaryContainer, c.onSecondaryContainer, alpha)});
-    css += rule(drawer('.andromeda-drawer-symbolic-icon'), {'background-color': rgba(c.onSurface, 0.08)});
-    css += rule(drawer('.andromeda-drawer-result:hover') + ', ' + drawer('.andromeda-drawer-result:focus'),
-        {'background-color': tileLayer(tile, c.onSurface, scheme, 0.08)});
-    css += rule(drawer('.andromeda-drawer-result:active'), {'background-color': tileLayer(tile, c.onSurface, scheme, 0.12)});
-    css += rule(drawer('.andromeda-drawer-prompt-button') + ', ' + drawer('.andromeda-drawer-setting-choice'),
-        {'background-color': rgba(c.onSurface, 0.08)});
-    for (const [state, alpha] of [['hover', 0.12], ['active', 0.16]])
-        css += rule(drawer(`.andromeda-drawer-fill-in:${state}`) + ', ' + drawer(`.andromeda-drawer-prompt-button:${state}`) +
-            ', ' + drawer(`.andromeda-drawer-setting-choice:${state}`),
-            {'background-color': rgba(c.onSurface, alpha)});
-    css += rule(drawer('.andromeda-drawer-app:focus'), {'background-color': rgba(c.onSurface, 0.12)});
-    css += rule(drawer('.andromeda-drawer-search:focus'), {'box-shadow': 'none'});
-    for (const selector of ['.andromeda-drawer-app:focus', '.andromeda-drawer-result:focus',
-        '.andromeda-drawer-prompt-button:focus', '.andromeda-drawer-dictionary-copy:focus',
-        '.andromeda-drawer-section-header:focus'])
-        css += rule(drawer(selector), {'box-shadow': `inset 0 0 0 2px ${hex(c.primary)}`});
-    css += rule('.andromeda-magic-prompt-card, .andromeda-magic-hint, .andromeda-magic-remove',
-        {'background-color': hex(c.surfaceContainerHighest), 'color': hex(c.onSurface)});
-    css += rule('.andromeda-magic-thumbnail, .andromeda-magic-chip', {'border-color': hex(c.outlineVariant)});
-    css += rule('.andromeda-magic-chip', {'background-color': hex(c.surface), 'color': hex(c.onSurface)});
-    css += rule('.andromeda-magic-chip:hover', {'background-color': hex(layer(c.surface, c.onSurface, 0.08))});
-    css += rule('.andromeda-magic-chip:active', {'background-color': hex(layer(c.surface, c.onSurface, 0.12))});
-    for (const [assistant, tint] of [['gemini', '#1A73E8'], ['local', '#2EBD85']]) {
-        const chip = `.andromeda-magic-assistant-${assistant} .andromeda-magic-action-chip`;
-        for (const [state, alpha] of [['', 0], [':hover', 0.08], [':active', 0.12]]) {
-            const fill = alpha ? layer(c.surface, c.onSurface, alpha) : c.surface;
-            css += rule(`${chip}${state}`, {'background-color': `st-mix(${hex(fill)}, ${tint}, 84%)`});
-        }
-    }
-    css += rule('.andromeda-magic-actions, .andromeda-magic-add-tile', {'color': hex(c.onSurfaceVariant)});
-    css += rule('.andromeda-magic-add-tile', {'-mp-outlineVariant': hex(c.outlineVariant)});
-    // Match the specificity of the static dark fallback before replacing its roles.
-    const setupRoot = '.andromeda-magic-setup.andromeda-magic-setup';
-    const setup = selector => `${setupRoot} .andromeda-magic-setup-${selector}`;
-    const setupRoles = {'background-color': hex(c.surfaceContainerHigh), 'color': hex(c.onSurface)};
-    for (const role of ['primary', 'onPrimary', 'surface', 'onSurface', 'surfaceContainerHigh',
-        'surfaceContainerHighest', 'secondaryContainer', 'onSecondaryContainer', 'outline', 'outlineVariant',
-        'surfaceVariant', 'onSurfaceVariant', 'tertiary'])
-        setupRoles[`-mp-${role}`] = hex(c[role]);
-    css += rule(setupRoot, setupRoles);
-    css += rule(setup('body') + ', ' + setup('note'), {'color': hex(c.onSurfaceVariant)});
-    css += rule(setup('icon') + ', ' + setup('settings'), {'color': hex(c.primary)});
-    css += rule(setup('settings .andromeda-magic-setup-body'), {'color': 'inherit'});
-    css += rule(setup('keycap') + ', ' + setup('detected'),
-        {'background-color': hex(c.surfaceContainerHighest), 'color': hex(c.onSurface)});
-    css += rule(setup('button'), {'background-color': hex(c.primary), 'color': hex(c.onPrimary)});
-    for (const [state, alpha] of [['hover', 0.08], ['active', 0.12]]) {
-        css += rule(setup(`button:${state}`), {'background-color': hex(layer(c.primary, c.onPrimary, alpha))});
-        css += rule(setup(`adjust:${state}`), {'background-color': rgba(c.onSurface, alpha)});
-    }
-    css += rule(setup('provider'), {'background-color': hex(c.surface), 'color': hex(c.onSurface)});
-    css += rule(setup('provider:checked'),
-        {'background-color': hex(c.secondaryContainer), 'color': hex(c.onSecondaryContainer)});
-    css += rule(setup('radio'), {'border-color': hex(c.onSurfaceVariant)});
-    css += rule(setup('provider:checked .andromeda-magic-setup-radio'), {'border-color': hex(c.primary)});
-    css += rule(setup('radio-dot'), {'background-color': hex(c.primary)});
-    css += rule(setup('adjust'), {'color': hex(c.onSurfaceVariant)});
-    css += rule(['button', 'provider', 'settings', 'adjust', 'slider'].map(part =>
-        setup(`${part}.keyboard:focus`)).join(', '),
-    {'box-shadow': `inset 0 0 0 2px ${hex(c.primary)}`});
-    css += rule('.andromeda-magic-entry', {'color': hex(c.onSurface)});
-    css += rule('.andromeda-magic-entry .hint-text', {'color': hex(c.onSurfaceVariant)});
-    const glintInk = {text: c.onSurface, textVariant: c.onSurfaceVariant};
-    css += glassInkRule('.andromeda-glass .andromeda-magic-actions, .andromeda-glass .andromeda-magic-add-tile, ' +
-        '.andromeda-glass .andromeda-magic-entry .hint-text', glintInk);
-    css += glassInkRule(['body', 'note', 'adjust'].map(part =>
-        `${setupRoot}.andromeda-glass .andromeda-magic-setup-${part}`).join(', '), glintInk);
-    css += rule(`${setupRoot}.andromeda-glass .andromeda-magic-setup-settings .andromeda-magic-setup-body`, {'color': 'inherit'});
-    css += rule('.andromeda-magic-field .andromeda-magic-mic:checked',
-        {'background-color': hex(c.primaryContainer), 'color': hex(c.onPrimaryContainer)});
+    let css = '';
     const taskbar = (selector, state = '') =>
         `.andromeda-taskbar${state} ${selector}, .andromeda-taskbar-overflow-menu${state} ${selector}`;
     const launcher = (part, checked, state = '') =>
@@ -2419,23 +2228,46 @@ function extensionRoleRules(c, scheme, light, dark, dotFiles = new Map()) {
         '.andromeda-taskbar-launcher:focus', '.andromeda-taskbar-launcher:drop'].map(selector => taskbar(selector)).join(', '),
     {'box-shadow': `inset 0 0 0 1.5px ${hex(c.primary)}`});
     css += rule(taskbar('.andromeda-taskbar-desk-focus'), {'border-color': hex(c.primary)});
-    css += desksRules(c, scheme);
-    css += desktopIconRules(c, scheme);
-    css += widgetRules(c, scheme);
-    // Calendar fallbacks live in the custom stylesheet too; outrank their light/dark states.
-    const calendarPanel = '.chromeos-calendar-menu .chromeos-calendar-panel';
-    css += rule(`${calendarPanel}, ${calendarPanel} .chromeos-calendar-row`, {
-        'color': ink.text,
-        'background-color': 'transparent',
-    });
-    css += rule(`${calendarPanel} .chromeos-calendar-row:hover, ${calendarPanel} .chromeos-calendar-row:focus, ` +
-        `${calendarPanel} .chromeos-calendar-row:focus:hover`, {
-        'background-color': rgba(c.onSurface, 0.08),
-    });
-    css += rule(`${calendarPanel} .chromeos-calendar-row:active, ${calendarPanel} .chromeos-calendar-row:active:hover, ` +
-        `${calendarPanel} .chromeos-calendar-row:active:focus`, {
-        'background-color': rgba(c.onSurface, 0.12),
-    });
+    return css;
+}
+
+function iconRules(scheme) {
+    let css = '';
+    // The view carries its scheme even while detached as a drag visual. Emit both
+    // variants so live scheme changes recolor symbolic icons and cached masks alike.
+    for (const isLight of [false, true]) {
+        // Use the current scheme's palettes: contrast/style must not change these tones.
+        const disc = hex(isLight ? scheme.primaryPalette.tone(90) : scheme.secondaryPalette.tone(20));
+        const glyph = scheme.primaryPalette.tone(isLight ? 30 : 80);
+        const prefix = isLight ? '.andromeda-themed-icons-light ' : '';
+        css += rule(`${prefix}.andromeda-icon-plate.andromeda-themed-icon`,
+            {'background-color': disc, '-andromeda-plate-color': disc});
+        // The lens uses this color while a themed plate waits for a glyph, and for color icons in the light style.
+        css += rule(`${prefix}.andromeda-icon-plate`, {'-andromeda-lens-color': disc});
+        css += rule(`${prefix}.andromeda-themed-icon-glyph`, {'color': hex(glyph)});
+    }
+    return css;
+}
+
+function focusRule(selectors, declarations) {
+    return rule(selectors.split(',').flatMap(selector => {
+        const strong = selector.trim().replace(/(\.[\w-]+)(?!.*\.[\w-]+)/, '$1$1');
+        return [strong, `.andromeda-menus-light ${strong}`];
+    }).join(', '), declarations);
+}
+
+function focusDialRules(c, tile) {
+    let css = '';
+    css += focusRule('.andromeda-focus-dial', {'color': hex(c.primary), '-focus-accent': hex(c.primary), '-focus-track': tile});
+    css += focusRule('.andromeda-focus-check', {'color': hex(c.primary)});
+    css += focusRule('.andromeda-focus-ring', {'color': hex(c.primary)});
+    css += focusRule('.andromeda-focus-dial.andromeda-focus-break, .andromeda-focus-ring.andromeda-focus-break',
+        {'color': hex(c.tertiary)});
+    return css;
+}
+
+function glanceRules(c, calendarPanel) {
+    let css = '';
     const glanceCard = `${calendarPanel} .chromeos-calendar-glance.chromeos-calendar-glance`;
     // The card's two rows, in one state or several.
     const glanceRows = (parent, states) => ['glance-open', 'glance-second-open'].flatMap(name =>
@@ -2473,6 +2305,277 @@ function extensionRoleRules(c, scheme, light, dark, dotFiles = new Map()) {
             {'color': hex(ink)});
         return rules;
     });
+    return css;
+}
+
+function scopedColors(css) {
+    let out = '';
+    for (const {selector, declarations} of parseRules(css)) {
+        const targets = selector.split(',').map(part => scopeSelector(part.trim())).filter(Boolean);
+        if (!targets.length)
+            continue;
+        const colors = colorDeclarations(declarations);
+        if (colors.length)
+            out += rule(targets.join(', '), Object.fromEntries(colors));
+    }
+    return out;
+}
+
+function* darkGlassRules(source, darkCss, {roles: c, scheme}) {
+    const base = filterStylesheet(source, false);
+    yield;
+    const accent = hex(c.primary), accentFg = hex(c.onPrimary);
+    // The bar and the item inherit the stage's ink. Entries and scrollbars have their own stock colors.
+    const stock = scopedColors(darkCss ?? '');
+    let css = yield* recolorStylesheet(stock,
+        value => recolorValue(value, scheme.neutralPalette, accent, accentFg));
+    css += scopedColors(base);
+    yield;
+    const accents = recolorRules(base, value => value
+        .replaceAll('-st-accent-fg-color', accentFg)
+        .replaceAll('-st-accent-color', accent));
+    css += scopedColors(accents);
+    yield;
+    const taskbar = taskbarRules(c, scheme);
+    const widgets = widgetRules(c, scheme);
+    const shared = iconRules(scheme) + rule('.andromeda-desktop-item.andromeda-desktop-item:focus .andromeda-desktop-focus-ring',
+        {'border-color': hex(c.primary)}) + glanceRules(c, '.chromeos-calendar-menu .chromeos-calendar-panel') +
+        focusDialRules(c, bubbleColors(c, scheme).tile);
+    css += scopedColors(filterStylesheet(shared + taskbar + widgets, false));
+    yield;
+    return css + scopedColors(filterStylesheet(liquidRules(taskbar + widgets, c, scheme), false));
+}
+
+function extensionRoleRules(c, scheme, light, dark, dotFiles = new Map()) {
+    const {panel, tile, iconContainer} = bubbleColors(c, scheme);
+    const ink = popupInk(scheme);
+    let css = screenCaptureRules(c, scheme) + screenKeyboardRules(c, scheme);
+    css += iconRules(scheme);
+    // Outrank the light fallbacks on the shared panels.
+    const phone = '.andromeda-phone-panel.andromeda-phone-panel.andromeda-phone-panel';
+    const share = '.andromeda-quick-share-panel.andromeda-quick-share-panel.andromeda-quick-share-panel';
+    const receive = `${share}.andromeda-share-receive-panel`;
+    css += rule(`${phone}, ${share}`, {'background-color': panel, 'color': ink.text});
+    css += rule(receive, {'background-color': hex(tile)});
+    css += rule(`${share} .andromeda-share-secondary`, {'color': ink.textVariant});
+    css += glassInkRule(`${share}.andromeda-glass .andromeda-share-secondary`, ink);
+    css += rule(`${share} .andromeda-share-device, ${share} .andromeda-share-hidden-phone`,
+        {'background-color': hex(tile), 'color': ink.text});
+    const send = `${share}.andromeda-share-send-panel`;
+    const end = `${send} .andromeda-share-end`;
+    css += rule(`${share} .andromeda-share-device-icon, ${send} .andromeda-notification-file-tile, ${end}`,
+        {'background-color': hex(iconContainer), 'color': ink.text});
+    css += rule(`${end}:hover, ${end}:focus`, {'background-color': layer(iconContainer, c.onSurface, 0.08)});
+    css += rule(`${end}:active`, {'background-color': layer(iconContainer, c.onSurface, 0.12)});
+    css += rule(`${send} .andromeda-notification-count-badge`,
+        {'background-color': hex(c.primary), 'color': hex(c.onPrimary), 'border-color': panel});
+    css += rule(`${send} .andromeda-notification-progress`, {'color': hex(c.primary)});
+    css += rule(`${share} .andromeda-share-done`, {'background-color': hex(c.primary), 'color': hex(c.onPrimary)});
+    for (const [state, alpha] of [['hover', 0.08], ['active', 0.12]]) {
+        css += rule(`${share} .andromeda-share-device:${state}`, {'background-color': tileLayer(tile, c.onSurface, scheme, alpha)});
+        css += rule(`${share} .andromeda-share-close:${state}`, {'background-color': rgba(c.onSurface, alpha)});
+        css += rule(`${share} .andromeda-share-done:${state}`, {'background-color': hex(layer(c.primary, c.onPrimary, alpha))});
+    }
+    for (const [prefix, colors] of [['#panel', dark], ['#panel.chromeos-status-bar-light', light]]) {
+        const chip = `${prefix} .andromeda-share-chip .andromeda-share-chip-pill`;
+        css += rule(chip, {'background-color': hex(colors.primary), 'color': hex(colors.onPrimary)});
+        const failed = `${prefix} .andromeda-share-chip.andromeda-share-chip-error`;
+        css += rule(`${failed} .andromeda-share-chip-pill`,
+            {'background-color': hex(colors.error), 'color': hex(colors.onError)});
+        css += rule(`${failed}:focus .andromeda-share-chip-pill`,
+            {'box-shadow': `inset 0 0 0 2px ${hex(colors.onError)}`});
+    }
+    css += rule(['card', 'avatar', 'tile', 'group-row', 'key'].map(part =>
+        `${phone} .andromeda-phone-${part}`).join(', '),
+        {'background-color': tile, 'color': ink.text});
+    const phoneSecondary = ['subline', 'status', 'searching', 'waiting', 'note', 'section-row .andromeda-phone-spinner']
+        .map(part => `.andromeda-phone-${part}`);
+    css += rule(phoneSecondary.map(selector => `${phone} ${selector}`).join(', '), {'color': ink.textVariant});
+    css += glassInkRule(phoneSecondary.map(selector => `${phone}.andromeda-glass ${selector}`).join(', '), ink);
+    css += rule(`${phone} .andromeda-phone-button, ${phone} .andromeda-phone-icon-button`,
+        {'background-color': hex(c.surfaceContainerHigh), 'color': ink.text});
+    css += rule(`${phone} .andromeda-phone-settings`, {'background-color': 'transparent', 'color': ink.text});
+    css += rule(['primary', 'number'].map(part =>
+        `${phone} .andromeda-phone-${part}`).join(', '),
+        {'background-color': hex(c.primary), 'color': hex(c.onPrimary)});
+    css += rule(`${phone}.keyboard StButton:focus`,
+        {'box-shadow': `inset 0 0 0 2px ${hex(c.primary)}`});
+    css += rule(`${phone} .andromeda-phone-tile:hover`, {'background-color': tileLayer(tile, ink.text, scheme, 0.08)});
+    css += rule(`${phone} .andromeda-phone-tile:active`, {'background-color': tileLayer(tile, ink.text, scheme, 0.12)});
+    for (const [part, base, foreground] of [
+        ['button', hex(c.surfaceContainerHigh), ink.text], ['icon-button', hex(c.surfaceContainerHigh), ink.text],
+        ['primary', hex(c.primary), hex(c.onPrimary)]]) {
+        css += rule(`${phone} .andromeda-phone-${part}:hover`,
+            {'background-color': hover(base, foreground)});
+        css += rule(`${phone} .andromeda-phone-${part}:active`,
+            {'background-color': pressed(base, foreground)});
+    }
+    // Spec 149's Silent tile; after the tile's :hover and :active so the checked fill wins.
+    css += rule(`${phone} .andromeda-phone-tile:checked`, {'background-color': hex(c.primary), 'color': hex(c.onPrimary)});
+    css += rule(`${phone} .andromeda-phone-tile:checked:hover`, {'background-color': hover(hex(c.primary), hex(c.onPrimary))});
+    css += rule(`${phone} .andromeda-phone-tile:checked:active`, {'background-color': pressed(hex(c.primary), hex(c.onPrimary))});
+    for (const part of ['settings', 'chooser']) {
+        css += rule(`${phone} .andromeda-phone-${part}:hover`,
+            {'background-color': rgba(c.onSurface, 0.08)});
+        css += rule(`${phone} .andromeda-phone-${part}:active`,
+            {'background-color': rgba(c.onSurface, 0.12)});
+    }
+    const quickSwitch = '.andromeda-quick-switch.andromeda-quick-switch';
+    css += rule(`${quickSwitch}, ${quickSwitch}.andromeda-quick-switch-light`,
+        {'background-color': panel, 'color': ink.text, 'border-color': ink.divider});
+    const clearPanel = `st-transparentize(${panel}, 1)`;
+    css += rule(`${quickSwitch} .andromeda-quick-switch-fade-left`,
+        {'background-gradient-start': panel, 'background-gradient-end': clearPanel});
+    css += rule(`${quickSwitch} .andromeda-quick-switch-fade-right`,
+        {'background-gradient-start': clearPanel, 'background-gradient-end': panel});
+    css += rule(`${quickSwitch} .andromeda-quick-switch-track`, {'background-color': hex(tile)});
+    css += rule(`${quickSwitch} .andromeda-quick-switch-segment`, {'color': ink.text});
+    css += rule(`${quickSwitch} .andromeda-quick-switch-segment:hover`,
+        {'background-color': rgba(argbOf(ink.text), 0.08)});
+    css += rule(`${quickSwitch} .andromeda-quick-switch-segment:checked`,
+        {'background-color': hex(c.secondary), 'color': hex(c.onSecondary)});
+    css += rule(`${quickSwitch} .andromeda-quick-switch-track-ring:focus`, {'border-color': hex(c.secondary)});
+    css += rule(`${quickSwitch} .andromeda-quick-switch-desk`, {'background-color': panel, 'color': ink.text});
+    css += rule(`${quickSwitch} .andromeda-quick-switch-thumbnail`, {'background-color': hex(tile)});
+    css += rule(`${quickSwitch} .andromeda-quick-switch-title`,
+        {'color': ink.text, 'background-color': rgba(argbOf(panel), 0.9)});
+    css += rule(`${quickSwitch} .andromeda-quick-switch-ring:focus`, {'border-color': hex(c.secondary)});
+    css += rule(`${quickSwitch} .andromeda-quick-switch-ring:hover`, {'border-color': hex(c.primary)});
+    css += rule(`${quickSwitch} .andromeda-quick-switch-scroll`,
+        {'color': ink.text, 'background-color': rgba(argbOf(ink.text), 0.08)});
+    css += rule(`${quickSwitch} .andromeda-quick-switch-scroll:hover, ` +
+        `${quickSwitch} .andromeda-quick-switch-scroll:focus`, {'background-color': rgba(argbOf(ink.text), 0.12)});
+    const drawer = selector => ['.andromeda-app-drawer', '.andromeda-app-drawer.andromeda-drawer-light']
+        .map(root => selector ? `${root} ${selector}` : root).join(', ');
+    const drawerLayerAlpha = scheme.isDark ? 0.4 : 0.48;
+    const drawerAlpha = 1 - (1 - drawerLayerAlpha) ** 2;
+    // Normalize the foreground's weight in the two translucent shade layers.
+    const drawerPanel = layer(scheme.neutralPalette.tone(scheme.isDark ? 4 : 98),
+        scheme.primaryPalette.tone(scheme.isDark ? 20 : 90), drawerLayerAlpha / drawerAlpha);
+    css += rule(drawer(''), {'background-color': hex(drawerPanel), 'color': hex(c.onSurface)});
+    css += rule(drawer('.andromeda-drawer-search') + ', ' + drawer('.andromeda-drawer-result'),
+        {'background-color': rgba(scheme.neutralPalette.tone(scheme.isDark ? 6 : 98), TILE_ALPHA), 'color': hex(c.onSurface)});
+    css += rule(drawer('.andromeda-drawer-recent-divider'), {'background-color': hex(c.outlineVariant)});
+    css += rule(drawer('.andromeda-drawer-app-label') + ', ' + drawer('.andromeda-drawer-section-title'),
+        {'color': hex(c.onSurface)});
+    css += rule(drawer('.andromeda-drawer-scroll-track'), {'background-color': rgba(c.onSurface, 30 / 255)});
+    css += rule('.andromeda-runtime .andromeda-card-scroll StScrollBar > StBin#trough, ' +
+        '.andromeda-runtime.andromeda-menus-light .andromeda-card-scroll StScrollBar > StBin#trough',
+    {'background-color': rgba(c.onSurface, 30 / 255)});
+    css += rule(drawer('.andromeda-drawer-scroll-thumb') + ', ' + drawer('.andromeda-drawer-scroll-letter'),
+        {'background-color': hex(c.primary)});
+    css += rule(drawer('.andromeda-drawer-scroll-letter'), {'color': hex(c.onPrimary)});
+    const drawerGlass = selector => `.andromeda-app-drawer.andromeda-glass${selector}, ` +
+        `.andromeda-app-drawer.andromeda-drawer-light.andromeda-glass${selector}`;
+    css += rule(['', ' .andromeda-drawer-app-label', ' .andromeda-drawer-section-title', ' .andromeda-drawer-search', ' .andromeda-drawer-result']
+        .map(drawerGlass).join(', '), {'color': popupInk(scheme).text});
+    for (const selector of ['.andromeda-drawer-search StIcon', '.andromeda-drawer-search .hint-text',
+        '.andromeda-drawer-fill-in', '.andromeda-drawer-prompt-button', '.andromeda-drawer-setting-choice',
+        '.andromeda-drawer-subtitle', '.andromeda-drawer-symbolic-icon StIcon', '.andromeda-drawer-section-next',
+        '.andromeda-drawer-dictionary-ipa', '.andromeda-drawer-dictionary-number',
+        '.andromeda-drawer-dictionary-example', '.andromeda-drawer-dictionary-footer']) {
+        css += rule(drawer(selector), {'color': hex(c.onSurfaceVariant)});
+        css += glassInkRule(drawerGlass(` ${selector}`), popupInk(scheme));
+    }
+    css += rule(drawer('.andromeda-drawer-dictionary-pos') + ', ' + drawer('.andromeda-drawer-dictionary-more'),
+        {'color': hex(c.primary)});
+    css += rule(drawer('.andromeda-drawer-dictionary-copy') + ', ' + drawer('.andromeda-drawer-window-desk'),
+        {'background-color': hex(c.secondaryContainer), 'color': hex(c.onSecondaryContainer)});
+    for (const [state, alpha] of [['hover', 0.08], ['focus', 0.08], ['active', 0.12]])
+        css += rule(drawer(`.andromeda-drawer-dictionary-copy:${state}`),
+            {'background-color': layer(c.secondaryContainer, c.onSecondaryContainer, alpha)});
+    css += rule(drawer('.andromeda-drawer-symbolic-icon'), {'background-color': rgba(c.onSurface, 0.08)});
+    css += rule(drawer('.andromeda-drawer-result:hover') + ', ' + drawer('.andromeda-drawer-result:focus'),
+        {'background-color': tileLayer(tile, c.onSurface, scheme, 0.08)});
+    css += rule(drawer('.andromeda-drawer-result:active'), {'background-color': tileLayer(tile, c.onSurface, scheme, 0.12)});
+    css += rule(drawer('.andromeda-drawer-prompt-button') + ', ' + drawer('.andromeda-drawer-setting-choice'),
+        {'background-color': rgba(c.onSurface, 0.08)});
+    for (const [state, alpha] of [['hover', 0.12], ['active', 0.16]])
+        css += rule(drawer(`.andromeda-drawer-fill-in:${state}`) + ', ' + drawer(`.andromeda-drawer-prompt-button:${state}`) +
+            ', ' + drawer(`.andromeda-drawer-setting-choice:${state}`),
+            {'background-color': rgba(c.onSurface, alpha)});
+    css += rule(drawer('.andromeda-drawer-app:focus'), {'background-color': rgba(c.onSurface, 0.12)});
+    css += rule(drawer('.andromeda-drawer-search:focus'), {'box-shadow': 'none'});
+    for (const selector of ['.andromeda-drawer-app:focus', '.andromeda-drawer-result:focus',
+        '.andromeda-drawer-prompt-button:focus', '.andromeda-drawer-dictionary-copy:focus',
+        '.andromeda-drawer-section-header:focus'])
+        css += rule(drawer(selector), {'box-shadow': `inset 0 0 0 2px ${hex(c.primary)}`});
+    css += rule('.andromeda-magic-prompt-card, .andromeda-magic-hint, .andromeda-magic-remove',
+        {'background-color': hex(c.surfaceContainerHighest), 'color': hex(c.onSurface)});
+    css += rule('.andromeda-magic-thumbnail, .andromeda-magic-chip', {'border-color': hex(c.outlineVariant)});
+    css += rule('.andromeda-magic-chip', {'background-color': hex(c.surface), 'color': hex(c.onSurface)});
+    css += rule('.andromeda-magic-chip:hover', {'background-color': hex(layer(c.surface, c.onSurface, 0.08))});
+    css += rule('.andromeda-magic-chip:active', {'background-color': hex(layer(c.surface, c.onSurface, 0.12))});
+    for (const [assistant, tint] of [['gemini', '#1A73E8'], ['local', '#2EBD85']]) {
+        const chip = `.andromeda-magic-assistant-${assistant} .andromeda-magic-action-chip`;
+        for (const [state, alpha] of [['', 0], [':hover', 0.08], [':active', 0.12]]) {
+            const fill = alpha ? layer(c.surface, c.onSurface, alpha) : c.surface;
+            css += rule(`${chip}${state}`, {'background-color': `st-mix(${hex(fill)}, ${tint}, 84%)`});
+        }
+    }
+    css += rule('.andromeda-magic-actions, .andromeda-magic-add-tile', {'color': hex(c.onSurfaceVariant)});
+    css += rule('.andromeda-magic-add-tile', {'-mp-outlineVariant': hex(c.outlineVariant)});
+    // Match the specificity of the static dark fallback before replacing its roles.
+    const setupRoot = '.andromeda-magic-setup.andromeda-magic-setup';
+    const setup = selector => `${setupRoot} .andromeda-magic-setup-${selector}`;
+    const setupRoles = {'background-color': hex(c.surfaceContainerHigh), 'color': hex(c.onSurface)};
+    for (const role of ['primary', 'onPrimary', 'surface', 'onSurface', 'surfaceContainerHigh',
+        'surfaceContainerHighest', 'secondaryContainer', 'onSecondaryContainer', 'outline', 'outlineVariant',
+        'surfaceVariant', 'onSurfaceVariant', 'tertiary'])
+        setupRoles[`-mp-${role}`] = hex(c[role]);
+    css += rule(setupRoot, setupRoles);
+    css += rule(setup('body') + ', ' + setup('note'), {'color': hex(c.onSurfaceVariant)});
+    css += rule(setup('icon') + ', ' + setup('settings'), {'color': hex(c.primary)});
+    css += rule(setup('settings .andromeda-magic-setup-body'), {'color': 'inherit'});
+    css += rule(setup('keycap') + ', ' + setup('detected'),
+        {'background-color': hex(c.surfaceContainerHighest), 'color': hex(c.onSurface)});
+    css += rule(setup('button'), {'background-color': hex(c.primary), 'color': hex(c.onPrimary)});
+    for (const [state, alpha] of [['hover', 0.08], ['active', 0.12]]) {
+        css += rule(setup(`button:${state}`), {'background-color': hex(layer(c.primary, c.onPrimary, alpha))});
+        css += rule(setup(`adjust:${state}`), {'background-color': rgba(c.onSurface, alpha)});
+    }
+    css += rule(setup('provider'), {'background-color': hex(c.surface), 'color': hex(c.onSurface)});
+    css += rule(setup('provider:checked'),
+        {'background-color': hex(c.secondaryContainer), 'color': hex(c.onSecondaryContainer)});
+    css += rule(setup('radio'), {'border-color': hex(c.onSurfaceVariant)});
+    css += rule(setup('provider:checked .andromeda-magic-setup-radio'), {'border-color': hex(c.primary)});
+    css += rule(setup('radio-dot'), {'background-color': hex(c.primary)});
+    css += rule(setup('adjust'), {'color': hex(c.onSurfaceVariant)});
+    css += rule(['button', 'provider', 'settings', 'adjust', 'slider'].map(part =>
+        setup(`${part}.keyboard:focus`)).join(', '),
+    {'box-shadow': `inset 0 0 0 2px ${hex(c.primary)}`});
+    css += rule('.andromeda-magic-entry', {'color': hex(c.onSurface)});
+    css += rule('.andromeda-magic-entry .hint-text', {'color': hex(c.onSurfaceVariant)});
+    const glintInk = popupInk(scheme);
+    css += rule('.andromeda-glass .andromeda-magic-entry, .andromeda-magic-hint-slot.andromeda-glass-ink > .andromeda-magic-hint, ' +
+        ['chip', 'prompt-card', 'event-form'].map(part => `.andromeda-magic-${part}.andromeda-magic-${part}.andromeda-glass`).join(', ') +
+        `, ${setupRoot}.andromeda-glass`, {'color': glintInk.text});
+    css += glassInkRule('.andromeda-glass .andromeda-magic-actions, .andromeda-glass .andromeda-magic-add-tile, ' +
+        '.andromeda-glass .andromeda-magic-entry .hint-text', glintInk);
+    css += glassInkRule(['body', 'note', 'adjust'].map(part =>
+        `${setupRoot}.andromeda-glass .andromeda-magic-setup-${part}`).join(', '), glintInk);
+    css += rule(`${setupRoot}.andromeda-glass .andromeda-magic-setup-settings .andromeda-magic-setup-body`, {'color': 'inherit'});
+    css += rule('.andromeda-magic-field .andromeda-magic-mic:checked',
+        {'background-color': hex(c.primaryContainer), 'color': hex(c.onPrimaryContainer)});
+    css += taskbarRules(c, scheme);
+    css += desksRules(c, scheme);
+    css += desktopIconRules(c, scheme);
+    css += widgetRules(c, scheme);
+    // Calendar fallbacks live in the custom stylesheet too; outrank their light/dark states.
+    const calendarPanel = '.chromeos-calendar-menu .chromeos-calendar-panel';
+    css += rule(`${calendarPanel}, ${calendarPanel} .chromeos-calendar-row`, {
+        'color': ink.text,
+        'background-color': 'transparent',
+    });
+    css += rule(`${calendarPanel} .chromeos-calendar-row:hover, ${calendarPanel} .chromeos-calendar-row:focus, ` +
+        `${calendarPanel} .chromeos-calendar-row:focus:hover`, {
+        'background-color': rgba(c.onSurface, 0.08),
+    });
+    css += rule(`${calendarPanel} .chromeos-calendar-row:active, ${calendarPanel} .chromeos-calendar-row:active:hover, ` +
+        `${calendarPanel} .chromeos-calendar-row:active:focus`, {
+        'background-color': rgba(c.onSurface, 0.12),
+    });
+    css += glanceRules(c, calendarPanel);
     css += rule(`${calendarPanel} .chromeos-calendar-secondary, ${calendarPanel} .calendar .calendar-day-heading`, {
         'color': ink.textVariant,
     });
@@ -3198,10 +3301,6 @@ function extensionRoleRules(c, scheme, light, dark, dotFiles = new Map()) {
     css += rule('.quick-insert-row.selected .quick-insert-title', {'color': hex(c.onPrimary)});
     css += rule('.quick-insert-row.selected .quick-insert-subtitle', {'color': rgba(c.onPrimary, 0.8)});
     // Focus (spec 54): one shared palette for the QS page, bubble and chip.
-    const focusRule = (selectors, declarations) => rule(selectors.split(',').flatMap(selector => {
-        const strong = selector.trim().replace(/(\.[\w-]+)(?!.*\.[\w-]+)/, '$1$1');
-        return [strong, `.andromeda-menus-light ${strong}`];
-    }).join(', '), declarations);
     const focusTile = '.quick-settings-grid .andromeda-focus-tile.andromeda-focus-tile';
     css += focusRule('.quick-settings-grid .andromeda-focus-tile', {'background-color': tile, 'color': ink.text});
     css += focusRule('.quick-settings-grid .andromeda-focus-tile-icon', {'background-color': iconContainer, 'color': ink.text});
@@ -3238,11 +3337,7 @@ function extensionRoleRules(c, scheme, light, dark, dotFiles = new Map()) {
     css += focusRule([`${focusTile}.andromeda-focus-tile-active`,
         ...focusControls.flatMap(control => pressStates.map(state => control + state))].join(', '),
         {'background-color': tileLayer(tile, c.onSurface, scheme, 0.12)});
-    css += focusRule('.andromeda-focus-dial', {'color': hex(c.primary), '-focus-accent': hex(c.primary), '-focus-track': tile});
-    css += focusRule('.andromeda-focus-check', {'color': hex(c.primary)});
-    css += focusRule('.andromeda-focus-ring', {'color': hex(c.primary)});
-    css += focusRule('.andromeda-focus-dial.andromeda-focus-break, .andromeda-focus-ring.andromeda-focus-break',
-        {'color': hex(c.tertiary)});
+    css += focusDialRules(c, tile);
     for (const [prefix, colors, alpha] of [['#panel', dark, 0.26], ['#panel.chromeos-status-bar-light', light, 0.18]]) {
         css += focusRule(`${prefix} .andromeda-focus-ring`, {'-focus-fill': rgba(colors.primary, alpha)});
         css += focusRule(`${prefix} .andromeda-focus-ring.andromeda-focus-break`, {'color': hex(colors.tertiary)});
@@ -4383,7 +4478,7 @@ export class DynamicColorFeature {
         const source = this._stockVariantSheet(inputs.stylesheetName, inputs.variant) ??
             (inputs.cancellable ? resource(inputs.stylesheetName) : this._stockSheet);
         const darkName = inputs.stylesheetName.replace('.css', '-dark.css');
-        const darkSource = inputs.isLight && inputs.lightOverview ? resource(darkName) : null;
+        const darkSource = inputs.isLight && !this._greeter ? resource(darkName) : null;
         return [source, darkSource];
     }
 
@@ -4470,6 +4565,7 @@ export class DynamicColorFeature {
         if (cached)
             return cached;
 
+        const source = ownCss;
         if (greeter) {
             shellCss = greeterSourceStylesheet(shellCss, isLight);
             yield;
@@ -4489,16 +4585,22 @@ export class DynamicColorFeature {
         const extensionRoles = extensionRoleRules(roles, scheme, light, dark, dotFiles);
         yield;
         const shell = greeter ? stock + greeterStylesheet(shellRoles, isLight) : minify(stock +
-            (darkCss ? lightSurfaceRules(shellCss, darkCss, roles, accent, accentFg) : '') + shellRoles);
+            (lightOverview && darkCss ? lightSurfaceRules(shellCss, darkCss, roles, accent, accentFg) : '') + shellRoles);
         if (!greeter)
             yield;
         const dash = dashRule(shellCss, scheme, roles, lightOverview);
+        let extension = ownCss + filterStylesheet(ownColors + extensionRoles + dash +
+            liquidRules(shellRoles + extensionRoles, roles, scheme), isLight, greeter);
+        if (isLight && !greeter) {
+            yield;
+            const palette = buildScheme(inputs.seed, true, inputs.shellStyle, inputs.contrast, inputs.wallpaperKey);
+            extension += yield* darkGlassRules(source, darkCss, palette);
+        }
         dynamicColorStats.cssBuilds++;
         return remember(cache, key, {
             shell,
             // Preserve the cascade within the sheet: the generated colors follow the base rules.
-            extension: ownCss + filterStylesheet(ownColors + extensionRoles + dash +
-                liquidRules(shellRoles + extensionRoles, roles, scheme), isLight, greeter),
+            extension,
             dots: [...dotFiles],
         }, 8);
     }

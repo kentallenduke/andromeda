@@ -32,7 +32,7 @@ export class WindowPicker {
     _registerGlass(update, selector, frame) {
         update(selector, () => ({sources: [{actor: selector, edge: false}], frosted: true,
             clip: () => ({x1: 0, y1: 0, x2: selector.width, y2: selector.height})}));
-        update(frame, () => ({clear: true, sources: [{actor: frame}]}));
+        update(frame, () => ({sources: [{actor: frame}]}));
     }
 
     _monitor(selector) {

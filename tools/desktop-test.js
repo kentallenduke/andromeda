@@ -9725,13 +9725,14 @@ try {
 {
     const code = new TextDecoder().decode(root.resolve_relative_path('features/desksOverview.js').load_contents(null)[1]);
     const manager = {primaryIndex: -1, monitors: []};
-    const methods = ['_thumbnailRaise', '_thumbnailHeight', '_computeThumbnailHeight'].map(name =>
+    const methods = ['_thumbnailRaise', '_thumbnailHeight', '_computeThumbnailHeight', 'cardGeometry'].map(name =>
         code.match(new RegExp(`    ${name}\\(index\\) \\{[\\s\\S]*?\\n    \\}`))[0]);
     const overview = new Function('Main', 'unit', 'THUMBNAIL_EXTRA_RAISE', 'THUMBNAIL_LIFT',
         `return {${methods.join(',')}};`)({layoutManager: manager}, () => 1, 5, 3);
     let workAreas = 0;
     Object.assign(overview, {_thumbnailHeights: new Map(), _thumbnailScales: new Map(), _geometry: new Map(),
         _controls: {_workspacesDisplay: {_workspacesViews: []}, _thumbnailsBox: {maxThumbnailScale: 0.1}},
+        _computeCardGeometry(index) { this._workArea(index); return {thumbnailRaise: 8}; },
         _workArea() { workAreas++; assert(manager.monitors[manager.primaryIndex], 'work area only queried with a monitor');
             return {y: 32, height: 1048}; }});
     let stock = 0;
@@ -9747,7 +9748,7 @@ try {
             !workAreas && !overview._thumbnailHeights.size, 'empty startup monitor list skips geometry without querying Mutter');
     }
     manager.monitors = [{y: 0, height: 1080}];
-    assert(overview._thumbnailRaise(0) > 0 && Math.abs(overview._thumbnailHeight(0) - 104.8) < 1e-6 && workAreas === 2,
+    assert(overview._thumbnailRaise(0) === 8 && Math.abs(overview._thumbnailHeight(0) - 104.8) < 1e-6 && workAreas === 2,
         'thumbnail geometry resumes as soon as monitors arrive');
 }
 

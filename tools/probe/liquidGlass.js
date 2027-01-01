@@ -85,6 +85,19 @@ export async function liquidGlassProbe(ext, check, {poll, probeDesktop, probeSca
                     await wait(400);
                     await shot(`liquid-highlight-qs-${scheme}`, menu.box, 40);
                     buttons.forEach(button => button.remove_style_pseudo_class('hover'));
+                    // A detail page lies over the tiles, which stay in place at opacity 0.
+                    const details = features.get('quick-settings')._details;
+                    details.openPage('Audio');
+                    await until(`${scheme} detail page`, () => !details.transitioning && details._active?.menu.isOpen);
+                    await wait(500);
+                    const glass = glassFor(menu._boxPointer);
+                    const seen = (glass._texts ?? []).filter(({actor}) => actor.get_paint_opacity() > 0).map(({actor}) => actor);
+                    const page = details._active.menu.actor;
+                    check(`liquid glass: ${scheme} detail page has the blur behind its own text only`, seen.length > 0 && seen.some(actor => page.contains(actor)) &&
+                        seen.every(actor => page.contains(actor) || !menu._grid?.contains(actor)), {seen: seen.map(actor => actor.text).slice(0, 12)});
+                    await shot(`liquid-detail-${scheme}`, menu.box, 40);
+                    details._active.menu.close({animate: false});
+                    await wait(500);
                 }
             }
             menu.close({animate: false});
@@ -94,7 +107,7 @@ export async function liquidGlassProbe(ext, check, {poll, probeDesktop, probeSca
             await wait(400);
             await shot(`liquid-osd-${scheme}`, osd(), 40);
             Main.osdWindowManager.hideAll();
-            // Surfaces with bare text are calmer than Quick Settings, and keep their glass.
+            // Every surface has the same glass, with more blur behind its text.
             settings.set_int('liquid-glass-strength', 50);
             const drawer = features.get('app-drawer');
             const {dateMenu} = Main.panel.statusArea;
@@ -139,8 +152,17 @@ export async function liquidGlassProbe(ext, check, {poll, probeDesktop, probeSca
                 }
                 await until(`${scheme} ${name}`, () => glassFor(host())?._last?.valid && !glassFor(host())._failed);
                 await wait(700);
-                const {tint, sigma} = glassFor(host())._liquid(scheme !== 'default');
-                check(`liquid glass: ${scheme} ${name} is calm behind its text`, tint >= 0.55 && sigma >= 15, {tint, sigma});
+                const {sigma} = glassFor(host())._liquid(scheme !== 'default');
+                const texts = glassFor(host())._texts ?? [];
+                check(`liquid glass: ${scheme} ${name} is as clear as Quick Settings and finds its text`, sigma < 6 && texts.length > 0,
+                    {sigma, texts: texts.length});
+                // The glass works out where a text is drawn before Clutter has painted it.
+                const misplaced = texts.filter(({actor}) => actor instanceof Clutter.Text && !actor.editable).map(({actor, rects: [rect]}) => {
+                    const [, logical] = actor.get_layout().get_pixel_extents();
+                    const scale = actor.get_resource_scale(), [x, y] = actor.get_layout_offsets();
+                    return {text: actor.text, x: rect.x - x - logical.x / scale, y: rect.y - y - logical.y / scale};
+                }).filter(({x, y}) => Math.abs(x) > 1.5 || Math.abs(y) > 1.5);
+                check(`liquid glass: ${scheme} ${name} knows where its text is`, !misplaced.length, misplaced.slice(0, 4));
                 await shot(`liquid-${name}-${scheme}`, shown(), 40);
                 if (name === 'drawer') {
                     drawer._entry.set_text('se');

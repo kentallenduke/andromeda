@@ -2,7 +2,75 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import * as MessageTray from 'resource:///org/gnome/shell/ui/messageTray.js';
+import * as NotificationDaemon from 'resource:///org/gnome/shell/ui/notificationDaemon.js';
 import {featureReady, paintFrame, poll, probeDesktop, wait, waitForCheck} from '../common.js';
+
+async function phoneCopyButtons(tray, clipboardText, getClipboardEntries, check) {
+    const phone = tray._addonSections?.phone?._enabled ? tray._addonSections.phone : null;
+    const savedDevices = phone?.devices;
+    const savedAction = phone?._notifications._deviceAction;
+    const device = {id: 'probe-copy', name: 'Copy probe phone', paired: true, connected: false};
+    let source;
+    const sent = [];
+    const code = '4046';
+    const press = async label => {
+        source = new NotificationDaemon.GtkNotificationDaemonAppSource('org.gnome.Andromeda.Phone', {emit_signal() {}});
+        Main.messageTray.add(source);
+        const notification = new MessageTray.Notification({source, title: 'VM-EXMPLE',
+            body: '<#> 4046 is your OTP. kYp4fg8LQfy', acknowledged: true, urgency: MessageTray.Urgency.LOW});
+        const remote = '0|com.example.messages|1|null|10';
+        notification.id = `${device.id}|${remote}`;
+        const add = name => notification.addAction(name, () => {
+            if (!phone)
+                return sent.push(name);
+            const target = new GLib.Variant('(ssbv)', [device.id, 'activateNotification', true,
+                new GLib.Variant('(ss)', [remote, name])]);
+            notification._activateAction('app.device', target);
+        });
+        add('Mark as read');
+        source.addNotification(notification);
+        const action = add(label);
+        const card = () => tray._addonSections?.messages.get(notification) ??
+            tray._view._notificationSourceToGroup.get(source)?._notificationToMessage.get(notification);
+        if (!await poll(() => card()?.mapped && notification.actions.some(item => item.label === `Copy ${code}`), 4000, 20))
+            throw new Error(`Phone card did not show Copy ${code} beside ${label}`);
+        card().expand(false);
+        const button = card()._actions.get(action);
+        if (!await poll(() => button.mapped, 4000, 20))
+            throw new Error(`Phone button did not map: ${label}`);
+        button.emit('clicked', 1);
+        await waitForCheck(`copy code: ${label} dismissed the phone card`,
+            () => !source.notifications.includes(notification) && !card(), check);
+        if (Main.messageTray.getSources().includes(source))
+            source.destroy(MessageTray.NotificationDestroyedReason.REPLACED);
+    };
+    try {
+        if (phone) {
+            phone.devices = {list: [device]};
+            phone._notifications._deviceAction = (_id, action, parameter) => {
+                if (action === 'activateNotification')
+                    sent.push(parameter.deepUnpack()[1]);
+            };
+        }
+        await press('Copy OTP');
+        check('copy code: phone Copy OTP copied locally', await clipboardText() === code);
+        check('copy code: phone Copy OTP skipped the remote action', sent.length === 0);
+        await wait(250);
+        const {pinned, recent} = getClipboardEntries();
+        check('copy code: phone Copy OTP stayed out of clipboard history',
+            [...pinned, ...recent].every(entry => entry.text !== code));
+        await press('Copy link');
+        check('copy code: Copy link reached the phone', sent.join() === 'Copy link');
+    } finally {
+        if (Main.messageTray.getSources().includes(source))
+            source.destroy(MessageTray.NotificationDestroyedReason.REPLACED);
+        if (phone) {
+            phone._notifications._deviceAction = savedAction;
+            phone.devices = savedDevices;
+        }
+    }
+}
 
 async function notificationCopyCode(ext, check) {
     const tray = await featureReady(ext, 'notifications');
@@ -125,6 +193,8 @@ async function notificationCopyCode(ext, check) {
             clipboard.set_text(St.ClipboardType.CLIPBOARD, text);
         };
         const scanned = id => poll(() => feature._notifications.get(daemon._notifications.get(id))?.idle === 0, 4000, 20);
+        put(plain);
+        await phoneCopyButtons(tray, clipboardText, getClipboardEntries, check);
         put(plain);
         const manual = await send('551204 is your verification code', []);
         ids.push(manual);

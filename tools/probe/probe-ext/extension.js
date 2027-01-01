@@ -2462,6 +2462,12 @@ async function run() {
             await desktopLensProbe(ext, check, {featureReady, pixelAt, poll, probeDesktop, probeScale, shot, wait});
         });
     }
+    if (!mode || only.includes('darkGlass')) {
+        await step('darkGlass', async () => {
+            const {darkGlassProbe} = await import(`file://${ext.path}/tools/probe/darkGlass.js`);
+            await darkGlassProbe(ext, check, {featureReady, log, poll, probeDesktop, probeScale, shot, wait});
+        });
+    }
     if (!mode || only.includes('widgetGlass')) {
         await step('widgetGlass', async () => {
             const {widgetGlassProbe} = await import(`file://${ext.path}/tools/probe/widgetGlass.js`);
@@ -2479,6 +2485,13 @@ async function run() {
             const {holdDragProbe} = await import(`file://${ext.path}/tools/probe/holdDrag.js`);
             await holdDragProbe(ext, check, {bouncerKeyboardDevice, featureReady, log, paintFrame, pixelAt, poll, probeDesktop, probeScale,
                 shellErrorsMatching, shellLogOffset, shot, wait, windowMotionDone});
+        });
+    }
+    if (!mode || only.includes('touchDesks')) {
+        await step('touchDesks', async () => {
+            const {touchDesksProbe} = await import(`file://${ext.path}/tools/probe/touchDesks.js`);
+            await touchDesksProbe(ext, check, {deskCountFixture, featureReady, paintFrame, poll, probeDesktop, probeScale,
+                shellErrorsMatching, shellLogOffset, spawnTaskbarWindow, wait, windowMotionDone});
         });
     }
     if (!mode || only.includes('liquidOverview')) {
@@ -2504,6 +2517,13 @@ async function run() {
             const {glassSlideProbe} = await import(`file://${ext.path}/tools/probe/glassSlide.js`);
             await glassSlideProbe(ext, check, {featureReady, log, paintFrame, pixelAt, poll, probeDesktop, probeScale,
                 shot, shots: mode === 'shots', spawnTaskbarWindow, windowMotionDone});
+        });
+    }
+    if (!mode || only.includes('osdFullscreen')) {
+        await step('osdFullscreen', async () => {
+            const {osdFullscreenProbe} = await import(`file://${ext.path}/tools/probe/osdFullscreen.js`);
+            await osdFullscreenProbe(ext, check, {featureReady, pixelAt, poll, probeDesktop, probeScale,
+                shot, shots: mode === 'shots', spawnTaskbarWindow, traceUnredirect, wait, windowMotionDone});
         });
     }
     if (!mode || only.includes('phoneCardImages')) {

@@ -17,21 +17,33 @@ for (const [query, name, found] of [['q rep', 'Q4 report.pdf', true], ['q rep', 
     assert(startsWords(fold(name), searchWords(fold(query))) === found, `file search: ${query} and ${name}`);
 
 const sheetArea = {x: 0, y: 32, width: 1512, height: 900};
-for (const [pointer, above, top] of [[100, false, 108], [500, true, 48], [700, true, 132], [900, true, 332]]) {
-    const placement = {area: sheetArea, y: pointer};
-    const tops = [330, 560, 430, 330].map(height => steadyTop(placement, 1, height, 560));
-    assert(placement.above === above && tops.every(value => value === top), `sheet top stays at ${top} for pointer ${pointer}: ${tops}`);
+function layout(placement, height) {
+    const total = Math.ceil(steadyHeight(placement, 1, height));
+    const top = steadyTop(placement, 1, total, 560);
+    return [top, total];
 }
-for (const [pointer, expected] of [[100, [330, 560, 330]], [500, [560, 560, 560]], [900, [560, 560, 560]]]) {
-    const placement = {area: sheetArea, y: pointer};
-    const heights = [330, 560, 330].map(height => {
-        const total = steadyHeight(placement, 1, height, 560);
-        steadyTop(placement, 1, total, 560);
-        return total;
-    });
-    assert(heights.join() === expected.join(), `sheet heights for pointer ${pointer}: ${heights}`);
-}
+
+const above = {area: sheetArea, y: 900};
+assert(layout(above, 330).join() === '562,330' && above.above, 'short sheet opens 8 px above the pointer');
+assert(layout(above, 560).join() === '332,560', 'taller list grows up with the same bottom');
+assert(layout(above, 330).join() === '332,560', 'short list keeps the taller sheet');
+assert(steadyTop(above, 1, 700, 700) === 192, 'editor grows past the planned height');
+assert(layout(above, 330).join() === '192,700', 'list after the editor fills down to the pointer');
+
+const middle = {area: sheetArea, y: 500};
+assert(layout(middle, 330).join() === '162,330' && middle.above, 'short list fits above when the tallest fits neither side');
+assert(layout(middle, 560).join() === '48,560', 'tall list clamps to the top margin');
+assert(layout({area: sheetArea, y: 930}, 330).join() === '586,330', 'bottom stays inside the work area margin');
+
+const below = {area: sheetArea, y: 100};
+assert(layout(below, 330).join() === '108,330' && !below.above, 'short sheet opens below the pointer');
+assert(layout(below, 560).join() === '108,560' && layout(below, 330).join() === '108,330',
+    'below the pointer the height follows the list');
 const tall = {area: sheetArea, y: 300};
 assert(steadyTop(tall, 1, 330, 560) === 308 && steadyTop(tall, 1, 700, 700) === 216 && steadyTop(tall, 1, 330, 560) === 216,
     'a sheet taller than planned moves up to fit, then stays');
+
+const fractional = {area: sheetArea, y: 900};
+for (let i = 0; i < 5; i++)
+    assert(layout(fractional, 330.25).join() === '561,331', 'rounding up the height once keeps the top steady');
 print(`${checks} assertions passed (no display / D-Bus).`);

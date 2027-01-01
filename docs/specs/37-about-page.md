@@ -1378,3 +1378,16 @@ Public: a quiet update 20 that keeps "Public Beta", from the branch `beta-202612
 140 Rev 17 (Claude Code and Codex sessions in T3 Code; the user lifted the feature freeze for it), 136 Rev 32 (widget glass and icon lenses follow the wallpaper during a desk switch) and 136 Rev 33 (a faint line along the taskbar).
 **Still Dev only:** 136 Rev 27 (clear glass), until the user has seen it.
 Checked with unit tests, lint and targeted probes. OWED: a look at all five after update and logout, and T3 sessions with the real T3 Code app.
+
+## *Rev 117* the clear glass goes public, still version 74 nightly-12312026-4 (2027-01-01)
+The user: "add the clear glass to beta too". Dev changes only these notes. Public: part of the quiet update 20, released from master again with `--add-items`, which adds only "Clearer glass everywhere".
+`beta-20261231` is no longer needed: 136 Rev 27 was all that master had and it didn't.
+
+## *Rev 118* nightly-01012027-1, still version 74 (2027-01-01)
+Dev: `"version": 74` stays, `"version-name": "nightly-01012027-1"`. Public: the quiet update 20 that keeps "Public Beta", from master, with a `--catalog` that has these items and "Clearer glass everywhere".
+The user: "Hold beta and dev until they finish, then make a release", for every session in the queue, with no full probe or sweep. They were asleep; open questions went to Fable.
+**In, both:** 136 Rev 34 (clear light Liquid glass, dark glass over dark wallpapers; the user picked D2 from a mockup, Fable compared the build with it), 136 Rev 35 (OSDs stay glass over a fullscreen app),
+27 Rev 5 (one finger switches desks in the overview: a new feature the user asked for despite the freeze), 92 Rev 4 (sign-in codes from phone texts, issue #18), 59 and 60 (a red chip for a failed receive, a second Wi-Fi Direct join; needs the rebuilt Connect service),
+18 (Drop-in opens at the size of its list above the pointer) and 12 Rev 82 (the desk strip is centered).
+Public also gets 136 Rev 27 (clear glass) for the first time.
+Dev's What's New drops its oldest entry (cap 10). Checked with unit tests, lint and targeted probes on the merged commit. OWED: a real phone, a real touchscreen, and the user's look at the light glass.

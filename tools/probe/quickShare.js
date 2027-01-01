@@ -9,6 +9,7 @@ import {POPUP_ANIMATION_TIME} from 'resource:///org/gnome/shell/ui/boxpointer.js
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 
+import {isLightShell} from '../../lib/shellStyle.js';
 import {clearSoundThemeCache} from '../../lib/soundTheme.js';
 import {syncBundledSoundTheme} from '../../setup/soundTheme.js';
 import {expectedTopBarHeights} from './topBarHeights.js';
@@ -767,6 +768,7 @@ async function quickShareReceiveProbe(ext, feature, check, {
         await paintFrame();
         check('Quick Share: DND leaves only the ask chip', chip?.mapped && !panel.actor.visible &&
             Main.panel.statusArea[role] === chip && panel._chipLabel.text === 'Swoop Share' &&
+            !chip.has_style_class_name('andromeda-share-chip-error') &&
             chip.accessible_name === 'Swoop Share, Pixel phone wants to share' && appKeepsFocus() && count() === priorCount);
         if (!panel)
             return;
@@ -859,6 +861,7 @@ async function quickShareReceiveProbe(ext, feature, check, {
         service.emit('transfer', id, 'transferring', {done: 4500000, total: 10000000});
         await paintFrame();
         checkReceiveChipLabel(check, 'receiving', panel, ext.stateObj._settings);
+        check('Quick Share: receiving keeps the accent chip', !chip.has_style_class_name('andromeda-share-chip-error'));
         await capture('receive-chip-receiving', chip);
         const summary = block.content.bodyParts;
         check(`Quick Share: file size fits at text scale ${textScale}`, panel.actor.width === 376 * scale &&
@@ -919,6 +922,7 @@ async function quickShareReceiveProbe(ext, feature, check, {
             Main.messageTray._notification !== notification && !Main.messageTray._notificationQueue.includes(notification));
         check('Quick Share: the open panel shows the result and stops the countdown', panel.actor.visible &&
             !feature._receiveTimeout && panel._chipLabel.text === 'Received' && block.title.text === 'Video received' &&
+            !chip.has_style_class_name('andromeda-share-chip-error') &&
             block.buttons.has('show') && block.buttons.has('open') && !block.buttons.has('cancel') &&
             block.dismiss?.accessible_name === 'Dismiss');
         await paintFrame();
@@ -954,6 +958,8 @@ async function quickShareReceiveProbe(ext, feature, check, {
         }
         const resultPanel = feature._receivePanel;
         resultPanel.show(true);
+        check('Quick Share: a failed receive marks the chip as an error', resultPanel._chipLabel.text === "Didn't receive" &&
+            resultPanel._chip.has_style_class_name('andromeda-share-chip-error'));
         const [first, last] = dismissIds.map(transfer => resultPanel._blocks.get(transfer).dismiss);
         if (first && last) {
             // Dismissing mid-open would start the close fade from a partial opacity and scale.
@@ -961,6 +967,18 @@ async function quickShareReceiveProbe(ext, feature, check, {
             check('Quick Share: the result panel finishes opening before the dismiss', await poll(() =>
                 panel.opacity === 255 && panel.scale_x === 1 && panel.scale_y === 1 &&
                 !['opacity', 'scale-x', 'scale-y'].some(property => panel.get_transition(property)), 5000));
+            // The chip fades in after its slot has opened, later than the panel.
+            check('Quick Share: the failed chip ends up visible', await poll(() =>
+                resultPanel._chip?.mapped && resultPanel._chip.has_allocation() && resultPanel._chip.opacity === 255 && resultPanel._chip.reactive, 5000));
+            await capture('receive-chip-failed', resultPanel._chip);
+            // The bar can be dark over a window while the cards stay light, and the two then use different reds.
+            if (!Main.panel.has_style_class_name('chromeos-status-bar-light') && !isLightShell()) {
+                const badge = resultPanel._blocks.get(dismissIds[1]).content.badge;
+                const pill = resultPanel._chipLabel.get_parent().get_parent();
+                const background = actor => actor.get_theme_node().get_background_color().to_string();
+                check('Quick Share: the failed chip matches the error badge on the dark bar',
+                    badge?.mapped && pill.mapped && background(pill) === background(badge));
+            }
             last.grab_key_focus();
             last.emit('clicked', 1);
             check('Quick Share: dismiss removes only its result and keeps the chip', !resultPanel._blocks.has(dismissIds[1]) &&

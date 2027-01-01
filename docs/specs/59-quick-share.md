@@ -452,3 +452,13 @@ the client, before any `Clutter.Event` filter, unless Shell holds a grab (spec 3
 receive panel already had. After a click off, the keyboard goes back to the window instead of the chip. A receive ask that
 arrives unfocused still takes no grab. One that arrives during a send waits on its chip, and a click there replaces the send panel.
 The press that closes a panel over a window or the desktop is swallowed; passing it on made Shell lose the next click. **Test:** the click-off checks in probe step `quickShare`.
+
+## Rev 2027-01-01 — A failed receive turns its chip red (user request)
+"Didn't receive" looked the same as every other chip. USER PICKED A, a red chip, over B, a red badge on its icon.
+1. While the chip reads "Didn't receive", the pill uses the scheme's `error` / `onError` pair, the same as the card's "!" badge.
+   This includes a transfer the phone canceled, whose card has the badge too. "Received", "Swoop Share", "Receiving n%" and the send chip keep the accent.
+2. It follows the chip's text on every sync: a new offer or a transfer in progress returns it to the accent.
+3. The dark and light top bars each take the pair from their own scheme. Without dynamic color: `#ffb4ab` / `#690005` on the dark bar,
+   `#ba1a1a` / `#ffffff` on the light one. The keyboard focus ring uses the pill's text color.
+4. Only colors change, never the pill's size. The accessible name already says "didn't receive".
+**Test:** the chip's class for each state in probe step `quickShare`, and its colors on both bars in `tools/dynamic-color-test.js`.

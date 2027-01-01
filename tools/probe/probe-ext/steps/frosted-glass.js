@@ -352,6 +352,10 @@ async function frostedGlass(ext, check) {
             await until(`${name} attached and captured`, () => ready(current.host) &&
                 (current.settled?.() ?? true) && captureReady(current.host), () => hostState(current));
             effect = glassFor(current.host);
+            if (liquid) {
+                const {tint, sigma, bend} = effect._liquid(scheme === 'dark') ?? {};
+                console.log(`glass surface: ${scheme} ${name} ${JSON.stringify({tint, sigma, bend, texts: effect._texts?.length ?? null})}`);
+            }
         };
         const hide = async () => {
             await close();

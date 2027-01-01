@@ -391,7 +391,7 @@ export function unrelated() {
         self.tracked = ['features/taskbar.js']
         broad = 'PROBE_STEPS=startupModules,shadeReveals,qsEdit,overviewStateRace,taskbar,iconHoverGrow,overviewSnap PROBE_MODE= '
         titles = 'PROBE_STEPS=taskbarWindowTitles PROBE_MODE=taskbar-titles '
-        plain = 'PROBE_STEPS=taskbarPosition,taskbarAlignment PROBE_MODE= '
+        plain = 'PROBE_STEPS=darkGlass,taskbarPosition,taskbarAlignment PROBE_MODE= '
         motion = 'PROBE_STEPS=taskbarWindowTitlesMotion PROBE_MODE=motion '
         source = (probe_plan.ROOT / 'stylesheet.css').read_text().splitlines()
         line = next(i for i, value in enumerate(source, 1) if value.startswith('.andromeda-taskbar-window-slot {'))

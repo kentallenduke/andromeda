@@ -3,7 +3,7 @@
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
-import {findCode, RecentCodes} from '../lib/copyCode.js';
+import {findCode, phoneCopyCode, RecentCodes} from '../lib/copyCode.js';
 import {findPhoneNotificationLink, HIDDEN_PHONE_CODE_BODY, isHiddenPhoneNotification, phoneNotificationApp} from '../lib/phoneNotificationSections.js';
 import {PhonePairing} from '../lib/phoneState.js';
 import {notificationSound} from '../lib/alertSounds.js';
@@ -636,10 +636,10 @@ export async function phoneShellTests(root, assert, Signals) {
     const stockLabels = view => view._buttonBox.children.map(button => button.label);
     const viewRows = view => view.area.children.map(row => row.children.map(button => button.label).join(','));
     const copyClass = load(root, 'addons/clipboard/copyCode.js',
-        ['St', 'Main', 'GLib', 'FdoNotificationDaemonSource', 'GtkNotificationDaemonAppSource', 'findCode', 'RecentCodes',
+        ['St', 'Main', 'GLib', 'FdoNotificationDaemonSource', 'GtkNotificationDaemonAppSource', 'findCode', 'phoneCopyCode', 'RecentCodes',
             'wrapNotificationAddAction', 'addOverflowButton', 'removeEmptyNotificationButtonRow', 'holdStable',
             'styleNotificationCardAction', 'HIDDEN_PHONE_CODE_BODY', 'isHiddenPhoneNotification'],
-        [st, main, glib, class {}, Source, findCode, RecentCodes, wrapNotificationAddAction, addOverflowButton,
+        [st, main, glib, class {}, Source, findCode, phoneCopyCode, RecentCodes, wrapNotificationAddAction, addOverflowButton,
             removeEmptyNotificationButtonRow, holdStable, styleNotificationCardAction, HIDDEN_PHONE_CODE_BODY,
             isHiddenPhoneNotification], 'CopyCodeFeature');
     const copy = new copyClass(null, {get_boolean: () => false});

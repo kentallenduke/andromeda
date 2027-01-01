@@ -833,6 +833,22 @@ pub(super) fn prepare(
     id: [u8; 4],
     handshake_deadline: Option<Instant>,
 ) -> Option<(upgrade::Preparation, watch::Receiver<bool>)> {
+    prepare_with(offer, id, handshake_deadline, connect)
+}
+
+fn prepare_with<F: Future<Output = ()> + Send + 'static>(
+    offer: Offer,
+    id: [u8; 4],
+    handshake_deadline: Option<Instant>,
+    connect: impl FnOnce(
+        Offer,
+        Instant,
+        SemaphorePermit<'static>,
+        oneshot::Sender<JoinResult<TcpStream>>,
+        oneshot::Receiver<()>,
+        watch::Sender<bool>,
+    ) -> F,
+) -> Option<(upgrade::Preparation, watch::Receiver<bool>)> {
     let now = Instant::now();
     let fallback_deadline = match handshake_deadline {
         Some(deadline) => Some(deadline.checked_sub(HANDSHAKE_FALLBACK_TIME)?),
@@ -1294,9 +1310,19 @@ mod tests {
 
     #[tokio::test]
     async fn dropping_a_direct_preparation_releases_the_daemon_wide_slot() {
-        // Drop before giving the worker time to contact the system bus.
-        let pending = prepare(Offer::parse(&path(credentials())).unwrap(), *b"Test", None).unwrap();
-        assert!(prepare(Offer::parse(&path(credentials())).unwrap(), *b"Test", None).is_none());
+        let start = || {
+            prepare_with(
+                Offer::parse(&path(credentials())).unwrap(),
+                *b"Test",
+                None,
+                |_, _, permit, _, released, _| async move {
+                    let _ = released.await;
+                    drop(permit);
+                },
+            )
+        };
+        let pending = start().unwrap();
+        assert!(start().is_none());
         drop(pending);
         let permit = time::timeout(Duration::from_secs(1), SLOT.acquire())
             .await

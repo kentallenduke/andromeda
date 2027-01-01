@@ -118,7 +118,8 @@ impl<R: AsyncRead + Unpin> Reader<R> {
         }
     }
 }
-use super::upgrade::{Prepared, Stage, Transport, Upgrade, MIN_PROPOSAL_BYTES};
+use super::upgrade::{Preparation, Prepared, Stage, Transport, Upgrade, MIN_PROPOSAL_BYTES};
+const MAX_DIRECT_JOINS: u8 = 2;
 const MAX_PAUSED_PACKETS: usize = 1024;
 const DIRECT_REPLY_TIMEOUT: Duration = Duration::from_secs(15);
 type Notification = Pin<Box<dyn Future<Output = ()> + Send>>;
@@ -150,6 +151,7 @@ pub(super) struct Wire<S> {
     lan_offers: Option<lan_offer::Offers>,
     direct_request: Option<DirectRequest>,
     direct_attempted: bool,
+    direct_joins: u8,
     remaining: u64,
     hotspot_request: Option<String>,
     hotspot_lan: hotspot::Lan,
@@ -202,6 +204,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Wire<S> {
             lan_offers: None,
             direct_request: None,
             direct_attempted: false,
+            direct_joins: 0,
             remaining: 0,
             hotspot_request: None,
             hotspot_lan: hotspot::Lan::Unknown,
@@ -1373,21 +1376,32 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Wire<S> {
                     self.interrupt_direct_request();
                     return Ok(());
                 }
-                Some(UpgradeOffer::Direct(offer)) if !self.direct_attempted => {
-                    self.direct_attempted = true;
-                    self.interrupt_direct_request();
+                Some(UpgradeOffer::Direct(offer)) => {
+                    let id = self.endpoint_id;
                     let deadline = *self.handshake_deadline.borrow();
-                    if let Some((preparation, lease)) =
-                        wifi_direct::prepare(offer, self.endpoint_id, deadline)
-                    {
-                        self.direct_lease = Some(lease);
-                        self.upgrade =
-                            Some(Upgrade::preparing("wifi-direct", preparation, failure));
-                        self.hotspot_opening = None;
-                        return Ok(());
-                    }
+                    return self
+                        .start_direct(failure, || wifi_direct::prepare(offer, id, deadline));
                 }
                 _ => {}
+            }
+        }
+        self.queue(&failure)
+    }
+
+    fn start_direct(
+        &mut self,
+        failure: n::OfflineFrame,
+        prepare: impl FnOnce() -> Option<(Preparation, watch::Receiver<bool>)>,
+    ) -> Result<()> {
+        self.direct_attempted = true;
+        self.interrupt_direct_request();
+        if self.direct_joins < MAX_DIRECT_JOINS {
+            if let Some((preparation, lease)) = prepare() {
+                self.direct_joins = self.direct_joins.saturating_add(1);
+                self.direct_lease = Some(lease);
+                self.upgrade = Some(Upgrade::preparing("wifi-direct", preparation, failure));
+                self.hotspot_opening = None;
+                return Ok(());
             }
         }
         self.queue(&failure)
@@ -2137,11 +2151,18 @@ mod tests {
     async fn direct_lease_change_before_handoff_sends_failure_on_bluetooth() {
         for stage in [Stage::Preparing, Stage::Barrier] {
             let (mut local, mut peer) = upgrade_pair();
+            let barrier = stage == Stage::Barrier;
             let _replacement = replacement(&mut local, stage);
             let failure = bwu::negotiation(EventType::UpgradeFailure, Some(lan_path(false)));
             local.upgrade.as_mut().unwrap().failure = Some(failure.clone());
             let (changed, lease) = watch::channel(false);
             local.direct_lease = Some(lease);
+            let deferred = wire::keepalive(true);
+            if barrier {
+                local.handshake_remaining = Some(Duration::from_secs(5));
+                local.queue(&deferred).unwrap();
+                assert!(local.deferred_size > 0);
+            }
             changed.send_replace(true);
 
             assert!(local.drive(None, true).await.unwrap().is_none());
@@ -2149,7 +2170,13 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(reply, failure.v1.unwrap());
-            assert!(local.upgrade.is_none());
+            if barrier {
+                assert_eq!(encrypted_frame(&mut peer).await, deferred.v1.unwrap());
+                assert!(local.handshake_deadline.borrow().is_some());
+            }
+            assert!(local.upgrade.is_none() && local.direct_lease.is_none());
+            assert!(local.deadlines.borrow().is_none() && local.handshake_remaining.is_none());
+            assert!(local.deferred.is_empty() && local.deferred_size == 0);
             assert!(!local.upgraded);
         }
     }
@@ -3555,23 +3582,42 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_attempted_direct_join_refuses_a_later_valid_offer() {
+    async fn direct_offers_allow_two_started_joins_and_echo_refusals() {
         let (mut wire, mut peer) = upgrade_pair();
-        let path = direct_path();
-        wire.handshake_deadline.send_replace(Some(Instant::now()));
-        let failure = bwu::negotiation(EventType::UpgradeFailure, Some(path.clone()));
-        for _ in 0..2 {
-            let offer = wifi_direct::Offer::parse(&path).unwrap();
-            wire.start_upgrade(Some(UpgradeOffer::Direct(offer)), failure.clone())
-                .unwrap();
-            assert!(wire.direct_attempted && wire.upgrade.is_none());
-            wire.flush().await.unwrap();
+        let failure = bwu::negotiation(EventType::UpgradeFailure, Some(direct_path()));
+        wire.direct_request = Some(DirectRequest::Eligible);
+        wire.remaining = MIN_PROPOSAL_BYTES;
+        assert!(wire.can_check_direct_request());
+        wire.start_direct(failure.clone(), || None).unwrap();
+        assert!(wire.direct_attempted && !wire.can_check_direct_request());
+        assert_eq!(wire.direct_joins, 0);
+        wire.flush().await.unwrap();
+        assert_eq!(
+            encrypted_frame(&mut peer).await,
+            *failure.v1.as_ref().unwrap()
+        );
+
+        for count in 1..=2 {
+            let (_lost, lease) = watch::channel(false);
+            wire.start_direct(failure.clone(), || {
+                Some((Box::pin(async { Err("join failed".into()) }), lease))
+            })
+            .unwrap();
+            assert_eq!(wire.direct_joins, count);
+            assert!(wire.upgrade.is_some() && wire.direct_lease.is_some());
+            assert!(wire.drive(None, true).await.unwrap().is_none());
             assert_eq!(
                 encrypted_frame(&mut peer).await,
-                failure.v1.clone().unwrap()
+                *failure.v1.as_ref().unwrap()
             );
-            wire.handshake_deadline.send_replace(None);
+            assert!(wire.upgrade.is_none() && wire.direct_lease.is_none());
+            assert!(wire.deadlines.borrow().is_none() && wire.handshake_remaining.is_none());
+            assert!(wire.deferred.is_empty() && wire.deferred_size == 0);
         }
+        wire.start_direct(failure.clone(), || panic!("third join"))
+            .unwrap();
+        wire.flush().await.unwrap();
+        assert_eq!(encrypted_frame(&mut peer).await, failure.v1.unwrap());
     }
 
     #[tokio::test]

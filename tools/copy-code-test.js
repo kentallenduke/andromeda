@@ -1,7 +1,29 @@
-import {findCode, notificationText, RecentCodes} from '../lib/copyCode.js';
+import {findCode, hasCode, notificationText, phoneCopyCode, RecentCodes} from '../lib/copyCode.js';
 
 const fillToCut = end => 'x'.repeat(4096 - 'Your code\n'.length - end.length) + end;
+const appText = '<#> 4046  is your One Time Password (OTP) for Lenskart. OTP is valid for 15 mins. kYp4fg8LQfy';
 const cases = [
+    [appText, '4046', 'VM-EXMPLE'],
+    ['<#> Use 482913 to log in to Example. AB1/CD23EFG', '482913'],
+    ['[#] Your Example code is: 4046 kYp4fg8LQfy', '4046'],
+    ['&lt;#&gt; OTP 4046\nAB12CD34+EF ', '4046'],
+    ['OTP AB12CD34/EF', 'AB12CD34'],
+    ['<#> OTP AB12CD34/EF', null],
+    ['[#] Confirm #482913', null],
+    ['OTP for txn of INR 5000 at EXAMPLE is 482913. Do not share it with anyone.', '482913'],
+    ['OTP for payment of Rs. 5000 on card XX1234 is 482913.', '482913'],
+    ['Dear Customer, OTP to login to A/c XX1234 is 482913. Valid for 10 mins.', '482913'],
+    ['Rs 5000 debited. Login to confirm', null],
+    ['Your code to confirm a $1,250.00 purchase on card ending in 1234 is 482913', '482913', '72000'],
+    ['<#> 482913 is your Example code. kYp4fg8LQfy', '482913', '72000'],
+    ['Your Example code is 482913', '482913', '720001'],
+    ['Your OTP for the card ending in 1234 is 482913', '482913'],
+    ['Verify the card ending in ** 1234', null],
+    ['Login from a new device. Call 1-800-555-0123', null, '72000'],
+    ['Verify your Example account in the app', null, '720001'],
+    ['Verify XX1234', null],
+    ['Your code is XXX123456', null],
+    ['Your code is XX1234A', 'XX1234A'],
     ['482913 is your verification code', '482913'],
     ['Your Google verification code is G-482913', '482913'],
     ['Use 4829 as Microsoft account security code', '4829'],
@@ -125,11 +147,39 @@ const cases = [
     [fillToCut(' 12345 ') + 'end', '12345', 'Your code'],
 ];
 
+for (const currency of ['INR', 'GBP', 'Rs', 'Rs.'])
+    cases.push([`Confirm ${currency} 5000`, null], [`Confirm 5000 ${currency}`, null]);
+
 for (const [body, expected, title = ''] of cases) {
     const code = findCode(title, body);
     if (code !== expected)
         throw new Error(`findCode(${JSON.stringify(title)}, ${JSON.stringify(body.slice(0, 120))}) returned ${code}, expected ${expected}`);
 }
+
+if (!hasCode('VM-EXMPLE', appText) || hasCode('', '[#] OTP AB12CD34/EF'))
+    throw new Error('App-read messages should count their codes but not their signatures');
+
+const labels = [
+    ...['Copy', ' Copy OTP ', 'COPY code', 'Copy the code', 'Copy passcode', 'Copy PIN', 'Copy one-time password',
+        'Copy verification code', 'Copy security code'].map(label => [label, '482913']),
+    ['Copy "4046"', '4046'], ['Copy OTP 4046', '4046'], ['copy “0046”', '0046'], ["Copy '12345678'", '12345678'],
+    ['Copy ‘123-456’', '123456'], ['Copy code 482 913', '482913'], ['Copy 7KQ2M9', '7KQ2M9'],
+    ['Copy G-482913', '482913'], ['Copy 800-555-0123', null], ['Copy 1-800-555-012', null], ['Copy 12-3456', null],
+    ['Copy 123456789', null], ['Copy 123', null], ['Copy 7kq2m9', null], ['Copy ABCDE1', null],
+    ['Copy XX1234', null], ['Copy “4046"', null], ['Copy link', null], ['Copy text', null], ['Copy address', null],
+    ['Mark as read', null], ['Copyright 2026', null], ['Copy link 4046', null],
+];
+for (const [label, expected] of labels) {
+    const code = phoneCopyCode(label, '482913');
+    if (code !== expected)
+        throw new Error(`phoneCopyCode(${label}) returned ${code}, expected ${expected}`);
+}
+if (phoneCopyCode('Copy 482-913-5512', '4829135512') !== '4829135512')
+    throw new Error('A long code in a label counts when the text has it too');
+if (findCode('482913', 'Your verification code') !== null || !hasCode('482913', 'Your verification code'))
+    throw new Error('A title that is only a number gets no button, but stays out of notification history');
+if (phoneCopyCode('Copy OTP', null) !== null || phoneCopyCode('Copy OTP 4046', null) !== '4046')
+    throw new Error('Only a label holding a code can supply a missing code');
 
 const preview = notificationText(' <b>Sign-in &amp; security</b> ', [
     '  https://mail2.example.com:443/path?id=482913 ',
@@ -146,4 +196,4 @@ if (added.join() !== 'true,false,true,true')
 if (notificationText(null, undefined) !== '\n' || findCode(null, undefined) !== null)
     throw new Error('Missing title and body should be treated as empty');
 
-print(`Copy code from notifications: ${cases.length} detection cases and text cleanup PASS`);
+print(`Copy code from notifications: ${cases.length} detection cases, ${labels.length} labels and text cleanup PASS`);

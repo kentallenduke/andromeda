@@ -6121,6 +6121,10 @@
 }
 .andromeda-share-chip-pill StLabel { font-size: 9.75pt; font-feature-settings: "tnum"; }
 .andromeda-share-chip:focus .andromeda-share-chip-pill { box-shadow: inset 0 0 0 2px -st-accent-fg-color; }
+.andromeda-share-chip-error .andromeda-share-chip-pill { background-color: #ffb4ab; color: #690005; }
+.andromeda-share-chip-error:focus .andromeda-share-chip-pill { box-shadow: inset 0 0 0 2px #690005; }
+#panel.chromeos-status-bar-light .andromeda-share-chip-error .andromeda-share-chip-pill { background-color: #ba1a1a; color: #ffffff; }
+#panel.chromeos-status-bar-light .andromeda-share-chip-error:focus .andromeda-share-chip-pill { box-shadow: inset 0 0 0 2px #ffffff; }
 
 /* Spec 12 rev 3: stock overview cards and thumbnails. */
 .andromeda-desks-backdrop-scrim { background-color: #212121; }
@@ -6755,10 +6759,10 @@
 /* Gray text gets stronger on glass, as in frosted-glass.css. */
 .andromeda-magic-neutral .andromeda-magic-prompt-card.andromeda-glass .andromeda-magic-actions,
 .andromeda-magic-neutral .andromeda-magic-prompt-card.andromeda-glass .andromeda-magic-add-tile,
-.andromeda-magic-neutral .andromeda-magic-prompt-card.andromeda-glass .andromeda-magic-entry .hint-text { color: #d6d6d6; }
+.andromeda-magic-neutral .andromeda-magic-prompt-card.andromeda-glass .andromeda-magic-entry .hint-text { color: #dadada; }
 .andromeda-magic-neutral.andromeda-magic-neutral-light .andromeda-magic-prompt-card.andromeda-glass .andromeda-magic-actions,
 .andromeda-magic-neutral.andromeda-magic-neutral-light .andromeda-magic-prompt-card.andromeda-glass .andromeda-magic-add-tile,
-.andromeda-magic-neutral.andromeda-magic-neutral-light .andromeda-magic-prompt-card.andromeda-glass .andromeda-magic-entry .hint-text { color: #323232; }
+.andromeda-magic-neutral.andromeda-magic-neutral-light .andromeda-magic-prompt-card.andromeda-glass .andromeda-magic-entry .hint-text { color: #2b2b2b; }
 /* Setup shade over the existing 32% scrim gives 38% total dim. */
 .andromeda-magic-setup-shade { background-color: rgba(0, 0, 0, 0.088235); }
 .andromeda-magic-setup {
@@ -8429,6 +8433,10 @@
 .andromeda-widget-mixer-rows { padding: 0 12px; }
 .andromeda-widget-mixer-empty { margin-top: 8px; }
 .andromeda-widget-local { background-color: #211f26; color: #e6e0e9; border-radius: 28px; }
+.andromeda-static-light.andromeda-liquid .andromeda-widget-on-glass .andromeda-widget-wellbeing {
+    -screen-bar-color: #573d91;
+    -screen-today-color: #4f378b;
+}
 .andromeda-widget-wellbeing-title { font-size: 11.25pt; font-weight: 600; }
 .andromeda-widget-wellbeing-detail, .andromeda-widget-wellbeing-status { font-size: 9.75pt; }
 .andromeda-widget-wellbeing-status { text-align: center; }
@@ -10037,10 +10045,28 @@
 .andromeda-static-dark .andromeda-widget-on-glass .andromeda-widget-local-detail.andromeda-widget-local-detail,
 .andromeda-static-dark .andromeda-widget-on-glass .andromeda-widget-media-artist.andromeda-widget-media-artist,
 .andromeda-static-dark .andromeda-widget-on-glass .andromeda-widget-wellbeing-muted.andromeda-widget-wellbeing-muted,
-.andromeda-static-dark .andromeda-widget-on-glass .andromeda-widget-event-time.andromeda-widget-event-time { color: #DED8E2; }
+.andromeda-static-dark .andromeda-widget-on-glass .andromeda-widget-event-time.andromeda-widget-event-time,
+.andromeda-static-dark .andromeda-widget-on-glass .andromeda-widget-detail.andromeda-widget-detail,
+.andromeda-static-dark .andromeda-widget-on-glass .andromeda-widget .andromeda-declarative-ink-onSurfaceVariant.andromeda-declarative-ink-onSurfaceVariant,
+.andromeda-static-dark .andromeda-widget-on-glass .andromeda-widget-description.andromeda-widget-description,
+.andromeda-static-dark .andromeda-widget-on-glass .andromeda-widget-note-excerpt.andromeda-widget-note-excerpt,
+.andromeda-static-dark .andromeda-widget-on-glass .andromeda-widget-up-next-heading.andromeda-widget-up-next-heading,
+.andromeda-static-dark .andromeda-widget-on-glass .andromeda-widget-up-next-refresh.andromeda-widget-up-next-refresh,
+.andromeda-static-dark .andromeda-widget-on-glass .andromeda-widget-focus .andromeda-focus-dial-caption,
+.andromeda-static-dark .andromeda-widget-on-glass .andromeda-widget-note-entry .hint-text,
+.andromeda-static-dark .andromeda-widget-on-glass .andromeda-widget-note-title-entry .hint-text { color: #DED8E2; }
 .andromeda-static-dark .andromeda-widget-on-glass > .andromeda-widget { -widget-onSurfaceVariant: #DED8E2; }
 .andromeda-static-light .andromeda-widget-on-glass .andromeda-widget-local-detail.andromeda-widget-local-detail,
 .andromeda-static-light .andromeda-widget-on-glass .andromeda-widget-media-artist.andromeda-widget-media-artist,
 .andromeda-static-light .andromeda-widget-on-glass .andromeda-widget-wellbeing-muted.andromeda-widget-wellbeing-muted,
-.andromeda-static-light .andromeda-widget-on-glass .andromeda-widget-event-time.andromeda-widget-event-time { color: #2A282E; }
+.andromeda-static-light .andromeda-widget-on-glass .andromeda-widget-event-time.andromeda-widget-event-time,
+.andromeda-static-light .andromeda-widget-on-glass .andromeda-widget-detail.andromeda-widget-detail,
+.andromeda-static-light .andromeda-widget-on-glass .andromeda-widget .andromeda-declarative-ink-onSurfaceVariant.andromeda-declarative-ink-onSurfaceVariant,
+.andromeda-static-light .andromeda-widget-on-glass .andromeda-widget-description.andromeda-widget-description,
+.andromeda-static-light .andromeda-widget-on-glass .andromeda-widget-note-excerpt.andromeda-widget-note-excerpt,
+.andromeda-static-light .andromeda-widget-on-glass .andromeda-widget-up-next-heading.andromeda-widget-up-next-heading,
+.andromeda-static-light .andromeda-widget-on-glass .andromeda-widget-up-next-refresh.andromeda-widget-up-next-refresh,
+.andromeda-static-light .andromeda-widget-on-glass .andromeda-widget-focus .andromeda-focus-dial-caption,
+.andromeda-static-light .andromeda-widget-on-glass .andromeda-widget-note-entry .hint-text,
+.andromeda-static-light .andromeda-widget-on-glass .andromeda-widget-note-title-entry .hint-text { color: #2A282E; }
 .andromeda-static-light .andromeda-widget-on-glass > .andromeda-widget { -widget-onSurfaceVariant: #2A282E; }

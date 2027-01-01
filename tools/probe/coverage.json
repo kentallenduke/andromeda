@@ -29,6 +29,15 @@
       "scaled": true,
       "secs": {"glassSlide": 20}
     },
+    "osd-fullscreen": {
+      "globs": ["features/osd.js", "features/frostedGlass.js", "lib/glass.js", "tools/probe/osdFullscreen.js"],
+      "css": ["andromeda-glass"],
+      "steps": ["osdFullscreen"],
+      "modes": [],
+      "needs": [],
+      "scaled": true,
+      "secs": {"osdFullscreen": 20}
+    },
     "glass-scheme": {
       "globs": ["features/dynamicColor.js", "features/frostedGlass.js", "features/taskbar.js", "lib/glass.js", "lib/shellStyle.js",
         "tools/probe/bannerGlass.js", "tools/probe/glassScheme.js"],
@@ -96,6 +105,28 @@
       "needs": [],
       "scaled": true,
       "secs": {"holdDrag": 60}
+    },
+    "touch-desks": {
+      "globs": ["lib/touchSwipe.js", "features/desksOverview.js", "tools/probe/touchDesks.js"],
+      "css": [],
+      "steps": ["touchDesks"],
+      "modes": [],
+      "needs": [],
+      "scaled": true,
+      "secs": {"touchDesks": 60}
+    },
+    "dark-glass": {
+      "globs": ["features/dynamicColor.js", "features/statusBarFeature.js", "features/statusBar.js", "features/taskbar.js",
+        "addons/desktop/desktop.js", "lib/darkGlass.js", "lib/darkGlassRules.js", "lib/wallpaper.js", "lib/wallpaperLuma.js",
+        "lib/wallpaperTone.js", "lib/widgetGlass.js", "lib/iconPlate.js", "lib/iconLens.js", "lib/widgets/dashboard.js",
+        "lib/widgets/note.js", "lib/widgets/noteViews.js", "lib/widgets/screenTime.js", "stylesheet.css",
+        "tools/dark-glass-test.js", "tools/dynamic-color-test.js", "tools/probe/darkGlass.js"],
+      "css": ["andromeda-dark-glass"],
+      "steps": ["darkGlass"],
+      "modes": [],
+      "needs": [],
+      "scaled": true,
+      "secs": {"darkGlass": 90}
     },
     "widget-glass": {
       "globs": ["addons/desktop/desktop.js", "addons/desktop/wallpaperParallax.js", "lib/glass.js", "lib/glassMath.js", "lib/wallpaperGlass.js", "lib/widgetGlass.js",

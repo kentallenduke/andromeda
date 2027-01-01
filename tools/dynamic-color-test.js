@@ -4,6 +4,7 @@ import {buildScheme as createScheme, GOOGLE_BLUE, MIN_CHROMA, ROLES as schemeRol
 import {isUserSession} from '../lib/sessionMode.js';
 import {buttonSide} from '../lib/buttonLayout.js';
 import * as WallpaperPreview from '../lib/wallpaperPreview.js';
+import {scopeSelector, colorDeclarations} from '../lib/darkGlassRules.js';
 import {addonSlot} from '../lib/slots.js';
 
 globalThis.addonSlot = addonSlot; // The sources below run without their imports.
@@ -28,7 +29,7 @@ const {WINDOW_FILE, WINDOW_GLYPH_FILES, gtk3WindowCss, gtk4WindowCss, windowGlyp
 const {browserTheme, currentBrowserTheme, publishBrowserTheme} = await import('../lib/browserTheme.js');
 const {parseShellManifest, SHELL_SNAPSHOT_VERSION} = await import('../lib/dynamicColorManifest.js');
 const {getAppMotionSettings, repairMotionJournal} = await import('../lib/motionJournal.js');
-const {liquidParams, readableParams} = await import('../lib/glassMath.js');
+const {backdropRange, liquidParams} = await import('../lib/glassMath.js');
 const {hueDiff} = await import('../lib/widgets/imagePalette.js');
 const {imageByteLimit, sampleDimensions} = await import('../lib/widgets/imageSizing.js');
 const {pixbufFromImage} = await import('../lib/widgets/imagePixbuf.js');
@@ -66,7 +67,7 @@ class TestAccentPortal {
 }
 const firefoxGlyphs = [];
 // Run the color/CSS builders and theme swaps without loading Shell.
-const deps = {Gio, GLib, isUserSession, colorWrites, identitySync, io, parseShellManifest, createScheme, GOOGLE_BLUE, MIN_CHROMA,
+const deps = {scopeSelector, colorDeclarations, Gio, GLib, isUserSession, colorWrites, identitySync, io, parseShellManifest, createScheme, GOOGLE_BLUE, MIN_CHROMA,
     GTK_FILE, GTK_BLOCK_START, GTK_BLOCK_END, LEGACY_GTK_FILES, WINDOW_FILE, WINDOW_GLYPH_FILES,
     browserTheme, publishBrowserTheme, buttonSide, gtk3WindowCss, gtk4WindowCss, windowGlyphSvg,
     deleteFile, readTextWithEtag, stripAppBlocks, writeText, hueDiff,
@@ -512,6 +513,7 @@ function assertIconHoverRules(sheet, label) {
     assertIconHoverRules(staticRules, 'The fallback stylesheet');
     const ownCss = fallback + '\n.andromeda-widget-light, .andromeda-widget-light-test { padding: 1px; }';
     const inputs = {seed, shellStyle: 'standard', contrast: 'standard', config: {}};
+    const sheets = [];
     for (const palette of [light, dark]) {
         const shellCss = '.window { color: #fff; }\n'.repeat(1600);
         const render = feature._renderShellCss(palette, light.roles, dark.roles, inputs, {shellCss, ownCss, darkCss: null});
@@ -523,6 +525,11 @@ function assertIconHoverRules(sheet, label) {
         }
         assert(slices > 1, 'A full session render yields more than once');
         const parsed = rules(result.value.extension);
+        sheets.push(parsed);
+        const scoped = parsed.filter(({selector}) => selector.includes('.andromeda-dark-glass'));
+        assert(palette.scheme.isDark ? !scoped.length : scoped.length > 0 &&
+            scoped.every(({selector}) => selector.split('.andromeda-dark-glass').length === 2),
+        'Only the light sheet has dark glass, once per selector');
         assert(![...rules(result.value.shell), ...parsed].some(({declarations}) =>
             Object.keys(declarations).some(property => property.toLowerCase() === 'opacity')),
         'Neither generated Shell stylesheet declares opacity');
@@ -558,6 +565,44 @@ function assertIconHoverRules(sheet, label) {
             assert(widget['-widget-onSurface'] === deps.hexFromArgb(palette.roles.onSurface) && widget['-widget-face'],
                 'The dark sheet supplies widget drawing colors with its permanent light class present');
         }
+    }
+
+    const glass = actor('andromeda-widget-on-glass', actor('andromeda-liquid'));
+    const bars = computed(actor('andromeda-widget-wellbeing', glass), sheets[0]);
+    for (const property of ['-screen-bar-color', '-screen-today-color']) {
+        const tone = deps.lstarFromArgb(parseInt(bars[property].slice(1), 16));
+        assert(deps.Contrast.ratioOfTones(tone, deps.lstarFromArgb(0xffacacac)) >= 3,
+            `${property} has 3:1 contrast on clear light glass`);
+    }
+
+    const glassTargets = scope => {
+        const group = actor('andromeda-liquid');
+        const bar = actor(`andromeda-taskbar andromeda-taskbar-light${scope}`, group);
+        const desktop = actor('andromeda-desktop-light', group);
+        const item = actor(`andromeda-desktop-item-widget andromeda-widget-on-glass${scope}`, desktop);
+        const widget = actor('andromeda-widget andromeda-widget-local andromeda-widget-wellbeing', item);
+        const plate = actor('andromeda-widget andromeda-widget-local', actor('plate-box', item));
+        const icon = actor('andromeda-icon-plate andromeda-themed-icon', bar);
+        const slider = actor('andromeda-widget-mixer-slider', widget);
+        const window = actor('andromeda-taskbar-window window-focused', bar);
+        return [widget, plate, icon, actor('andromeda-taskbar-surface andromeda-glass', bar),
+            actor('andromeda-taskbar-overflow', bar), actor('andromeda-taskbar-window-label', window),
+            actor('andromeda-taskbar-launcher-pill', actor('andromeda-taskbar-launcher', bar)),
+            actor('chromeos-qs-slider-rest', slider), actor('andromeda-focus-dial', widget)];
+    };
+    const targets = glassTargets(' andromeda-dark-glass');
+    const darkTargets = glassTargets('');
+    for (const sheet of sheets) {
+        for (const [i, target] of targets.entries()) {
+            const expected = computed(darkTargets[i], sheets[1]);
+            const actual = computed(target, sheet);
+            const colors = Object.fromEntries(colorDeclarations(Object.entries(expected)));
+            for (const [property, value] of Object.entries(colors))
+                assert(actual[property] === value, `Dark glass ${[...target.classes]} ${property} matches the dark sheet`);
+        }
+        const [widget, plate] = targets;
+        assert(computed(plate, sheet)['background-color'] !== 'transparent' &&
+            computed(widget, sheet)['background-color'] === 'transparent !important', 'The plate supplies the glass color behind the clear widget');
     }
 
     const stock = root.get_child('stock.css');
@@ -2010,6 +2055,12 @@ for (const style of ['standard', 'vivid', 'neutral']) {
                 assert(shareChip['min-height'] === computed(panel, sheet)['-andromeda-highlight-height'] &&
                     !shareChip['font-size'] && computed(actor('', sharePill, null, 'StLabel'), sheet)['font-size'] === '9.75pt',
                     'Quick Share chip follows the panel highlight height and keeps its label size');
+                const failed = actor('panel-button andromeda-share-chip andromeda-share-chip-error test-focus', panel);
+                const errorPill = computed(actor('andromeda-share-chip-pill', failed), sheet);
+                assert(errorPill['background-color'] === deps.hexFromArgb(barRoles.error) &&
+                    errorPill.color === deps.hexFromArgb(barRoles.onError) &&
+                    errorPill['box-shadow'] === `inset 0 0 0 2px ${errorPill.color}`,
+                'A failed Quick Share chip uses the bar error colors and matching focus ring');
             }
         }
         const foreign = actor('popup-menu-content andromeda-foreign-menu smp-dropdown-menu', actor('popup-menu'));
@@ -2357,7 +2408,8 @@ for (const style of ['standard', 'vivid', 'neutral']) {
                 };
                 // The glass at the default strength over its worst backdrop, after its brightness curve (spec 136, "Look").
                 const {tint} = liquidParams(0.5, scheme.isDark);
-                const glassColor = channels(panel).map(channel => channel * tint + (scheme.isDark ? 150 : 90) * (1 - tint));
+                const range = backdropRange(channels(panel), scheme.isDark, tint, 1);
+                const glassColor = channels(panel).map(channel => channel * tint + (scheme.isDark ? 90 + range : 140 - range) * (1 - tint));
                 for (const [name, surface, text] of [
                     ['tile', actor('quick-toggle', liquidMenu), actor('quick-toggle-subtitle', actor('quick-toggle', liquidMenu))],
                     ['next event', glance, glance],
@@ -2433,8 +2485,9 @@ for (const style of ['standard', 'vivid', 'neutral']) {
                     clipRow('test-hover test-selected')['background-color'].startsWith('#') &&
                     clipRow('test-hover test-selected')['box-shadow'] === `inset 0 0 0 2px ${deps.hexFromArgb(roles.primary)}`,
                 'liquid glass: a highlighted clipboard row is solid under its buttons and keeps its ring');
-                const calmTint = readableParams(liquidParams(0.5, scheme.isDark), 0.5, scheme.isDark).tint;
-                const calmGlass = channels(panel).map(channel => channel * calmTint + (scheme.isDark ? 150 : 90) * (1 - calmTint));
+                const bareGray = ratio(channels(layer(ink.textVariant, ink.text, 0.7)), glassColor);
+                worstLiquid['bare gray text'] = Math.min(worstLiquid['bare gray text'] ?? 99, bareGray);
+                assert(bareGray >= 4.5, `liquid glass: gray text straight on the glass stays readable (${bareGray.toFixed(2)})`);
                 const [noteR, noteG, noteB, noteAlpha] = channels(computed(notificationGroup, liquidSheet)['background-color']);
                 worstLiquid['notification card'] = Math.min(worstLiquid['notification card'] ?? 99,
                     ratio(channels(computed(actor('message-header', notificationGroup), liquidSheet).color),
@@ -2450,8 +2503,8 @@ for (const style of ['standard', 'vivid', 'neutral']) {
                         assert(style['box-shadow'] === 'none' && style['-andromeda-rim']?.startsWith('rgba') && channels(style['background-color'])[3] < 0.7,
                             `liquid glass: a ${name} is translucent and shares its stack's edge`);
                         const [r, g, b, alpha] = channels(style['background-color']);
-                        // The tray has the calm glass (readableParams()). A card at rest is also checked for its gray text.
-                        const contrast = ratio(channels(ink.text), calmGlass.map((channel, i) => channel * (1 - alpha) + [r, g, b][i] * alpha));
+                        // A card at rest is also checked for its gray text.
+                        const contrast = ratio(channels(ink.text), glassColor.map((channel, i) => channel * (1 - alpha) + [r, g, b][i] * alpha));
                         assert(contrast >= 4.5, `liquid glass: ${name} text stays readable (${contrast.toFixed(2)})`);
                     }
                     assert(new Set([rest, hover, press].map(style => style['background-color'])).size === 3, `liquid glass: a ${name} lights up`);
@@ -2493,9 +2546,7 @@ for (const style of ['standard', 'vivid', 'neutral']) {
                     assert(hovered['background-color'] !== pressed['background-color'], `liquid glass: a pressed ${name} differs from a highlighted one`);
                     const glow = style => Number(style['box-shadow'].match(/([\d.]+)\)$/)[1]);
                     assert(!scheme.isDark || glow(pressed) > glow(hovered) && glow(hovered) > 0.32, `liquid glass: the ${name} lights up`);
-                    // Menus have the calm glass (readableParams()), Quick Settings the clear one.
-                    const under = name === 'settings button' ? tint : readableParams(liquidParams(0.5, scheme.isDark), 0.5, scheme.isDark).tint;
-                    const behind = channels(panel).map(channel => channel * under + (scheme.isDark ? 150 : 90) * (1 - under));
+                    const behind = glassColor;
                     for (const style of [hovered, pressed]) {
                         const [r, g, b, alpha] = channels(style['background-color']);
                         assert(alpha < 0.7 && style['box-shadow'].startsWith('inset 0 0.3px'), `liquid glass: a highlighted ${name} has the tiles' fill and edge`);

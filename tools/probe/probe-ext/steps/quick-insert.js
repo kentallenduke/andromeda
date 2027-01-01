@@ -569,12 +569,16 @@ async function quickInsert(ext, check) {
         await until('character data loaded', () => !!feature._characters);
         await until('open animation complete', opened);
         const moreMenu = feature._moreMenu;
-        // Large Text on a short screen: the tallest sheet fits on neither side and covers the pointer.
+        // The side is chosen for a full list with the Emoji tabs, even when Suggested is short.
         const pointerTop = global.get_pointer()[1] + 8 * scale;
-        const roomBelow = pointerTop + feature._sheet.height <= area.y + area.height - 16 * scale;
-        check('quick-insert: pointer placement below', feature._placement.above === !roomBelow &&
+        const chrome = feature._sheet.height - feature._scroll.height;
+        const tallest = Math.min(chrome + feature._listCap + 38 * scale, area.height - 32 * scale);
+        const roomBelow = pointerTop + tallest <= area.y + area.height - 16 * scale;
+        const expectedTop = roomBelow ? pointerTop
+            : Math.max(area.y + 16 * scale, pointerTop - 16 * scale - feature._sheet.height);
+        check('quick-insert: pointer placement on opening', feature._placement.above === !roomBelow &&
             Math.abs(feature._surfaces.x - (global.get_pointer()[0] + 8 * scale)) <= 1 &&
-            Math.abs(feature._surfaces.y - (roomBelow ? pointerTop : area.y + 16 * scale)) <= 1,
+            Math.abs(feature._surfaces.y - expectedTop) <= 1,
         {roomBelow, above: feature._placement.above, top: feature._surfaces.y, height: feature._sheet.height});
         check('quick-insert: one sheet owns the shadow and all inner surfaces are unblurred',
             feature._surfaces.get_children().length === 1 && feature._surfaces.get_first_child() === feature._sheet &&
@@ -890,19 +894,31 @@ async function quickInsert(ext, check) {
             await movePointer(area.x + area.width / 2, pointerY);
             feature._toggle();
             await until(`steady ${place} sheet open`, opened);
+            if (mode === 'shots')
+                await shot(`quick-insert-${place}-opened`, feature._root, 0);
             const tops = [feature._surfaces.y], heights = [feature._sheet.height];
             for (const [category, text] of [['emoji', ''], ['all', ''], ['clipboard', ''], ['emoji', ''], ['all', '12 * 7 + 3'], ['all', '']]) {
                 feature._setCategory(category);
                 await query(text);
                 tops.push(feature._surfaces.y);
                 heights.push(feature._sheet.height);
+                const footerGap = () => feature._sheet.height - feature._footer.allocation.y2;
+                await until(`${place} sheet has no space under its footer (${category} ${text})`,
+                    () => footerGap() <= 12 * scale, () => ({gap: footerGap(), height: feature._sheet.height}));
             }
+            if (mode === 'shots')
+                await shot(`quick-insert-${place}-after-growing`, feature._root, 0);
             const {above} = feature._placement, pointer = global.get_pointer()[1];
             const steady = values => values.every(value => Math.abs(value - values[0]) <= 1);
-            check(`quick-insert: ${place} sheet keeps its top, and its height too above the pointer`,
-                steady(tops) && steady(heights) === above, {above, tops, heights});
-            check(`quick-insert: ${place} sheet reaches the pointer`, tops[0] <= pointer + 8 * scale + 1 &&
-                tops[0] + heights[0] >= pointer - 8 * scale - 1, {pointer, top: tops[0], height: heights[0]});
+            const growsUp = tops.every((top, i) => i === 0 || top <= tops[i - 1]) &&
+                (place !== 'low' || heights[0] < Math.max(...heights)) &&
+                tops.every((top, i) => top === area.y + 16 * scale ||
+                    Math.abs(top + heights[i] - (pointer - 8 * scale)) <= 1);
+            check(`quick-insert: ${place} sheet grows up above the pointer or keeps its top below`,
+                above ? growsUp : steady(tops) && !steady(heights), {above, tops, heights});
+            check(`quick-insert: ${place} sheet reaches the pointer`, tops.every((top, i) =>
+                top <= pointer + 8 * scale + 1 && top + heights[i] >= pointer - 8 * scale - 1),
+            {pointer, tops, heights});
         }
         for (const {index} of Main.layoutManager.monitors) {
             const work = Main.layoutManager.getWorkAreaForMonitor(index), inset = 4 * scale;

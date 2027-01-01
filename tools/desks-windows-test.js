@@ -1,5 +1,5 @@
 // No display, Shell, D-Bus or settings writes: gjs -m tools/desks-windows-test.js
-import {fitWindowRectsInBounds, orderTiledWindows} from '../lib/deskLayout.js';
+import {deskStripOffset, fitWindowRectsInBounds, orderTiledWindows} from '../lib/deskLayout.js';
 
 let checks = 0;
 const assert = (condition, message) => {
@@ -7,6 +7,11 @@ const assert = (condition, message) => {
     if (!condition)
         throw new Error(message);
 };
+assert(deskStripOffset(-4, 0, 120, 134, 8) === 5, 'the strip leaves 9 px on both sides');
+assert(deskStripOffset(-4, 0, 120, 135, 8) === 6, 'an odd pixel leaves gaps of 10 and 9 px');
+assert(deskStripOffset(-4, 0, 120, 125, 8) === -3, 'the names keep 8 px of clearance in a tight layout');
+assert(deskStripOffset(-8, 0, 240, 268, 16) === 10, 'scale 2 leaves 18 px on both sides');
+
 {
     const left = {tile: 'left', x: 0, y: 0};
     const right = {tile: 'right', x: 800, y: 0};

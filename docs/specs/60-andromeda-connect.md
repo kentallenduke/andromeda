@@ -4112,3 +4112,19 @@ KDE Connect for Android changed `requestReplyId` from a random UUID to the notif
 not in 1.37.8). connectd accepted UUIDs only, so those notifications would have lost Reply. It now also accepts an ID equal to the
 packet's `id`, gives the Shell a UUID of its own for it and puts the phone's ID back in `kdeconnect.notification.reply`. The Shell's ID
 format is unchanged, so only the Connect service needs the update.
+
+## Rev — a second Wi-Fi Direct join after a failed one (2027-01-01, user request)
+A receive at 04:51 lost its only join to an iwlwifi firmware crash (`ADVANCED_SYSASSERT` during the 4-way handshake). The card was back a
+second later and the phone offered Wi-Fi Direct nine more times, but 3C Rev 3 item 4 (one join attempt per session) refused them all, so the
+files stayed on Bluetooth at about 22 kB/s until that link failed too. This replaces item 4:
+1. **Two joins per session.** After a failed join, the next valid Direct offer starts one more. Later offers get `UPGRADE_FAILURE` at once.
+2. **Only a join that starts counts.** An offer refused because the daemon-wide slot is still cleaning up, or because too little of the
+   handshake is left, gets `UPGRADE_FAILURE` and leaves the count alone. The phone offers again in about 8 s.
+3. Our own Direct request stays at one per session, and isn't sent once a Direct offer has reached the join step. An offer refused because
+   a LAN upgrade was still open doesn't block it: if LAN then fails, asking for Direct is the better outcome (as before).
+4. The transfer keeps running on Bluetooth during the second join, as it does during the first.
+5. **Bad control frame.** The Bluetooth link ended with `bad-frame: control-decode` on a packet acknowledgement whose known fields were complete,
+   so bytes followed it in the same message. The `l2cap control prefix` log line now also gives the message's size. Cause not known yet.
+
+Known limit: a card that crashes on every join now drops the home Wi-Fi for about a second twice per transfer instead of once.
+**Tests:** the join count in `session.rs` unit tests (first and second start, third refused, a join that doesn't start isn't counted).

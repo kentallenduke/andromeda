@@ -193,7 +193,10 @@ impl Drop for CloseLog {
             tracing::info!("{stats}");
             if let Reason::CocFrame(error) = reason {
                 if let Some(prefix) = error.control_prefix() {
-                    tracing::info!("quick share: l2cap control prefix {prefix}");
+                    tracing::info!(
+                        "quick share: l2cap control prefix {prefix} outer size {}",
+                        prefix.outer_size
+                    );
                 }
             }
         } else {

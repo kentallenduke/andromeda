@@ -95,6 +95,8 @@ export class QuickShareReceivePanel extends QuickSharePanelBase {
             this._focusOnShow().grab_key_focus();
         const resultText = result?.state === 'done' ? 'Received' : "Didn't receive";
         const chipText = ask !== null ? 'Swoop Share' : resultText;
+        const failed = !receiving && ask === null && result && result.state !== 'done';
+        this._chip[failed ? 'add_style_class_name' : 'remove_style_class_name']('andromeda-share-chip-error');
         this._setChipLabel(receiving ? quickSharePercent(doneBytes, totalBytes) : null,
             `Swoop Share, ${ask !== null ? `${ask} wants to share` : resultText.toLowerCase()}`, chipText);
     }

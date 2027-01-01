@@ -89,6 +89,7 @@ impl From<DecodeError> for Error {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ControlPrefix {
+    pub outer_size: usize,
     bytes: [u8; 16],
     len: usize,
 }
@@ -103,7 +104,11 @@ impl ControlPrefix {
         {
             dest.copy_from_slice(prefix);
         }
-        Self { bytes, len }
+        Self {
+            outer_size: marker_size.saturating_add(protobuf.len()),
+            bytes,
+            len,
+        }
     }
 }
 
@@ -449,6 +454,7 @@ mod tests {
             };
             assert_eq!(kind, expected_kind);
             assert_eq!(prefix.to_string(), hex);
+            assert_eq!(prefix.outer_size, 3 + body.len());
         }
         let DecodeError::ControlDecode(prefix) =
             control(b"\x08\x04\x12\x07\x1a\x04test").unwrap_err()
@@ -456,5 +462,17 @@ mod tests {
             panic!("expected control-decode");
         };
         assert_eq!(prefix.to_string(), "00000008041207");
+        assert_eq!(prefix.outer_size, 13);
+
+        let mut ack = ack(91).unwrap();
+        ack[3] += 1;
+        ack.push(0);
+        let error = Decoder::default()
+            .next(&mut ack.as_slice(), 91)
+            .unwrap_err();
+        assert_eq!(error.label(), "control-decode");
+        let prefix = error.control_prefix().unwrap();
+        assert_eq!(prefix.to_string(), "000000080322070a03fc9f5e105b");
+        assert_eq!(prefix.outer_size, 15);
     }
 }

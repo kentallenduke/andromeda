@@ -1162,10 +1162,11 @@ async function desksPreviewHover(ext, check) {
     }
 }
 
-// Spec 12 Rev 37 / 39 / 70: PROBE_STEPS=desksNewDeskPill, PROBE_SCALE=1|1.6666667|2.
+// Spec 12 Rev 37 / 39 / 70 / 82: PROBE_STEPS=desksNewDeskPill, PROBE_SCALE=1|1.6666667|2.
 async function desksNewDeskPill(ext, check) {
     if (GLib.getenv('GSETTINGS_BACKEND') !== 'keyfile')
         throw new Error('desksNewDeskPill requires the isolated keyfile backend');
+    const {topBarHighlightHeight} = await import(`file://${ext.path}/lib/topBarHeight.js`);
     const settings = ext.stateObj._settings;
     const iface = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
     const wm = new Gio.Settings({schema_id: 'org.gnome.desktop.wm.preferences'});
@@ -1203,6 +1204,17 @@ async function desksNewDeskPill(ext, check) {
                             const {origin, size} = button.get_transformed_extents();
                             return origin.y + size.height;
                         }));
+                        if (index === Main.layoutManager.primaryIndex) {
+                            const panel = Main.panel.get_transformed_extents();
+                            const highlightHeight = topBarHighlightHeight(Main.panel.get_theme_node(), s);
+                            const barBottom = panel.origin.y + (panel.get_height() + highlightHeight) / 2;
+                            const activeTop = box._indicator.allocation.is_initialized()
+                                ? box._indicator.get_transformed_position()[1] : NaN;
+                            const above = activeTop - barBottom;
+                            const below = ringTop - fieldBottom;
+                            check('desksNewDeskPill: the strip is centered between the top bar highlights and card ring',
+                                Math.abs(above - below) <= s, {monitor: index, n, light, textScale, above, below});
+                        }
                         check('desksNewDeskPill: name fields and taskbar clear the card ring by 8dp',
                             [fieldBottom, ringTop, ringBottom, availableBottom].every(Number.isFinite) &&
                             fieldBottom + 8 * s <= ringTop && ringBottom <= availableBottom - 8 * s,

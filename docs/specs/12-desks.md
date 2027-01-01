@@ -3143,3 +3143,17 @@ New installs started with one or two desks by chance. The first time Desks turns
 On that first run only (nothing saved yet, dynamic workspaces on), Desks leaves out the last workspace unless it is active or has a window. Everyone else keeps their desks, empty ones too.
 
 Checks: `desks-settings-test.js`, and probe `firstDeskCount` with one and two starting workspaces, an active second one, and an existing user's empty desks.
+
+## Rev 82 — The desk strip sits centered above the card (user, 2027-01-01, bug fix)
+The desk previews and names sat right under the top bar with the spare space below them (about 5 px above, 15 px below at 2560x1600, scale 1.667).
+The cause was a fixed raise (`THUMBNAIL_EXTRA_RAISE` + `THUMBNAIL_LIFT`, Rev 17 and 19) that ignored where the card is.
+
+On the primary monitor the strip now rests where these two gaps are equal (within 1 px):
+- above: from the bottom of the top bar's highlights (the pills, centered in the bar) to the top of the active thumbnail's ring;
+- below: from the bottom of the names to the top of the card's ring (`CARD_RING_OUTSET` above the card).
+
+The card doesn't move: its geometry keeps the old raise as its tightest case. At least 8 px stays between names and card ring (Rev 68).
+Shrunk thumbnails (many desks) are already centered in the full-size band, so the gaps stay equal. Secondary monitors are unchanged.
+Known limit: when the card is at its highest allowed place, the 8 px below the names wins over equal gaps. With the compact bar at scale 2 on 2560x1600 that leaves 13 px above and 16 px below.
+The slide-in and the app grid path use the same raise, so nothing jumps between states.
+The probe checks both gaps at scale 1, 1.667 and 2 and with Large Text.
