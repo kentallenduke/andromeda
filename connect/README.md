@@ -77,8 +77,9 @@ is removed. Phone files auto-mount once per paired connection in the user sessio
 The modules separate TLS/framing (`link.rs`), sockets and NetworkManager events
 (`lan.rs`), pairing (`pairing.rs`), private trust files (`devices.rs`), D-Bus snapshots
 (`dbus.rs`), and their event loop (`controller.rs`). Discovery has no periodic timer:
-it announces on enable, `Refresh()`, and NetworkManager primary connection or
-connectivity changes. TCP uses ports 1716–1764, UDP uses shared port 1716. There are
+it announces on enable, `Refresh()`, NetworkManager primary connection or
+connectivity changes, and a bounded backoff of retries after a paired link drops.
+TCP uses ports 1716–1764, UDP uses shared port 1716. There are
 at most 16 pending handshakes (10 seconds each), 16 linked unpaired devices, and
 32 stored pairings. TCP keepalive uses 180 seconds idle, 15 seconds between probes,
 and three probes. Pairing expires after 30 seconds; incoming requests are limited

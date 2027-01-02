@@ -7,6 +7,7 @@ mod features;
 mod home;
 mod lan;
 mod link;
+mod mdns;
 mod open_files;
 mod pairing;
 mod quickshare;

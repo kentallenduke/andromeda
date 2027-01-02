@@ -170,8 +170,9 @@ Three steps, one commit each:
   daemon and a fake phone during the migration), IPv4 and IPv6 when available. Broadcast our
   identity (255.255.255.255, plus `ff02::1` on v6) when the `phone` feature turns on, on
   `Refresh()`, and when NetworkManager reports a new primary connection or connectivity (system
-  bus signals; no timers). A received identity from a device we aren't connected to opens the TCP
-  link.
+  bus signals; no periodic timer). After a paired link drops, retry the broadcast at 1, 3, 10, 30
+  and 60 s, stopping when the link returns or the schedule ends; a received identity from a device
+  we aren't connected to opens the TCP link.
 - **TCP.** Listen on the first free port in 1716–1764 (advertised as `tcpPort`); accept from
   phones that found us. Per protocol v8, as `phone/service/backends/lan.js` does it: the side that
   opened TCP sends its identity in plaintext and becomes the **TLS server**; the other side reads
